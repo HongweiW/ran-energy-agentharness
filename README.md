@@ -27,6 +27,8 @@ The `analysis/results.ipynb` notebook runs in demo mode with synthetic data — 
 
 To run a live experiment against VIAVI AI RSG, use the experiment runners as CML Jobs (see [Quickstart](#quickstart)).
 
+For a live demo, `dashboard/` is a local web page that replays or follows a run on any backend (VIAVI, its calibrated mock, or oCUDU) and launches new ones: the network map, the closed loop of each step, the messages between the agents, and the KPIs and modelled power over the day. See [`dashboard/README.md`](dashboard/README.md).
+
 ## Use Case
 
 Mobile operators need to reduce 5G RAN energy consumption during low-traffic periods without violating per-user QoS guarantees. Cell sleeping is the primary lever, but applying it incorrectly causes throughput degradation. This blueprint evaluates how much additional context — historical patterns, traffic forecasts, fault status, interference risk, and energy pricing — improves an AI agent's sleep/wake decisions compared to a digital-twin-only baseline.
@@ -167,6 +169,8 @@ The system is a fixed-pipeline tool-augmented agent harness. On each decision cy
 | `data/catalog_policy.yaml` | Reviewed catalog fields (certified, safety-critical, decision use, role and column mapping), merged into the generated catalog |
 | `agent/` | Agent harness: context assembler, planner, validator, orchestration; data catalog, discovery and role readers (`roles.py`) |
 | `experiments/` | Experiment runners — one script per experimental condition |
+| `dashboard/` | Demo web page: replay, follow or launch runs on any backend (`python dashboard/server.py`) |
+| `profiles/` | Selectable 24 h traffic profiles (`TRAFFIC_PROFILE=<name>`; weekday is built in, `tools/traffic_profile.py`) |
 | `analysis/` | Results analysis notebook producing publication-ready figures |
 | `data/synthetic/` | Generated datasets (gitignored — regenerate with `generators/generate_all.py`) |
 | `paper/` | LaTeX source for the research paper |

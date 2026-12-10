@@ -1,0 +1,8 @@
+name: Weekend
+description: Late, flat morning and a lower evening peak; the night lasts until 09:00
+phases:
+  - {name: Night,      start_hour: 0,  duration_hours: 9, ue_ratio: 0.1}
+  - {name: Late morning, start_hour: 9, duration_hours: 3, ue_ratio: 0.6}
+  - {name: Midday,     start_hour: 12, duration_hours: 6, ue_ratio: 0.8}
+  - {name: Evening,    start_hour: 18, duration_hours: 4, ue_ratio: 1.2}
+  - {name: Late Night, start_hour: 22, duration_hours: 2, ue_ratio: 0.3}

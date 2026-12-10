@@ -177,18 +177,13 @@ def connect_scenario(rsg_host: str = "", scenario_conf: str | None = None):
 
 # ── Traffic profiles (mirrors PoC VTZ model) ──────────────────────────────────
 # The 24 h load schedule: UE counts in the RSG config are scaled by ue_ratio.
-# tools/traffic_prediction.py keeps an identical copy for its forecast, and
-# mock_rsg/calibrate.py keys its fit on these ratios; change all three together.
+# The list comes from tools/traffic_profile.py (TRAFFIC_PROFILE picks a
+# profile; weekday by default), which tools/traffic_prediction.py reads too.
+# mock_rsg/calibrate.py keys its fit on the weekday ratios.
 
-_TRAFFIC_PROFILES = [
-    {"name": "Night",      "start_hour": 0,  "duration_hours": 8,  "ue_ratio": 0.1},
-    {"name": "Early",      "start_hour": 8,  "duration_hours": 1,  "ue_ratio": 1.5},
-    {"name": "Morning",    "start_hour": 9,  "duration_hours": 4,  "ue_ratio": 1.0},
-    {"name": "Afternoon",  "start_hour": 13, "duration_hours": 5,  "ue_ratio": 0.5},
-    {"name": "Evening_1",  "start_hour": 18, "duration_hours": 2,  "ue_ratio": 2.0},
-    {"name": "Evening_2",  "start_hour": 20, "duration_hours": 2,  "ue_ratio": 1.0},
-    {"name": "Late Night", "start_hour": 22, "duration_hours": 2,  "ue_ratio": 0.1},
-]
+from tools.traffic_profile import active_profiles as _active_profiles  # noqa: E402
+
+_TRAFFIC_PROFILES = _active_profiles()   # TRAFFIC_PROFILE selects it; weekday by default
 
 DEFAULT_THROUGHPUT_MBPS = 8.0
 SIM_DURATION            = 10   # seconds per simulation run
@@ -789,6 +784,8 @@ def save_run_config(run_dir: Path, config: dict) -> None:
         backend = "viavi"
     config.setdefault("backend", backend)
     config.setdefault("data_dir", os.getenv("HARNESS_DATA_DIR", "").strip() or "data/synthetic")
+    from tools.traffic_profile import active_name
+    config.setdefault("traffic_profile", active_name())
     with open(run_dir / "run_config.json", "w") as f:
         json.dump(config, f, indent=2)
 

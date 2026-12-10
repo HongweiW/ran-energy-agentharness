@@ -82,6 +82,9 @@ def _states(run_dir: Path):
     cfg = run_dir / "run_config.json"
     if cfg.exists() and json.load(open(cfg)).get("backend", "viavi") != "viavi":
         return None
+    # The fit is keyed on the weekday ratios; a run on another profile would be mislabelled
+    if cfg.exists() and json.load(open(cfg)).get("traffic_profile", "weekday") != "weekday":
+        return None
     out = []
     for it in iterations:
         # Older logs have no timestamp; iteration n is 15 × (n − 1) minutes after midnight

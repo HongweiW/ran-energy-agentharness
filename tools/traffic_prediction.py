@@ -15,10 +15,9 @@ wake_candidates; the harness turns those into wake actions even when the
 Planner returns nothing ("surge-wake-fallback").
 
 NOTE: this tool does not read data/synthetic/traffic_forecast.csv. It
-recomputes the forecast from _TRAFFIC_PROFILES, a copy of the VTZ schedule in
-experiments/common.py that drives the RSG traffic level. The two lists must
-stay identical, or the forecast will warn about surges the simulator never
-produces. The CSV is used only by the data catalog.
+recomputes the forecast from _TRAFFIC_PROFILES, the schedule that also drives
+the RSG traffic level (tools/traffic_profile.py; TRAFFIC_PROFILE selects it).
+The CSV is used only by the data catalog.
 """
 from __future__ import annotations
 
@@ -26,17 +25,11 @@ import pandas as pd
 
 _BASE_UES = 200   # 50 indoor + 150 outdoor at 1.0×, matching common.py
 
-# Daily VTZ traffic schedule: the UE count is _BASE_UES × ue_ratio.
-# Copy of experiments/common._TRAFFIC_PROFILES (see the module NOTE).
-_TRAFFIC_PROFILES = [
-    {"name": "Night",      "start_hour":  0, "duration_hours": 8, "ue_ratio": 0.1},
-    {"name": "Early",      "start_hour":  8, "duration_hours": 1, "ue_ratio": 1.5},
-    {"name": "Morning",    "start_hour":  9, "duration_hours": 4, "ue_ratio": 1.0},
-    {"name": "Afternoon",  "start_hour": 13, "duration_hours": 5, "ue_ratio": 0.5},
-    {"name": "Evening_1",  "start_hour": 18, "duration_hours": 2, "ue_ratio": 2.0},
-    {"name": "Evening_2",  "start_hour": 20, "duration_hours": 2, "ue_ratio": 1.0},
-    {"name": "Late Night", "start_hour": 22, "duration_hours": 2, "ue_ratio": 0.1},
-]
+# Daily traffic schedule: the UE count is _BASE_UES × ue_ratio. The same list
+# experiments/common.py drives the simulator with (tools/traffic_profile.py).
+from tools.traffic_profile import active_profiles as _active_profiles  # noqa: E402
+
+_TRAFFIC_PROFILES = _active_profiles()
 
 
 def _get_profile(ts: pd.Timestamp) -> dict:

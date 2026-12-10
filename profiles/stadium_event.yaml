@@ -1,0 +1,11 @@
+name: Stadium event
+description: A weekday with an evening event near the sites; a short surge to 2.5x at 19:00
+phases:
+  - {name: Night,      start_hour: 0,  duration_hours: 8, ue_ratio: 0.1}
+  - {name: Early,      start_hour: 8,  duration_hours: 1, ue_ratio: 1.5}
+  - {name: Morning,    start_hour: 9,  duration_hours: 4, ue_ratio: 1.0}
+  - {name: Afternoon,  start_hour: 13, duration_hours: 4, ue_ratio: 0.5}
+  - {name: Arrivals,   start_hour: 17, duration_hours: 2, ue_ratio: 1.5}
+  - {name: Event,      start_hour: 19, duration_hours: 2, ue_ratio: 2.5}
+  - {name: Departures, start_hour: 21, duration_hours: 1, ue_ratio: 1.5}
+  - {name: Late Night, start_hour: 22, duration_hours: 2, ue_ratio: 0.1}

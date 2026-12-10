@@ -1,0 +1,132 @@
+"""
+Tests for the demo dashboard's data layer and what it relies on: selectable
+traffic profiles (tools/traffic_profile.py), the mock's blend between
+calibrated traffic levels (mock_rsg/scenario.py), run normalisation
+(dashboard/runs.py) and the launcher's argument checks (dashboard/server.py).
+No network, browser or LLM needed.
+
+Run from the project root:
+    python -m pytest tests/test_dashboard.py
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from dashboard.runs import LOAD_SLOPE_W, P0_W, P_SLEEP_W, normalize  # noqa: E402
+from mock_rsg.scenario import _calibrated_profile, calibrated_throughput  # noqa: E402
+from tools import traffic_profile  # noqa: E402
+
+
+# ── traffic profiles ─────────────────────────────────────────────────────────
+
+def test_default_profile_is_the_published_weekday_schedule(monkeypatch):
+    monkeypatch.delenv("TRAFFIC_PROFILE", raising=False)
+    phases = traffic_profile.active_profiles()
+    assert [p["ue_ratio"] for p in phases] == [0.1, 1.5, 1.0, 0.5, 2.0, 1.0, 0.1]
+    assert traffic_profile.active_name() == "weekday"
+
+
+def test_every_shipped_profile_covers_the_day():
+    ids = [p["id"] for p in traffic_profile.available()]
+    assert ids[0] == "weekday" and "stadium_event" in ids and "weekend" in ids
+    for p in traffic_profile.available():
+        assert sum(ph["duration_hours"] for ph in p["phases"]) == 24
+
+
+def test_traffic_profile_env_selects_a_file(monkeypatch):
+    monkeypatch.setenv("TRAFFIC_PROFILE", "stadium_event")
+    assert max(p["ue_ratio"] for p in traffic_profile.active_profiles()) == 2.5
+
+
+def test_a_profile_with_a_gap_is_refused(tmp_path):
+    bad = tmp_path / "gap.yaml"
+    bad.write_text("phases:\n  - {name: A, start_hour: 0, duration_hours: 10, ue_ratio: 1}\n"
+                   "  - {name: B, start_hour: 12, duration_hours: 12, ue_ratio: 1}\n")
+    with pytest.raises(ValueError, match="must start at hour 10"):
+        traffic_profile.load(str(bad))
+
+
+# ── mock: ratios between the calibrated levels ───────────────────────────────
+
+CAL = {"profiles": {
+    "1": {"tp_by_sleeping_mbps": {"0": 6.0}, "tp_drop_per_sleeping": 0.1, "n1_prb": [20.0, None]},
+    "2": {"tp_by_sleeping_mbps": {"0": 4.0}, "tp_drop_per_sleeping": 0.1, "n1_prb": [40.0, 10.0]},
+}}
+
+
+def test_a_calibrated_ratio_is_used_as_it_is():
+    assert _calibrated_profile(CAL, 1.02) is CAL["profiles"]["1"]
+
+
+def test_a_ratio_between_levels_blends_them():
+    p = _calibrated_profile(CAL, 1.5)
+    assert abs(calibrated_throughput(p, 0) - 5.0) < 1e-9
+    assert p["n1_prb"] == [30.0, None]          # a cell missing in one level stays uncalibrated
+
+
+def test_a_ratio_past_the_highest_level_extrapolates_and_clamps_prb():
+    p = _calibrated_profile(CAL, 4.0)
+    assert abs(calibrated_throughput(p, 0) - 0.0) < 1e-9     # 4.0 - 2 x 2.0
+    assert p["n1_prb"][0] == 80.0
+    assert _calibrated_profile(CAL, 0.05) is CAL["profiles"]["1"]   # below the lowest: clamped
+
+
+# ── run normalisation ────────────────────────────────────────────────────────
+
+def _state(sleep_c2: bool, tp: float) -> dict:
+    return {"avg_throughput_mbps": tp, "sleeping_cells": int(sleep_c2), "total_cells": 4,
+            "per_site": {"S1/C1": {"n1_prb": 50.0, "n12_prb": 10.0, "avg_qos": tp, "n1_sleeping": False},
+                         "S1/C2": {"n1_prb": 0.0, "n12_prb": 20.0, "avg_qos": 0.0, "n1_sleeping": sleep_c2}}}
+
+
+def test_normalize_reads_rows_with_and_without_timestamps(tmp_path):
+    (tmp_path / "run_config.json").write_text(json.dumps(
+        {"condition": "full_harness_vtzcycle", "intent": "5 Mbps", "iterations": 2, "backend": "mock"}))
+    rows = [
+        # an old-style row: no timestamp, no pre_kpis (step 1 is 00:00)
+        {"iteration": 1, "proposed_actions": [], "approved_actions": [], "rejected_actions": [],
+         "post_kpis": _state(False, 6.0)},
+        {"iteration": 2, "timestamp": "2026-01-01 00:15:00", "pre_kpis": _state(False, 6.0),
+         "proposed_actions": [{"action": "sleep", "cell_id": 1, "reason": "low PRB"}],
+         "approved_actions": [{"action": "sleep", "cell_id": 1, "reason": "low PRB"}], "rejected_actions": [],
+         "post_kpis": _state(True, 4.0), "sim1_summary": "predicted", "tool_context_text": "ctx"},
+    ]
+    (tmp_path / "iterations.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    run = normalize(tmp_path)
+    m, s = run["meta"], run["steps"]
+    assert m["kind"] == "full" and m["backend"] == "mock" and m["cell_keys"] == ["S1/C1", "S1/C2"]
+    assert [x["minute"] for x in s] == [0, 15] and s[0]["phase"] == "Night"
+    assert s[1]["approved"][0]["cell"] == "S1/C2"           # cell_id resolved to the sector key
+    assert s[1]["qos_ok"] is False and s[1]["asleep"] == 1
+    assert s[1]["sim1_summary"] == "predicted" and s[0]["sim1_summary"] is None
+    # modelled power: awake N1 at 50 %, sleeping N1, and two N12 cells
+    expect = (P0_W + LOAD_SLOPE_W * 0.5) + P_SLEEP_W + (P0_W + LOAD_SLOPE_W * 0.1) + (P0_W + LOAD_SLOPE_W * 0.2)
+    assert abs(s[1]["ran_w"] - expect) < 0.11
+    assert abs(s[1]["ran_allon_w"] - s[1]["ran_w"] - (P0_W - P_SLEEP_W)) < 0.11
+    assert m["metrics"]["switches"] == 1 and m["metrics"]["avoidable_violation_rate"] == 0.5
+    assert normalize(tmp_path, since=1)["steps"][0]["i"] == 2
+
+
+def test_a_run_without_config_says_its_backend_is_unknown(tmp_path):
+    (tmp_path / "iterations.jsonl").write_text(json.dumps(
+        {"iteration": 1, "approved_actions": [], "post_kpis": _state(False, 6.0)}) + "\n")
+    assert normalize(tmp_path)["meta"]["backend"] == "unknown"
+
+
+# ── launcher checks (nothing is started) ─────────────────────────────────────
+
+def test_launch_refuses_combinations_that_cannot_run():
+    from dashboard.server import launch
+    with pytest.raises(ValueError, match="need an LLM"):
+        launch({"backend": "mock", "condition": "twin", "llm": "standin"})
+    with pytest.raises(ValueError, match="unknown backend"):
+        launch({"backend": "nope", "condition": "rules"})
+    with pytest.raises(ValueError, match="unknown condition"):
+        launch({"backend": "mock", "condition": "nope"})

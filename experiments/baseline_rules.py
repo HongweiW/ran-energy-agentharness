@@ -62,9 +62,12 @@ def run(
     sleep_threshold_pct:    float = 15.0,
     n12_wake_threshold_pct: float = 60.0,
     condition_name: str     = "baseline_rules",
+    run_dir=None,
 ) -> list[dict]:
     """Observe the previous window, apply the rules into the current one;
-    return the log rows (saved by main()). Wall-clock time per step is tiny,
+    return the log rows (saved by main()). With run_dir, each row is also
+    appended to run_dir/iterations.jsonl as it is made (the dashboard
+    follows a live run that way). Wall-clock time per step is tiny,
     so total_elapsed_s mostly measures the two simulations."""
     from experiments.common import make_sim_fns, _kpi_to_text_viavi
     sim_test_fn, sim_apply_fn, set_virtual_ts = make_sim_fns(scenario)
@@ -110,6 +113,7 @@ def run(
 
         results.append({
             "iteration":         i + 1,
+            "timestamp":         str(virtual_ts),
             "condition":         condition_name,
             "tools_used":        [],
             "proposed_actions":  actions,
@@ -119,10 +123,14 @@ def run(
             "n_approved":        len(actions),
             "n_rejected":        0,
             "sim2_summary":      sim_summary,
+            "pre_kpis":          kpis,     # the observed window the rules read
             "post_kpis":         post_kpis,
             "qos_violated":      violated,
             "total_elapsed_s":   round(time.time() - t0, 3),
         })
+        if run_dir is not None:
+            from experiments.common import append_result
+            append_result(run_dir, results[-1])
         qos_tag = "✗ QoS VIOLATION" if violated else "✓"
         print(
             f"  [iter {i+1:>3}] actions={len(actions)}  "

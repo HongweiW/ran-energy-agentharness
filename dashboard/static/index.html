@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAN Energy Agent · Live view</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>RAN Energy Agent <span>· intent-based cell sleep</span></h1>
+  <nav class="tabs" id="tabs">
+    <a href="#/main" data-v="main">Overview</a>
+    <a href="#/kpi" data-v="kpi">KPIs &amp; power</a>
+    <a href="#/cell" data-v="cell">Cells</a>
+    <a href="#/flow" data-v="flow">Agent flow</a>
+    <a href="#/runs" data-v="runs">Runs &amp; launch</a>
+  </nav>
+  <div class="spacer"></div>
+  <button class="btn" id="themeBtn" title="Switch light / dark">◐ Theme</button>
+</header>
+
+<div class="runbar">
+  <label class="muted small" for="runSel">Run</label>
+  <select id="runSel"></select>
+  <span class="badge" id="bBackend"></span>
+  <span class="badge" id="bCond"></span>
+  <span class="badge" id="bModel"></span>
+  <span class="badge" id="bProfile"></span>
+  <span class="badge" id="bIntent"></span>
+  <span class="badge live hidden" id="bLive"><b>LIVE</b> run in progress</span>
+  <div class="spacer"></div>
+  <a class="btn primary" id="newRun" href="#/runs">＋ New demo run</a>
+</div>
+
+<div class="play">
+  <span class="state" id="pState" role="status" aria-live="polite"></span>
+  <button class="btn" id="pPrev" title="Previous step (←)">⏮</button>
+  <button class="btn primary" id="pPlay" title="Play / pause (space)">▶</button>
+  <button class="btn" id="pNext" title="Next step (→)">⏭</button>
+  <select id="pSpeed" title="Replay speed">
+    <option value="1">1 step/s</option>
+    <option value="2">2 steps/s</option>
+    <option value="4" selected>4 steps/s</option>
+    <option value="8">8 steps/s</option>
+    <option value="16">16 steps/s</option>
+  </select>
+  <span class="clock num" id="pClock">--:--</span>
+  <span class="muted small" id="pPhase"></span>
+  <input type="range" id="pSlider" min="0" max="0" value="0" aria-label="Time of day">
+  <label class="small muted"><input type="checkbox" id="pFollow" checked> follow live</label>
+</div>
+
+<main id="view"></main>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

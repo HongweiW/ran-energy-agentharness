@@ -90,6 +90,7 @@ class IterationResult:
     total_elapsed_s:    float
     pre_kpis:           dict[str, Any] = field(default_factory=dict)
     post_kpis:          dict[str, Any] = field(default_factory=dict)
+    tool_context_text:  str = ""     # the tool block the Planner and Validator read
 
     def to_dict(self) -> dict:
         """JSON-safe log row. Keys are read by the analysis notebook and
@@ -108,6 +109,9 @@ class IterationResult:
             "rejected_actions":     self.rejected_actions,
             "planner_raw":          self.planner_raw,      # the replies, so parsing can be audited
             "validator_raw":        self.validator_raw,    # (eval/audit_parsing.py)
+            "tool_context_text":    self.tool_context_text,  # the messages between the agents,
+            "sim1_summary":         self.sim1_summary,       # for the dashboard's flow view
+            "sim2_summary":         self.sim2_summary,
             "planner_elapsed_s":    round(self.planner_elapsed_s,  2),
             "validator_elapsed_s":  round(self.validator_elapsed_s, 2),
             "total_elapsed_s":      round(self.total_elapsed_s,    2),
@@ -360,6 +364,7 @@ class AgentHarness:
             total_elapsed_s=time.time() - t_start,
             pre_kpis=pre_kpis or {},
             post_kpis=post_kpis,
+            tool_context_text=tool_block,
         )
         self.history.append(result)
         return result

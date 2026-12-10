@@ -1,0 +1,112 @@
+"""Start one experiment run for the dashboard, on any backend.
+
+Role in the dashboard: dashboard/server.py starts this script as a child
+process when someone presses "Launch" in the UI. The backend, traffic
+profile and LLM are chosen by environment variables, which the server sets
+before it starts this script, because experiments/common.py and the tools
+read them when they are imported:
+
+    USE_MOCK_RSG=1                        mock RSG (VIAVI stand-in, fitted to VIAVI runs)
+    RSG_HOST=<host>                       VIAVI AI RSG
+    RAN_BACKEND=ocudu [OCUDU_FAKE=1]      live oCUDU (or its offline fake)
+    TRAFFIC_PROFILE=<name>                tools/traffic_profile.py
+    AUTH_MODE=local CDSW_API_URL=... LLM_MODEL=...   a local OpenAI-compatible LLM
+
+The run writes output/<run-dir>/iterations.jsonl one step at a time, which is
+what the dashboard follows. Conditions:
+
+    rules        Baseline A, no LLM
+    openloop     Baseline B, one LLM, no tools / twin / validator
+    twin         Baseline C, Planner + Sim 1 + Validator, no tools
+    full         full harness, default policy
+    full_tuned   full harness, policies/tuned_calibrated.yaml
+
+--llm standin replaces both LLMs with the tuner's rule stand-ins
+(FallbackPlanner / RuleValidator): the full harness then runs without a GPU.
+
+--pace N waits N seconds after each logged step. Without it a stand-in run
+finishes a whole day in a few seconds, too fast to watch live.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--condition", required=True,
+                   choices=["rules", "openloop", "twin", "full", "full_tuned"])
+    p.add_argument("--run-dir", required=True, help="output folder; created if missing")
+    p.add_argument("--intent", default="5 Mbps")
+    p.add_argument("--iterations", type=int, default=96)
+    p.add_argument("--llm", default="env", choices=["env", "standin"],
+                   help="standin: rule stand-ins for both LLMs (full / full_tuned only)")
+    p.add_argument("--pace", type=float, default=0.0,
+                   help="seconds to wait after each logged step, so a fast run can be watched live")
+    a = p.parse_args()
+
+    import experiments.common as common
+    from experiments.common import connect_scenario, save_run_config
+
+    if a.pace > 0:
+        # Every runner logs each step through common.append_result and imports
+        # it by name after this point, so wrapping it here paces them all.
+        import time
+        _append = common.append_result
+
+        def paced_append(run_dir, result):
+            _append(run_dir, result)
+            time.sleep(a.pace)
+        common.append_result = paced_append
+
+    run_dir = Path(a.run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    model = "standin" if a.llm == "standin" else os.getenv("LLM_MODEL", "")
+    config = {"condition": a.condition, "intent": a.intent, "iterations": a.iterations,
+              "planner_model": model, "validator_model": model, "launched_by": "dashboard", "pace_s": a.pace,
+              "ocudu_fake": os.getenv("OCUDU_FAKE", "").lower() in ("1", "true", "yes")}
+
+    scenario = connect_scenario(os.getenv("RSG_HOST", ""))
+    if os.getenv("RAN_BACKEND", "").lower() == "ocudu" and hasattr(scenario, "transport"):
+        # start the profile scaling from the nominal UE count (see reset_load)
+        from ocudu_rsg.night_batch import reset_load
+        reset_load(scenario)
+
+    if a.condition == "rules":
+        from experiments.baseline_rules import run
+        save_run_config(run_dir, {**config, "planner_model": "", "validator_model": ""})
+        run(scenario, a.intent, a.iterations, condition_name="baseline_rules", run_dir=run_dir)
+    elif a.condition == "openloop":
+        from experiments.baseline_openloop_vtzcycle import run
+        save_run_config(run_dir, config)
+        run(scenario, a.intent, a.iterations, condition_name="baseline_openloop", run_dir=run_dir,
+            model_id=model)
+    elif a.condition == "twin":
+        from experiments.baseline_digital_twin_vtzcycle import run
+        save_run_config(run_dir, config)
+        run(scenario, a.intent, a.iterations, condition_name="baseline_digital_twin", run_dir=run_dir,
+            model_id=model)
+    else:
+        from agent.policy import load_policy
+        from experiments.full_harness_vtzcycle import run
+        policy_path = "policies/tuned_calibrated.yaml" if a.condition == "full_tuned" else None
+        policy = load_policy(str(PROJECT_ROOT / policy_path) if policy_path else None)
+        kwargs = {}
+        if a.llm == "standin":
+            from experiments.tune_policy import FallbackPlanner, RuleValidator
+            kwargs = {"llm": FallbackPlanner(), "validator_llm": RuleValidator()}
+            config.update(planner="FallbackPlanner", validator="RuleValidator")
+        save_run_config(run_dir, {**config, "policy": policy_path or "default"})
+        run(scenario, a.intent, a.iterations, condition_name=a.condition, run_dir=run_dir,
+            planner_model_id=model, validator_model_id=model, policy=policy, verbose=False, **kwargs)
+    print(f"✓ Results saved to {run_dir}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

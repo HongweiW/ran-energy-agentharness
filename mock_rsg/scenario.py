@@ -152,18 +152,33 @@ def load_calibration() -> dict | None:
 
 
 def _calibrated_profile(cal: dict, ratio: float) -> dict:
-    """The calibrated traffic level nearest to this UE ratio. The harness only
-    uses the profile ratios VIAVI ran, so the nearest one is an exact match."""
-    key = min(cal["profiles"], key=lambda k: abs(float(k) - ratio))
-    if abs(float(key) - ratio) > 0.05:
-        raise ValueError(f"no calibrated traffic level near {ratio:g}× (have {sorted(cal['profiles'])})")
-    return cal["profiles"][key]
+    """The calibrated traffic level for this UE ratio.
+
+    The weekday profile only uses ratios VIAVI ran, so the nearest level is
+    an exact match. Another profile (tools/traffic_profile.py) can ask for a
+    ratio between two levels, or past the highest: that gives a blend of the
+    two nearest levels, linear in the ratio (extrapolated past the highest
+    level, clamped at the lowest), with weights in "blend"."""
+    levels = sorted(cal["profiles"], key=float)
+    key = min(levels, key=lambda k: abs(float(k) - ratio))
+    if abs(float(key) - ratio) <= 0.05 or ratio <= float(levels[0]):
+        return cal["profiles"][key]
+    hi = next((k for k in levels if float(k) > ratio), levels[-1])
+    lo = levels[levels.index(hi) - 1]
+    w = (ratio - float(lo)) / (float(hi) - float(lo))     # > 1 past the highest level
+    p_lo, p_hi = cal["profiles"][lo], cal["profiles"][hi]
+    prb = [None if a is None or b is None else round(min(100.0, max(0.0, a + w * (b - a))), 1)
+           for a, b in zip(p_lo["n1_prb"], p_hi["n1_prb"])]
+    return {"blend": [(1.0 - w, p_lo), (w, p_hi)], "n1_prb": prb}
 
 
 def calibrated_throughput(profile: dict, n_sleeping: int, sleeping_key: str | None = None) -> float:
     """Calibrated throughput for one traffic level: the logged value when VIAVI
     ran this exact set of sleeping cells ("0,2,4"), otherwise interpolated between
-    the observed sleeping counts and extended with the fitted line outside them."""
+    the observed sleeping counts and extended with the fitted line outside them.
+    A blended level (see _calibrated_profile) mixes its two levels' values."""
+    if "blend" in profile:
+        return sum(w * calibrated_throughput(p, n_sleeping, sleeping_key) for w, p in profile["blend"])
     logged = profile.get("tp_by_sleeping_set_mbps", {})
     if sleeping_key is not None and sleeping_key in logged:
         return logged[sleeping_key]
