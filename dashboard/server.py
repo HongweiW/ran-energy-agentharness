@@ -103,6 +103,7 @@ def meta() -> dict:
             {"id": "twin", "label": "Baseline C · digital twin + validator", "needs_llm": True, "no_standin": True},
             {"id": "full", "label": "Full harness · default policy", "needs_llm": True},
             {"id": "full_tuned", "label": "Full harness · tuned policy", "needs_llm": True},
+            {"id": "full_ops", "label": "Full harness · commercial ops layer", "needs_llm": True},
         ],
         "profiles": [{"id": p["id"], "name": p["name"], "description": p["description"],
                       "phases": p["phases"]} for p in available_profiles()],
@@ -135,7 +136,7 @@ def launch(body: dict) -> dict:
     iterations = max(1, min(96 * 3, int(body.get("iterations", 96))))
     intent = f"{float(body.get('intent_mbps', 5)):g} Mbps"
     pace = max(0.0, min(30.0, float(body.get("pace_s", 0) or 0)))
-    if condition not in ("rules", "openloop", "twin", "full", "full_tuned"):
+    if condition not in ("rules", "openloop", "twin", "full", "full_tuned", "full_ops"):
         raise ValueError(f"unknown condition {condition!r}")
     if condition in ("openloop", "twin") and llm == "standin":
         raise ValueError("Baselines B and C need an LLM; pick an Ollama or vLLM model")

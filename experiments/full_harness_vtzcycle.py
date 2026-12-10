@@ -42,6 +42,7 @@ from agent.context import ALL_TOOLS
 from agent.catalog import load_catalog
 from agent.discovery import add_discovery_args, discover, resolve
 from agent.policy import DEFAULT_POLICY, Policy, load_policy, tunable_params
+from agent.ops import config_dict, load_ops
 from experiments.common import (
     Resume,
     add_resume_arg,
@@ -75,6 +76,7 @@ def run(
     verbose: bool = True,
     bindings: dict[str, dict] | None = None,
     resume: Resume | None = None,
+    ops=None,
 ) -> list[dict]:
     """Run n_iterations 15-minute steps of the closed loop; return the log rows.
 
@@ -99,6 +101,7 @@ def run(
         validator_llm=validator_llm,
         policy=policy,
         bindings=bindings,
+        ops=ops,
     )
 
     # midnight today (or the resumed run's); iterations advance virtually
@@ -200,9 +203,15 @@ def main():
         "--policy", default=None,
         help="Policy file with the harness thresholds (e.g. policies/tuned.yaml). Default: built-in values.",
     )
+    parser.add_argument(
+        "--ops", default=None,
+        help="Operations layer config (e.g. policies/ops_commercial.yaml): change control, "
+             "sleep depth and energy in kWh, verification and rollback (agent/ops.py). Default: off.",
+    )
     add_resume_arg(parser)
     args, _ = parser.parse_known_args()
     policy = load_policy(args.policy)
+    ops = load_ops(args.ops)
 
     enabled    = frozenset(args.tools)
     discovery  = None
@@ -229,6 +238,8 @@ def main():
         )
     if policy != DEFAULT_POLICY:
         label += f"_{policy.name}"
+    if ops is not None:
+        label += f"_ops-{ops.name}"
     condition  = f"{label}__{model_slug}"
 
     planner_id   = args.model or os.getenv("LLM_MODEL", "")
@@ -252,6 +263,7 @@ def main():
             "iterations":      args.iterations,
             "tools":           sorted(enabled),
             "policy":          {"name": policy.name, **tunable_params(policy)},
+            **({"ops": config_dict(ops)} if ops is not None else {}),
             **({"discovery": discovery.to_dict()} if discovery is not None else {}),
         })
 
@@ -262,7 +274,7 @@ def main():
     run(scenario, args.intent, args.iterations, enabled, condition, args.model,
         args.validator_model, run_dir=run_dir,
         planner_model_id=planner_id, validator_model_id=validator_id, policy=policy,
-        bindings=discovery.bindings if discovery is not None else None, resume=resume)
+        bindings=discovery.bindings if discovery is not None else None, resume=resume, ops=ops)
 
 
 if __name__ == "__main__":

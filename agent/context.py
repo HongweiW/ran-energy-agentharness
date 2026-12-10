@@ -64,6 +64,8 @@ def assemble(
     intent_mbps: float | None = None,
     policy: Policy | None = None,
     bindings: dict[str, dict] | None = None,
+    ops=None,
+    n12_prb: dict[int, float] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """
     Build the tool context for one cycle.
@@ -80,6 +82,12 @@ def assemble(
 
     policy supplies the numeric thresholds (agent/policy.py); None uses the
     defaults.
+
+    ops (an agent/ops.OpsLayer, optional) shapes the guidance: it holds back
+    sleep candidates (hysteresis, dwell, quarantine, rate limit, energy),
+    staggers the surge wakes, picks each sleep's depth and adds forced wakes
+    (rollbacks, finished deep warm-ups) as ctx["ops_forced_wake"].
+    n12_prb ({cell_id: coverage cell PRB %}) orders the staggered wakes.
 
     raw_context_dict  — structured data for logging / correlation analysis
     formatted_prompt_block — human-readable text injected into the LLM prompt
@@ -251,6 +259,17 @@ def assemble(
         wake_candidates: list[int] = []
         if surge_imminent and sleeping_cell_ids:
             wake_candidates = sorted(sleeping_cell_ids)
+
+        # Operations layer (agent/ops.py): what may happen this step
+        shaped = None
+        if ops is not None:
+            shaped = ops.shape(cell_ids=cell_ids, raw_sleep=sleep_candidates, raw_wake=wake_candidates,
+                               surge_step=surge_step, utilization=current_utilization,
+                               sleeping=_sleeping_set, surge_ratio=policy.surge_ratio, n12_prb=n12_prb)
+            sleep_candidates = shaped.sleep
+            wake_candidates = shaped.wake
+            ctx["sleep_candidates"] = sleep_candidates
+            ctx["ops_forced_wake"] = shaped.forced_wake
         ctx["wake_candidates"] = wake_candidates
 
         # Required wakes: sleeping cells a certified blocker says must be on air
@@ -272,6 +291,8 @@ def assemble(
             "pricing_tier":         pricing_data.get("current_tier", ""),
             "pricing_price":        pricing_data.get("current_price_per_kwh", None),
             **({"role_blocked": role_blocked, "required_wake": required_wake} if bindings else {}),
+            **({"ops_held": sorted(shaped.held), "ops_forced_wake": sorted(shaped.forced_wake),
+                "ops_wake_deferred": shaped.wake_deferred} if shaped else {}),
         }
 
         lines.append("### Pre-computed Action Guidance")
@@ -289,6 +310,8 @@ def assemble(
             )
         if required_wake:
             lines.append(f"WAKE these cells (Sleeping, must be on air): {required_wake}")
+        if shaped:
+            lines += shaped.lines()
         lines.append("")
 
     return ctx, "\n".join(lines)

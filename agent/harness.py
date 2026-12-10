@@ -13,6 +13,12 @@ Orchestrates one closed-loop iteration:
   5. VIAVI AI RSG applies approved actions    (Sim 2)
   6. Log everything
 
+With an ops config (agent/ops.py, --ops policies/ops_commercial.yaml) an
+operations layer runs around these steps: it verifies the new measurement
+and rolls back breaching sleeps, shapes the guidance (change control, sleep
+depth, staggered wakes), gives deep cells their warm-up, pre-checks each
+sleep's sector on the Sim 1 prediction, and logs kWh and € per step.
+
 The `enabled_tools` parameter controls which tools are active,
 enabling ablation experiments without changing any other code.
 
@@ -46,6 +52,8 @@ from agent.context   import assemble, ALL_TOOLS
 from agent.policy    import Policy
 from agent.planner   import plan
 from agent.validator import validate
+from agent.ops       import OpsConfig, OpsLayer
+from tools.energy_pricing import query as energy_pricing_query
 
 
 # ── Simulation interface ──────────────────────────────────────────────────────
@@ -91,6 +99,7 @@ class IterationResult:
     pre_kpis:           dict[str, Any] = field(default_factory=dict)
     post_kpis:          dict[str, Any] = field(default_factory=dict)
     tool_context_text:  str = ""     # the tool block the Planner and Validator read
+    ops:                dict = field(default_factory=dict)   # the ops layer's record (agent/ops.py)
 
     def to_dict(self) -> dict:
         """JSON-safe log row. Keys are read by the analysis notebook and
@@ -117,6 +126,7 @@ class IterationResult:
             "total_elapsed_s":      round(self.total_elapsed_s,    2),
             "pre_kpis":             self.pre_kpis,
             "post_kpis":            self.post_kpis,
+            **({"ops": self.ops} if self.ops else {}),
         }
 
 
@@ -141,6 +151,7 @@ class AgentHarness:
         validator_llm: ChatOpenAI | None = None,
         policy: Policy | None = None,
         bindings: dict[str, dict] | None = None,
+        ops: OpsConfig | None = None,
     ):
         """Wire the loop together.
 
@@ -155,6 +166,8 @@ class AgentHarness:
         digital-twin baseline passes BLUEPRINT_SYSTEM_PROMPT.
         policy: thresholds from policies/*.yaml (None = defaults).
         bindings: role-bound datasets chosen by discovery (agent/roles.py).
+        ops: the operations layer's config (agent/ops.py); None runs the
+        loop as before.
         """
         self.llm                    = llm
         self.validator_llm          = validator_llm or llm
@@ -166,6 +179,7 @@ class AgentHarness:
         self.policy                 = policy
         self.bindings               = bindings or {}
         self.history: list[IterationResult] = []
+        self.ops = OpsLayer(ops, float(operator_intent.split()[0])) if ops else None
 
     def run_iteration(
         self,
@@ -198,6 +212,13 @@ class AgentHarness:
 
         intent_mbps = float(self.operator_intent.split()[0])
 
+        # Ops layer: verify the new measurement (rollbacks) before deciding
+        if self.ops:
+            self.ops.begin_step(iteration, timestamp, pre_kpis, sleeping_cell_ids or [])
+        n12 = None
+        if pre_kpis and pre_kpis.get("per_site"):
+            n12 = {j: v["n12_prb"] for j, (_, v) in enumerate(sorted(pre_kpis["per_site"].items()))}
+
         # Step 1 — assemble tool context
         tool_ctx, tool_block = assemble(
             timestamp=timestamp,
@@ -209,6 +230,8 @@ class AgentHarness:
             intent_mbps=intent_mbps,
             policy=self.policy,
             bindings=self.bindings,
+            ops=self.ops,
+            n12_prb=n12,
         )
 
         # Step 2 — planner proposes actions
@@ -313,11 +336,35 @@ class AgentHarness:
                 for cid in tool_ctx.get("required_wake") or [] if cid not in have_wake
             ]
 
+        # Ops layer: forced wakes (rollbacks, finished warm-ups), then wake
+        # gating (deep warm-up, dwell on the Planner's own wakes)
+        if self.ops:
+            forced = tool_ctx.get("ops_forced_wake") or {}
+            have_wake = {a["cell_id"] for a in proposed if a["action"] == "wake"}
+            proposed = [a for a in proposed if not (a["action"] == "sleep" and a["cell_id"] in forced)]
+            proposed += [{"action": "wake", "cell_id": cid, "reason": why}
+                         for cid, why in sorted(forced.items()) if cid not in have_wake]
+            harness_wakes = (set(forced) | set(tool_ctx.get("wake_candidates") or [])
+                             | set(static_wake_candidates or []) | set(tool_ctx.get("required_wake") or []))
+            proposed, _ = self.ops.gate_wakes(proposed, harness_wakes)
+
         # Step 3 — simulate proposed actions (Sim 1)
+        sim1_kpis: dict = {}
         if proposed:
-            sim1_summary, _ = self.sim_test_fn(proposed)
+            sim1_summary, sim1_kpis = self.sim_test_fn(proposed)
         else:
             sim1_summary = "No actions proposed — simulation skipped."
+
+        # Ops layer: pre-check each sleep's sector on the Sim 1 prediction;
+        # if one is rejected, test the rest again so the Validator sees them
+        if self.ops and proposed:
+            proposed, pre_rejected = self.ops.precheck(proposed, sim1_kpis)
+            if pre_rejected:
+                rule_rejected += pre_rejected
+                if proposed:
+                    sim1_summary, sim1_kpis = self.sim_test_fn(proposed)
+                else:
+                    sim1_summary = "All proposed actions failed the verification pre-check — simulation skipped."
 
         # Step 4 — validator approves / rejects
         validator_approved, rejected, validator_raw, t_val = validate(
@@ -347,6 +394,12 @@ class AgentHarness:
             sim2_summary = "No actions approved — nothing applied."
             post_kpis    = {}
 
+        ops_record: dict = {}
+        if self.ops:
+            state = post_kpis or pre_kpis or {}
+            price = energy_pricing_query(timestamp)["current_price_per_kwh"]
+            ops_record = self.ops.end_step(approved, state, price)
+
         result = IterationResult(
             iteration=iteration,
             timestamp=timestamp,
@@ -365,6 +418,7 @@ class AgentHarness:
             pre_kpis=pre_kpis or {},
             post_kpis=post_kpis,
             tool_context_text=tool_block,
+            ops=ops_record,
         )
         self.history.append(result)
         return result

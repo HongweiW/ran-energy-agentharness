@@ -112,10 +112,11 @@ def test_twin_learns_capacity(scn):
     test_fn, apply_fn, set_ts = make_sim_fns(scn)
     set_ts(pd.Timestamp("2026-01-01 19:00"))    # Evening_1, 2.0x
     before = dict(scn.twin.capacity)
-    scn.transport.topo.layers["N12"]["dl_capacity_mbps"] = 300   # the "real" N12 is narrower
+    scn.transport.topo.layers["N12"]["dl_capacity_mbps"] = 200   # the "real" N12 is narrower than the twin's 300
     for _ in range(6):
         test_fn([])
-    assert scn.twin.capacity["S2/N12/C3"] < before["S2/N12/C3"]
+    # S1/N12/C2 runs at ~50 % PRB; the twin does not learn from a saturated cell (PRB ≥ 99 %)
+    assert scn.twin.capacity["S1/N12/C2"] < before["S1/N12/C2"]
 
 
 def test_full_loop_on_fake_ocudu(tmp_path, scn):

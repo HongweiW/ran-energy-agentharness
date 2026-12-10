@@ -20,6 +20,8 @@ what the dashboard follows. Conditions:
     twin         Baseline C, Planner + Sim 1 + Validator, no tools
     full         full harness, default policy
     full_tuned   full harness, policies/tuned_calibrated.yaml
+    full_ops     full harness, default policy + the commercial operations layer
+                 (policies/ops_commercial.yaml, agent/ops.py)
 
 --llm standin replaces both LLMs with the tuner's rule stand-ins
 (FallbackPlanner / RuleValidator): the full harness then runs without a GPU.
@@ -41,7 +43,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--condition", required=True,
-                   choices=["rules", "openloop", "twin", "full", "full_tuned"])
+                   choices=["rules", "openloop", "twin", "full", "full_tuned", "full_ops"])
     p.add_argument("--run-dir", required=True, help="output folder; created if missing")
     p.add_argument("--intent", default="5 Mbps")
     p.add_argument("--iterations", type=int, default=96)
@@ -93,6 +95,7 @@ def main() -> None:
         run(scenario, a.intent, a.iterations, condition_name="baseline_digital_twin", run_dir=run_dir,
             model_id=model)
     else:
+        from agent.ops import config_dict, load_ops
         from agent.policy import load_policy
         from experiments.full_harness_vtzcycle import run
         policy_path = "policies/tuned_calibrated.yaml" if a.condition == "full_tuned" else None
@@ -102,9 +105,11 @@ def main() -> None:
             from experiments.tune_policy import FallbackPlanner, RuleValidator
             kwargs = {"llm": FallbackPlanner(), "validator_llm": RuleValidator()}
             config.update(planner="FallbackPlanner", validator="RuleValidator")
-        save_run_config(run_dir, {**config, "policy": policy_path or "default"})
+        ops = load_ops(PROJECT_ROOT / "policies" / "ops_commercial.yaml") if a.condition == "full_ops" else None
+        save_run_config(run_dir, {**config, "policy": policy_path or "default",
+                                  **({"ops": config_dict(ops)} if ops else {})})
         run(scenario, a.intent, a.iterations, condition_name=a.condition, run_dir=run_dir,
-            planner_model_id=model, validator_model_id=model, policy=policy, verbose=False, **kwargs)
+            planner_model_id=model, validator_model_id=model, policy=policy, verbose=False, ops=ops, **kwargs)
     print(f"✓ Results saved to {run_dir}", flush=True)
 
 

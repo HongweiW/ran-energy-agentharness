@@ -1,0 +1,430 @@
+"""
+Commercial-operations layer: what a production energy-saving rApp does that
+the demo's closed loop does not.
+
+Challenge of the demo (2026-12-10). Compared with how operators run cell
+switch-off in commercial networks, the harness differed in three ways, and
+this module adds each as an opt-in layer around the unchanged loop:
+
+1. CHANGE CONTROL. The demo switched up to 21 of 21 cells in one 15-minute
+   step and woke them all in one step before a surge; on a single snapshot
+   the rule baseline flipped cells 336 times a day. Operators cap the blast
+   radius of each change, require the low load to persist before acting
+   (hysteresis), keep a minimum dwell time between opposite switches (anti
+   ping-pong), change at most one cell per site per step so any degradation
+   can be traced to one change, and stagger mass wakes so a surge does not
+   meet a signalling storm.
+
+2. ENERGY IN WATTS, WITH SLEEP DEPTH. The demo scored "share of cells
+   asleep". A business case is kWh and money, and the largest saving is deep
+   sleep (radio unit powered down), which only pays when the cell can be
+   woken early enough. Each sleep is given the depth that saves the most over
+   the time the forecast expects it to last (agent/energy_model.py), sleeps
+   that would not pay for their switch are held, deep cells are woken their
+   warm-up time ahead of a surge, and a wake of a deep cell takes that
+   warm-up: the cell is on air only one lead time later, even in an
+   emergency. Every step logs kWh and € saved.
+
+3. VERIFY, THEN ROLL BACK. The demo applied a change and logged the result;
+   nothing checked it, and the intent was checked on the network MEAN, so a
+   coverage cell at 95 % PRB behind a sleeping capacity cell went unseen.
+   Here a sleep is pre-checked per sector on the Sim 1 prediction (coverage
+   cell PRB, sector user throughput) and every sleeping cell is re-checked on
+   each new measurement. A sector that breaches is rolled back (its cell
+   woken at once, bypassing change control) and the cell is quarantined from
+   energy saving for a while, as SON verification does.
+
+Role in the harness: AgentHarness (agent/harness.py) holds one OpsLayer per
+run when an ops config is given (--ops policies/ops_commercial.yaml) and
+calls, per step: begin_step (verification on the new measurement), shape
+(inside agent/context.assemble: filters and orders the sleep candidates,
+staggers the surge wakes, picks depths), gate_wakes (deep warm-up, dwell on
+the Planner's own wakes), precheck (on the Sim 1 KPIs) and end_step (state
+and energy accounting, logged under "ops" in iterations.jsonl). Everything
+is enforced in code, like the harness's other rules, so neither LLM can
+bypass it. Without an ops config nothing changes.
+
+Layout: OpsConfig (+ load_ops) → Shaped (one step's guidance) → OpsLayer.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass, field, fields, replace
+from pathlib import Path
+
+import pandas as pd
+import yaml
+
+from agent.energy_model import PowerModel, choose_depth, step_energy
+
+STEP_MINUTES = 15
+
+
+@dataclass(frozen=True)
+class OpsConfig:
+    """The ops layer's settings (policies/ops_commercial.yaml)."""
+    name: str = "commercial"
+    # 1. change control
+    change_control: bool = True
+    sleep_entry_steps: int = 2            # a cell must qualify this many steps in a row
+    min_dwell_steps: int = 4              # no opposite switch within this many steps (1 h)
+    max_sleep_share_per_step: float = 0.25  # of the sleepable cells, per step (at least 1)
+    max_sleeps_per_site_per_step: int = 1
+    stagger_surge_wakes: bool = True
+    # 2. energy and sleep depth
+    energy_aware: bool = True
+    deep_sleep: bool = True
+    min_net_saving_kwh: float = 0.0       # hold a sleep that saves no more than this
+    forecast_horizon_steps: int = 96      # how far ahead to look for the sleep's end
+    p_idle_w: float = 130.0
+    load_slope_w: float = 94.0
+    p_light_w: float = 75.0
+    p_deep_w: float = 20.0
+    light_switch_kwh: float = 0.002
+    deep_switch_kwh: float = 0.011
+    deep_wake_lead_steps: int = 1
+    # 3. verification and rollback
+    verification: bool = True
+    coverage_prb_max: float = 85.0        # a sleeping cell's own-sector coverage (N12) cell
+    sector_qos_floor: float = 1.0         # × intent: mean user throughput in the sector
+    quarantine_steps: int = 8             # no sleep for this many steps after a rollback (2 h)
+
+    def power_model(self) -> PowerModel:
+        return PowerModel(p_idle_w=self.p_idle_w, load_slope_w=self.load_slope_w,
+                          p_light_w=self.p_light_w,
+                          p_deep_w=self.p_deep_w if self.deep_sleep else self.p_light_w,
+                          light_switch_kwh=self.light_switch_kwh, deep_switch_kwh=self.deep_switch_kwh,
+                          deep_wake_lead_steps=self.deep_wake_lead_steps)
+
+
+def load_ops(path: str | Path | None) -> OpsConfig | None:
+    """The ops config in a YAML file; None (no ops layer) when path is None."""
+    if path is None:
+        return None
+    data = yaml.safe_load(Path(path).read_text()) or {}
+    known = {f.name for f in fields(OpsConfig)}
+    unknown = set(data) - known - {"meta"}
+    if unknown:
+        raise ValueError(f"{path}: unknown ops fields {sorted(unknown)}")
+    values = {k: v for k, v in data.items() if k in known}
+    values.setdefault("name", Path(path).stem)
+    cfg = replace(OpsConfig(), **values)
+    if cfg.coverage_prb_max > 100 or cfg.sector_qos_floor <= 0 or cfg.max_sleep_share_per_step <= 0:
+        raise ValueError(f"{path}: coverage_prb_max ≤ 100, sector_qos_floor > 0 and "
+                         "max_sleep_share_per_step > 0 are required")
+    return cfg
+
+
+@dataclass
+class Shaped:
+    """One step's guidance after the ops layer: what context.assemble shows and enforces."""
+    sleep: list[int]
+    wake: list[int]
+    forced_wake: dict[int, str]           # cell -> reason (rollback, deep warm-up done)
+    held: dict[int, str]                  # sleep candidates held back, with the reason
+    wake_deferred: list[int]              # surge wakes left for a later step (stagger)
+    depth: dict[int, str]                 # planned depth of each sleep
+    expected_steps: int | None            # how long the forecast expects a sleep now to last
+
+    def lines(self) -> list[str]:
+        """Prompt lines for the "### Pre-computed Action Guidance" section."""
+        out = []
+        if self.held:
+            out.append("HELD by operations rules (do not sleep now): "
+                       + "; ".join(f"cell {c}: {r}" for c, r in sorted(self.held.items())))
+        if self.depth:
+            by = {}
+            for c, d in self.depth.items():
+                by.setdefault(d, []).append(c)
+            out.append("Sleep depth: " + ", ".join(f"{d} {sorted(cs)}" for d, cs in sorted(by.items()))
+                       + (f" (forecast: asleep ~{self.expected_steps * STEP_MINUTES / 60:.1f} h)"
+                          if self.expected_steps else ""))
+        if self.wake_deferred:
+            out.append(f"Surge wakes staggered: later steps wake {sorted(self.wake_deferred)}")
+        if self.forced_wake:
+            out.append(f"WAKE these cells (operations: rollback or warm-up done): {sorted(self.forced_wake)}")
+            out += [f"  cell {c}: {r}" for c, r in sorted(self.forced_wake.items())]
+        return out
+
+    def to_dict(self) -> dict:
+        return {"sleep": self.sleep, "wake": self.wake,
+                "forced_wake": {str(k): v for k, v in self.forced_wake.items()},
+                "held": {str(k): v for k, v in self.held.items()},
+                "wake_deferred": self.wake_deferred,
+                "depth": {str(k): v for k, v in self.depth.items()},
+                "expected_steps": self.expected_steps}
+
+
+@dataclass
+class OpsLayer:
+    """The ops layer's state over one run (one per AgentHarness)."""
+    cfg: OpsConfig
+    intent_mbps: float
+    step: int = 0
+    timestamp: pd.Timestamp | None = None
+    site_keys: list[str] = field(default_factory=list)       # per_site keys; index = cell_id
+    streak: dict[int, int] = field(default_factory=dict)     # steps in a row as a sleep candidate
+    last_change: dict[int, tuple[int, str]] = field(default_factory=dict)
+    depth: dict[int, str] = field(default_factory=dict)      # sleeping cells' depth
+    warming: dict[int, int] = field(default_factory=dict)    # deep cell -> step its warm-up ends
+    quarantine: dict[int, tuple[int, str]] = field(default_factory=dict)  # cell -> (until step, why)
+    rollback: dict[int, str] = field(default_factory=dict)   # this step's rollbacks
+    shaped: Shaped | None = None
+    _record: dict = field(default_factory=dict)
+    _late: set = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self.model = self.cfg.power_model()
+
+    # ── helpers ──────────────────────────────────────────────────────────────
+    def _site(self, cid: int) -> str:
+        return self.site_keys[cid].split("/")[0] if cid < len(self.site_keys) else str(cid)
+
+    def _sector(self, cid: int) -> str:
+        return self.site_keys[cid] if cid < len(self.site_keys) else str(cid)
+
+    def _breach(self, s: dict) -> str | None:
+        """Why a sector with its capacity cell asleep breaches, or None."""
+        if s.get("n12_prb", 0.0) > self.cfg.coverage_prb_max:
+            return f"coverage cell at {s['n12_prb']:.0f}% PRB > {self.cfg.coverage_prb_max:.0f}%"
+        floor = self.intent_mbps * self.cfg.sector_qos_floor
+        if 0.0 < s.get("avg_qos", 0.0) < floor:
+            return f"sector users at {s['avg_qos']:.2f} Mbps < {floor:.2f}"
+        return None
+
+    def _dwell_left(self, cid: int, after: str) -> int:
+        """Steps left before the cell may switch again after its last `after` switch."""
+        if not self.cfg.change_control or cid not in self.last_change:
+            return 0
+        step, action = self.last_change[cid]
+        return max(0, self.cfg.min_dwell_steps - (self.step - step)) if action == after else 0
+
+    # ── 1. start of step: verify the measurement ─────────────────────────────
+    def begin_step(self, iteration: int, timestamp, kpis: dict | None, sleeping: list[int]) -> None:
+        """New measurement: reconcile state, verify every sleeping cell, plan rollbacks."""
+        self.step, self.timestamp = iteration, pd.Timestamp(timestamp)
+        self.rollback, self._record, self._late = {}, {}, set()
+        per_site = (kpis or {}).get("per_site") or {}
+        if per_site:
+            self.site_keys = sorted(per_site)
+        asleep = set(sleeping)
+        self.depth = {c: d for c, d in self.depth.items() if c in asleep}
+        for c in asleep - set(self.depth):
+            self.depth[c] = "light"          # asleep before this run, or put to sleep by someone else
+        self.warming = {c: s for c, s in self.warming.items() if c in asleep}
+        self.quarantine = {c: q for c, q in self.quarantine.items() if q[0] > self.step}
+
+        if not (self.cfg.verification and per_site):
+            return
+        for cid in sorted(asleep):
+            if cid in self.warming or cid >= len(self.site_keys):
+                continue
+            why = self._breach(per_site[self.site_keys[cid]])
+            if why:
+                self.rollback[cid] = f"rollback: {why} in {self._sector(cid)}"
+                self.quarantine[cid] = (self.step + self.cfg.quarantine_steps, "rolled back at step "
+                                        f"{self.step} ({why})")
+
+    # ── 2. guidance: change control, depth, stagger ──────────────────────────
+    def _surge_step(self, surge_ratio: float) -> int | None:
+        """Steps until the next surge in the day-long forecast (the harness's own
+        forecast looks 3 steps ahead, too short to ramp wakes up gently)."""
+        from tools.traffic_prediction import query as forecast
+        return forecast(timestamp=self.timestamp, horizon=self.cfg.forecast_horizon_steps,
+                        surge_ratio=surge_ratio)["surge_step"]
+
+    def _cap(self, n_cells: int) -> int:
+        """Most sleeps, or planned wakes, in one step."""
+        return max(1, math.ceil(self.cfg.max_sleep_share_per_step * n_cells))
+
+    def _lead(self, c: int) -> int:
+        return self.model.deep_wake_lead_steps if self.depth.get(c) == "deep" else 0
+
+    def shape(self, cell_ids: list[int], raw_sleep: list[int], raw_wake: list[int],
+              surge_step: int | None, utilization: dict[int, float], sleeping: set[int],
+              surge_ratio: float, n12_prb: dict[int, float] | None = None) -> Shaped:
+        """Turn the harness's raw candidates into what may happen this step."""
+        cfg = self.cfg
+        raw = set(raw_sleep)
+        for c in cell_ids:
+            self.streak[c] = self.streak.get(c, 0) + 1 if c in raw else 0
+
+        held: dict[int, str] = {}
+        ok: list[int] = []
+        for c in raw_sleep:
+            if c in self.quarantine:
+                held[c] = f"quarantined until step {self.quarantine[c][0]} ({self.quarantine[c][1]})"
+            elif left := self._dwell_left(c, "wake"):
+                held[c] = f"dwell: woken {cfg.min_dwell_steps - left} step(s) ago, {left} more"
+            elif cfg.change_control and self.streak[c] < cfg.sleep_entry_steps:
+                held[c] = f"hysteresis: qualified {self.streak[c]}/{cfg.sleep_entry_steps} steps"
+            else:
+                ok.append(c)
+
+        surge = self._surge_step(surge_ratio) if (cfg.energy_aware or cfg.change_control) else None
+        # A wake ramp is due when the cells asleep need all the steps left before
+        # the surge at the planned-wake cap (deep cells their warm-up earlier)
+        asleep = sorted(sleeping - set(self.warming))
+        ramp = False
+        if cfg.change_control and cfg.stagger_surge_wakes and surge and asleep:
+            last = max(surge - 1 - self._lead(c) for c in asleep)
+            ramp = last + 1 <= math.ceil(len(asleep) / self._cap(len(cell_ids)))
+        if cfg.change_control and surge and ok:
+            short = surge - 1 < cfg.min_dwell_steps
+            for c in list(ok):
+                if ramp or short:
+                    held[c] = ("pre-surge wake ramp under way" if ramp else
+                               f"sleep would end within the {cfg.min_dwell_steps}-step dwell (surge in {surge} steps)")
+                    ok.remove(c)
+
+        depth: dict[int, str] = {}
+        expected = None
+        if cfg.energy_aware and ok:
+            expected = surge - 1 if surge else cfg.forecast_horizon_steps
+            d, savings = choose_depth(self.model, expected, cfg.min_net_saving_kwh)
+            if d is None:
+                for c in ok:
+                    held[c] = f"not worth it: asleep ~{expected * STEP_MINUTES} min saves {max(savings.values()):.3f} kWh"
+                ok = []
+            else:
+                depth = {c: d for c in ok}
+
+        if cfg.change_control and ok:
+            cap = self._cap(len(cell_ids))
+            per_site: dict[str, int] = {}
+            chosen = []
+            for c in sorted(ok, key=lambda c: (utilization.get(c, 0.0), c)):   # coldest first
+                site = self._site(c)
+                if len(chosen) >= cap:
+                    held[c] = f"rate limit: {cap} sleeps per step"
+                elif per_site.get(site, 0) >= cfg.max_sleeps_per_site_per_step:
+                    held[c] = f"one change per site per step ({site})"
+                else:
+                    chosen.append(c)
+                    per_site[site] = per_site.get(site, 0) + 1
+            ok = sorted(chosen)
+            depth = {c: depth[c] for c in ok if c in depth}
+
+        # Forced wakes: rollbacks, and deep cells whose warm-up is over
+        forced = dict(self.rollback)
+        for c, ready in self.warming.items():
+            if ready <= self.step:
+                forced[c] = "deep warm-up done: back on air"
+
+        # Surge wakes. Without change control: the harness's list, all at once.
+        # With it: a ramp of at most the cap per step, from the day-long
+        # forecast, so each cell is on air before the surge (deep cells their
+        # warm-up earlier); cells whose deadline is now are always included.
+        wake = [c for c in raw_wake if c not in self.warming and c not in forced]
+        deferred: list[int] = []
+        if cfg.change_control and cfg.stagger_surge_wakes and surge and asleep:
+            todo = [c for c in asleep if c not in forced]
+            def deadline(c: int) -> int:
+                return surge - 1 - self._lead(c)
+            order = sorted(todo, key=lambda c: (deadline(c), -(n12_prb or {}).get(c, 0.0), c))
+            must = [c for c in order if deadline(c) <= 0]
+            self._late = {c for c in must if deadline(c) < 0}   # detected too late for the warm-up
+            n_now = len(must)
+            if ramp or wake:
+                last = max(deadline(c) for c in order)
+                n_now = max(n_now, math.ceil(len(order) / (max(last, 0) + 1)),
+                            min(self._cap(len(cell_ids)), len(order)) if ramp else 0)
+            now = must + [c for c in order if c not in must][:max(0, n_now - len(must))]
+            deferred = sorted(set(order) - set(now)) if (ramp or wake) else []
+            wake = sorted(now)
+
+        self.shaped = Shaped(sleep=sorted(ok), wake=wake, forced_wake=forced, held=held,
+                             wake_deferred=deferred, depth=depth, expected_steps=expected)
+        return self.shaped
+
+    # ── 3. before Sim 1: wakes take their warm-up; dwell on the Planner's wakes
+    def gate_wakes(self, proposed: list[dict], harness_wakes: set[int]) -> tuple[list[dict], list[dict]]:
+        """Returns (actions to test and apply now, wakes held back with the reason).
+
+        A wake of a deep sleeping cell starts its warm-up instead: the cell
+        is woken in the network deep_wake_lead_steps later (as a forced
+        wake). A wake the Planner added on its own is held during the dwell
+        after the cell's sleep; the harness's wakes (surge, QoS, rollback,
+        must be on air) never are."""
+        kept, held = [], []
+        ready = {c for c, s in self.warming.items() if s <= self.step}
+        for a in proposed:
+            c = a["cell_id"]
+            if a["action"] != "wake":
+                kept.append(a)
+                continue
+            if c in self.warming and c not in ready:
+                held.append({**a, "reason": f"deep warm-up in progress, on air at step {self.warming[c]}"})
+            elif self.depth.get(c) == "deep" and c not in ready and self.model.deep_wake_lead_steps > 0:
+                self.warming[c] = self.step + self.model.deep_wake_lead_steps
+                self._record.setdefault("deep_wakes_started", []).append(c)
+                if c in self._late or not a.get("reason", "").startswith("surge imminent"):
+                    self._record.setdefault("late_wakes", []).append(c)   # needed now, on air later
+                held.append({**a, "reason": f"deep warm-up started, on air at step {self.warming[c]}"})
+            elif c not in harness_wakes and (left := self._dwell_left(c, "sleep")) \
+                    and c not in self.rollback:
+                held.append({**a, "reason": f"dwell: asleep {self.cfg.min_dwell_steps - left} step(s), "
+                                            f"Planner wake held {left} more"})
+            else:
+                kept.append(a)
+        if held:
+            self._record["wakes_held"] = held
+        return kept, held
+
+    # ── 4. after Sim 1: per-sector pre-check of the sleeps ───────────────────
+    def precheck(self, proposed: list[dict], sim1_kpis: dict | None) -> tuple[list[dict], list[dict]]:
+        """Reject sleeps whose own sector breaches in the Sim 1 prediction."""
+        per_site = (sim1_kpis or {}).get("per_site") or {}
+        if not (self.cfg.verification and per_site):
+            return proposed, []
+        keys = sorted(per_site)
+        kept, rejected = [], []
+        for a in proposed:
+            c = a["cell_id"]
+            why = self._breach(per_site[keys[c]]) if a["action"] == "sleep" and c < len(keys) else None
+            if why:
+                rejected.append({"action": "sleep", "cell_id": c,
+                                 "reason": f"verification pre-check: Sim 1 predicts {why} in {keys[c]}"})
+                self.quarantine[c] = (self.step + self.cfg.min_dwell_steps, f"pre-check at step {self.step}: {why}")
+            else:
+                kept.append(a)
+        if rejected:
+            self._record["precheck_rejected"] = [r["cell_id"] for r in rejected]
+        return kept, rejected
+
+    # ── 5. end of step: state and energy ─────────────────────────────────────
+    def end_step(self, approved: list[dict], state_kpis: dict | None, price_per_kwh: float | None) -> dict:
+        """Record what was applied; return the step's "ops" log record."""
+        switches: dict[str, int] = {}
+        plan = self.shaped.depth if self.shaped else {}
+        for a in approved:
+            c = a["cell_id"]
+            self.last_change[c] = (self.step, a["action"])
+            if a["action"] == "sleep":
+                d = plan.get(c, "light")
+                self.depth[c] = d
+                switches[d] = switches.get(d, 0) + 1
+            else:
+                self.depth.pop(c, None)
+                self.warming.pop(c, None)
+        per_site = (state_kpis or {}).get("per_site") or {}
+        keys = sorted(per_site)
+        asleep_now = {i for i, k in enumerate(keys) if per_site[k].get("n1_sleeping")}
+        warming = len(asleep_now & set(self.warming))
+        by_depth: dict[str, int] = {}
+        for c in asleep_now - set(self.warming):
+            d = self.depth.get(c, "light")
+            by_depth[d] = by_depth.get(d, 0) + 1
+        rec = dict(self._record)
+        rec["energy"] = step_energy(self.model, by_depth, warming, switches, price_per_kwh)
+        if self.rollback:
+            rec["rollback"] = {str(c): r for c, r in self.rollback.items()}
+        if self.shaped:
+            rec["guidance"] = self.shaped.to_dict()
+        rec["quarantined"] = sorted(self.quarantine)
+        return rec
+
+
+def config_dict(cfg: OpsConfig | None) -> dict | None:
+    """The config as recorded in run_config.json."""
+    return asdict(cfg) if cfg else None
