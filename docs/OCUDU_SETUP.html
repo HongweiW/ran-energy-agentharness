@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Energy harness on oCUDU</title>
+<meta name="claude:search" content="A technical explainer of how a RAN energy-saving agent harness is connected to a live oCUDU 5G DU running in test mode on one server, in place of a remote simulator. It has a wiring diagram of the containers, ports and power meters, one control step on the live network, what is real versus emulated, the oCUDU changes made, the first measurements of CPU power and throughput, and how to run it.">
+<style>
+/* VOICE  work: a lab setup sheet for the person who runs it next, sibling of HARNESS_EXPLAINER.html
+   IDEA   the bench wiring diagram taped next to the rack: what plugs into what, on which port and core
+   PICTURE a wiring diagram (SVG) of harness, twin, transport, DU/CU-CP containers, meters and LLM
+   COLOUR neutral ground, orange for the live network, blue for harness code, gold for the LLM, red for open issues
+   TYPE   system UI, monospace for code; LAYOUT one 1000px column, numbered sections, stacks below 700px */
+:root{color-scheme:light dark;
+  --bg:light-dark(#f7f7f5,#15171b);--panel:light-dark(#fff,#1d2026);--ink:light-dark(#1d1f23,#e7e9ec);
+  --muted:light-dark(#5d636e,#9aa1ab);--line:light-dark(#dfe1e5,#31353d);--soft:light-dark(#eef0f3,#262a31);
+  --accent:light-dark(#2f5fd0,#7ea2ff);--net:light-dark(#d0611d,#f08a4b);--code:light-dark(#3d7be0,#7ea2ff);
+  --llm:light-dark(#a8850f,#e0c45a);--twin:light-dark(#7a5bd6,#a88cf0);--data:light-dark(#1f8e7b,#4cc2ad);
+  --ok:light-dark(#1d8a4c,#4cc27f);--warn:light-dark(#b7791f,#e2a845);--bad:light-dark(#c0392b,#e0675a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);overflow-x:clip;font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1000px;margin:0 auto;padding:32px 16px 80px}
+h1{font-size:clamp(28px,4vw,38px);line-height:1.1;margin:0 0 10px;text-wrap:balance}
+h2{font-size:22px;margin:48px 0 8px;padding-top:12px;border-top:1px solid var(--line);text-wrap:balance}
+h3{font-size:17px;margin:0 0 6px}
+p{margin:8px 0}.lead{color:var(--muted);font-size:17px;max-width:780px}
+.small{font-size:14px;color:var(--muted)}
+code{font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--soft);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+nav.toc{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:14px;margin:14px 0 0}
+nav.toc a{color:var(--accent);text-decoration:none;white-space:nowrap}nav.toc a:hover{text-decoration:underline}
+.status{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:20px 0 0}
+.status div{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:14px}
+.status b{display:block;font-size:15px}
+.status .ok b{color:var(--ok)}.status .warn b{color:var(--warn)}.status .bad b{color:var(--bad)}
+@media(max-width:760px){.status{grid-template-columns:repeat(2,minmax(0,1fr))}}
+figure{margin:18px 0 0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
+figcaption{font-size:14px;color:var(--muted);margin-top:8px}
+.map{width:100%;height:auto;display:block;color:var(--ink)}
+.map text{font:12px system-ui,sans-serif;fill:currentColor}
+.map text.b{font-weight:700;font-size:13px}.map text.l{font-size:11px;fill:var(--muted)}
+.map rect{stroke-width:1.6}.map .ar{stroke:var(--muted);stroke-width:1.5;fill:none}.map .d{stroke-dasharray:5 4}
+.map .ah{fill:var(--muted)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:13px}tr:last-child td{border-bottom:0}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-top:14px}
+.pill{display:inline-block;font-size:12px;font-weight:700;padding:1px 8px;border-radius:999px;white-space:nowrap}
+.pill.real{background:color-mix(in srgb,var(--net) 20%,transparent);color:var(--net)}
+.pill.emu{background:color-mix(in srgb,var(--twin) 20%,transparent);color:var(--twin)}
+.pill.syn{background:var(--soft);color:var(--muted)}
+.flow{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:16px 0 6px}
+.flow div{background:var(--panel);border:1px solid var(--line);border-top:4px solid var(--c,var(--net));border-radius:10px;padding:10px 12px;font-size:14px;position:relative}
+.flow b{display:block;font-size:14px}.flow span{color:var(--muted);font-size:13px}
+.flow div:not(:last-child)::after{content:"→";position:absolute;right:-7px;top:50%;transform:translate(50%,-50%);color:var(--muted)}
+@media(max-width:820px){.flow{grid-template-columns:minmax(0,1fr)}.flow div:not(:last-child)::after{content:"↓";right:50%;top:auto;bottom:-15px;transform:translateX(50%)}}
+.cells{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-top:12px}
+.cells>div{border:1px solid var(--line);border-radius:8px;padding:8px;background:var(--panel);font-size:13px}
+.cells .n1,.cells .n12{border-radius:5px;padding:3px 6px;margin-top:4px;font-size:12px}
+.cells .n1{background:color-mix(in srgb,var(--net) 18%,transparent)}.cells .n12{background:var(--soft)}
+@media(max-width:700px){.cells{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.sweep{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:14px}
+@media(max-width:760px){.sweep{grid-template-columns:minmax(0,1fr)}}
+.sweep .panel{margin:0}
+.bar{display:grid;grid-template-columns:5.5em minmax(0,1fr) 4.6em;gap:8px;align-items:center;font-size:13px;margin:6px 0}
+.bar i{display:block;height:14px;border-radius:3px;background:var(--net)}
+.bar .v{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bar .tp{grid-column:2/4;font-size:12px;color:var(--muted);margin-top:-4px}
+.alert{border-left:4px solid var(--bad);background:color-mix(in srgb,var(--bad) 8%,var(--panel));border-radius:6px;padding:12px 14px;margin-top:14px}
+.code{position:relative;margin:10px 0}
+pre{background:var(--soft);border-radius:8px;padding:12px 14px;overflow-x:auto;font:13px/1.5 ui-monospace,Menlo,monospace;margin:0}
+.copy{position:absolute;top:6px;right:6px;font:inherit;font-size:12px;min-height:32px;padding:2px 10px;border-radius:6px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+.copy:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+ul{padding-left:20px}li{margin:4px 0}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--muted)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<main>
+<h1>The energy harness now runs on a live oCUDU network on this server</h1>
+<p class="lead">The harness's network moved from the remote VIAVI simulator to a real oCUDU DU in test mode on this server, with 12 cells and 32 test users each. Sleep and wake, the scheduler, PRB use, user throughput and CPU power are measured. Only how users move off a sleeping cell is emulated. The agent code is unchanged: one environment variable, <code>RAN_BACKEND=ocudu</code>, swaps the network.</p>
+<div class="status">
+  <div class="ok"><b>Live loop works</b>Sleep, wake, measure: 10–16 s a step</div>
+  <div class="ok"><b>Power sweep valid</b>−21 % CPU power with 6 cells asleep at peak</div>
+  <div class="bad"><b>24 h runs to redo</b>Load bug in the batch, now fixed</div>
+  <div class="warn"><b>Local LLM not tested yet</b>GPU free since 2026-12-10</div>
+</div>
+<nav class="toc">
+  <a href="#wiring">1. Wiring</a><a href="#step">2. One step</a><a href="#real">3. Real or emulated</a>
+  <a href="#cells">4. The 12 cells</a><a href="#ocudu">5. oCUDU changes</a><a href="#measured">6. Measured so far</a>
+  <a href="#batch">7. The overnight batch</a><a href="#run">8. Running it</a><a href="#next">9. Next steps</a>
+</nav>
+
+<h2 id="wiring">1. What plugs into what</h2>
+<figure>
+<svg class="map" viewBox="0 0 960 400" role="img" aria-label="Wiring: the harness calls ocudu_rsg.Scenario, which runs Sim 1 on a twin model and observations and Sim 2 on the live DU through LiveTransport; the DU runs in Docker on cores 3 to 35; power comes from the Grace meters; the local LLM serves the Planner and Validator.">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah"/></marker></defs>
+<rect x="20" y="30" width="200" height="76" rx="8" fill="color-mix(in srgb,var(--code) 12%,var(--panel))" stroke="var(--code)"/>
+<text x="34" y="54" class="b">Harness loop</text><text x="34" y="74">experiments/*_vtzcycle.py</text><text x="34" y="92" class="l">Planner → rules → Validator</text>
+<rect x="290" y="30" width="180" height="76" rx="8" fill="color-mix(in srgb,var(--code) 12%,var(--panel))" stroke="var(--code)"/>
+<text x="304" y="54" class="b">ocudu_rsg.Scenario</text><text x="304" y="74">RAN_BACKEND=ocudu</text><text x="304" y="92" class="l">same calls as VIAVI's SDK</text>
+<rect x="560" y="30" width="160" height="76" rx="8" fill="color-mix(in srgb,var(--code) 12%,var(--panel))" stroke="var(--code)"/>
+<text x="574" y="54" class="b">LiveTransport</text><text x="574" y="74">websocket, JSON</text><text x="574" y="92" class="l">transport.py</text>
+<rect x="755" y="14" width="190" height="300" rx="12" fill="none" stroke="var(--muted)" class="d"/>
+<text x="770" y="334" class="l">Docker on this server (run.sh)</text>
+<rect x="768" y="30" width="164" height="128" rx="8" fill="color-mix(in srgb,var(--net) 14%,var(--panel))" stroke="var(--net)"/>
+<text x="782" y="54" class="b">es_du: odu</text><text x="782" y="74">12 cells, test mode</text><text x="782" y="92">32 test UEs a cell</text><text x="782" y="110" class="l">cores 3–35</text><text x="782" y="128" class="l">port 18101</text><text x="782" y="146" class="l">mock CU inside</text>
+<rect x="768" y="200" width="164" height="90" rx="8" fill="var(--panel)" stroke="var(--muted)" class="d"/>
+<text x="782" y="224" class="b">es_cu: ocucp</text><text x="782" y="244" class="l">port 18102, cores 65–66</text><text x="782" y="262" class="l">idle: test-mode DU</text><text x="782" y="278" class="l">never connects</text>
+<rect x="290" y="200" width="180" height="76" rx="8" fill="color-mix(in srgb,var(--twin) 12%,var(--panel))" stroke="var(--twin)"/>
+<text x="304" y="224" class="b">TwinScenario</text><text x="304" y="244">capacity model</text><text x="304" y="262" class="l">refit from live data</text>
+<rect x="560" y="200" width="160" height="76" rx="8" fill="color-mix(in srgb,var(--net) 14%,var(--panel))" stroke="var(--net)"/>
+<text x="574" y="224" class="b">Grace meters</text><text x="574" y="244">hwmon, no root</text><text x="574" y="262" class="l">cpu_w per step</text>
+<rect x="20" y="200" width="170" height="76" rx="8" fill="color-mix(in srgb,var(--llm) 12%,var(--panel))" stroke="var(--llm)" class="d"/>
+<text x="34" y="224" class="b">Local LLM</text><text x="34" y="244">vLLM, port 8000</text><text x="34" y="262" class="l">not yet tested</text>
+<rect x="20" y="320" width="200" height="60" rx="8" fill="color-mix(in srgb,var(--data) 12%,var(--panel))" stroke="var(--data)"/>
+<text x="34" y="344" class="b">data/ocudu</text><text x="34" y="364" class="l">HARNESS_DATA_DIR</text>
+<rect x="290" y="320" width="180" height="60" rx="8" fill="color-mix(in srgb,var(--data) 12%,var(--panel))" stroke="var(--data)"/>
+<text x="304" y="344" class="b">build_data</text><text x="304" y="364" class="l">history from oCUDU runs</text>
+<line x1="220" y1="68" x2="288" y2="68" class="ar" marker-end="url(#a)"/><text x="230" y="60" class="l">sim calls</text>
+<line x1="470" y1="68" x2="558" y2="68" class="ar" marker-end="url(#a)"/><text x="478" y="60" class="l">observe, Sim 2</text>
+<line x1="720" y1="60" x2="766" y2="60" class="ar" marker-end="url(#a)"/><line x1="766" y1="82" x2="722" y2="82" class="ar" marker-end="url(#a)"/>
+<text x="724" y="100" class="l">1 s</text>
+<line x1="380" y1="106" x2="380" y2="198" class="ar" marker-end="url(#a)"/><text x="388" y="160" class="l">Sim 1</text>
+<line x1="640" y1="200" x2="640" y2="108" class="ar" marker-end="url(#a)"/><text x="648" y="160" class="l">watts</text>
+<line x1="105" y1="200" x2="105" y2="108" class="ar d" marker-end="url(#a)"/><text x="113" y="160" class="l">Planner, Validator</text>
+<line x1="205" y1="320" x2="205" y2="108" class="ar" marker-end="url(#a)"/><text x="213" y="300" class="l">tools</text>
+<line x1="290" y1="350" x2="222" y2="350" class="ar" marker-end="url(#a)"/><text x="232" y="342" class="l">writes</text>
+</svg>
+<figcaption>Solid lines are in use. Dashed lines are built but not yet run: the LLM, and the CU-CP path that only works with a DU that has real F1. The transport sends <code>test_mode_traffic_set</code> and <code>cell_deactivate</code>/<code>cell_activate</code> to the DU and receives its 1 s metrics.</figcaption>
+</figure>
+
+<div class="scroll panel">
+<table class="stack">
+<thead><tr><th>Part</th><th>Where it runs</th><th>Address or file</th><th>What to watch</th></tr></thead>
+<tbody>
+<tr><td>DU (<code>odu</code>)</td><td>container <code>es_du</code>, cores 3–35</td><td><code>ws://127.0.0.1:18101</code>, config <code>ocudu_rsg/run/du_12c.yml</code></td><td>Same cores as MWC27 real mode and tmexp: run only one of them at a time</td></tr>
+<tr><td>CU-CP (<code>ocucp</code>)</td><td>container <code>es_cu</code>, cores 65–66</td><td><code>ws://127.0.0.1:18102</code>, <code>cu_cp.yml</code></td><td>Started but unused in test mode</td></tr>
+<tr><td>oCUDU build</td><td><code>~/ocudu202612/ocudu_es</code>, branch <code>energy_saving</code></td><td>upstream <code>ea1f0fe</code> + 2 local commits</td><td>Not pushed; patch copy in <code>ocudu_rsg/run/</code>. Leave <code>~/agentran_demo/ocudu</code> alone (uncommitted PRB-blocklist work)</td></tr>
+<tr><td>Power</td><td>Grace hwmon meters</td><td><code>cpu_w</code>, <code>module_w</code></td><td>Use <code>cpu_w</code>: <code>module_w</code> includes the GPU, which other projects use</td></tr>
+<tr><td>LLM</td><td>vLLM on the GPU</td><td><code>http://localhost:8000/v1</code></td><td>Port 8000 is shared with other projects' model servers: check what is serving first</td></tr>
+</tbody></table>
+</div>
+
+<h2 id="step">2. One step on the live network</h2>
+<p>VIAVI's simulator is stateless: every call starts with all cells awake. A live network keeps its state. So each <code>run_for()</code> brings the network to the sleeping set the harness asked for, changing only what differs, in an order that never leaves users without a cell.</p>
+<div class="flow">
+  <div><b>1. Wake</b><span>Activate cells leaving sleep, wait 5 s while the MAC and PHY restart</span></div>
+  <div><b>2. Move traffic</b><span>One <code>test_mode_traffic_set</code> for the new user split</span></div>
+  <div><b>3. Sleep</b><span>Deactivate cells entering sleep, check they left the report</span></div>
+  <div><b>4. Settle</b><span>5 s for the scheduler to reach the new load</span></div>
+  <div><b>5. Measure</b><span>5 s of DU reports → PRB and Mbit/s per cell, plus watts</span></div>
+</div>
+<p><b>Sim 1 never touches the network.</b> Switching a cell off to see what happens is the very disruption the Validator exists to prevent, so Sim 1 runs on <code>TwinScenario</code>, a capacity model of the same cells. Every live measurement refits it, and every Sim 2 logs how far off the twin was (<code>extra.twin_error</code>). Observations and Sim 2 run live.</p>
+
+<h2 id="real">3. What is real, emulated or still synthetic</h2>
+<div class="scroll panel">
+<table class="stack">
+<thead><tr><th>Part</th><th>Source</th><th>Detail</th></tr></thead>
+<tbody>
+<tr><td>Sleep / wake</td><td><span class="pill real">real</span></td><td>The DU's own stop_cell / start_cell, driven by the same F1AP gNB-CU Configuration Update a CU-CP sends (TS 38.473)</td></tr>
+<tr><td>Scheduler, PRB use, DL rate</td><td><span class="pill real">real</span></td><td>oCUDU DU in test mode. CQI is fixed at 15; there is no radio channel</td></tr>
+<tr><td>Server power</td><td><span class="pill real">real</span></td><td>The DU's compute (Grace CPU), not a radio unit's power amplifier</td></tr>
+<tr><td>Users leaving a sleeping cell</td><td><span class="pill emu">emulated</span></td><td><code>ocudu_rsg/traffic.py</code> moves their load to N1 neighbours and the sector's N12 cell; test mode has no mobility</td></tr>
+<tr><td>Load over the day</td><td><span class="pill emu">schedule</span></td><td>The harness's 7-step schedule (<code>_TRAFFIC_PROFILES</code>), as with VIAVI</td></tr>
+<tr><td>Sim 1</td><td><span class="pill emu">model</span></td><td>The twin, fitted to oCUDU measurements</td></tr>
+<tr><td>History for the tools</td><td><span class="pill real">measured</span></td><td>From logged oCUDU runs once <code>build_data --runs</code> has them; synthetic before that</td></tr>
+<tr><td>Faults, maintenance, prices</td><td><span class="pill syn">synthetic</span></td><td>Listed per file in <code>data/ocudu/PROVENANCE.json</code></td></tr>
+</tbody></table>
+</div>
+
+<h2 id="cells">4. The 12 cells the harness sees</h2>
+<p>Two sites with three sectors each. Every sector has a capacity cell (N1, 100 MHz, may sleep) and a coverage cell (N12, 40 MHz, always on). The narrow coverage carrier is deliberate: with 100 MHz everywhere nothing ever congests, and every sleep looks free. Sectors carry different load (weights 0.4 to 2.0), so only some N1 cells are worth putting to sleep. Edit <code>ocudu_rsg/topology.yaml</code>, not the code, to change any of this.</p>
+<div class="cells" id="cells"></div>
+<p class="small">cell_id is the index the LLMs use. A sleeping N1 cell's users go 10–15 % to each awake N1 neighbour and the rest to its own N12 cell.</p>
+
+<h2 id="ocudu">5. What had to change in oCUDU</h2>
+<div class="panel">
+<h3>Finding: a test-mode DU never talks to the CU-CP</h3>
+<p>The plan was to sleep cells with the CU-CP's upstream <code>cell_lock</code>. In test mode, though, the DU's F1-C ends at a mock CU built into the DU, so the CU-CP never sees it. The fix adds two DU commands, <code>cell_deactivate</code> and <code>cell_activate</code>, which feed the DU's F1AP the same gNB-CU Configuration Update a CU-CP would send. <code>OCUDU_LOCK_VIA=du</code> is the default; <code>cucp</code> is kept for a DU with real F1.</p>
+</div>
+<div class="scroll panel">
+<table class="stack">
+<thead><tr><th>Commit</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>093ad4cc83</code></td><td>MWC27's test-mode work rebased onto upstream <code>ea1f0fe</code>: live per-UE traffic control (<code>test_mode_traffic_set</code>) and per-cell scheduler limits, ported to upstream's API changes</td></tr>
+<tr><td><code>9a2ce5f0cc</code></td><td>The DU cell on/off commands, and test UEs re-created when a cell restarts. Before this, a reactivated cell stayed empty; now all 32 UEs are back within 2 s</td></tr>
+</tbody></table>
+</div>
+
+<h2 id="measured">6. Measured so far</h2>
+<p><b>Sleeping all six capacity cells saves real compute power at peak load, but halves user throughput.</b> Each bar is the CPU power averaged over 30 s with that many N1 cells asleep. The grey line under it is the mean throughput per user.</p>
+<div class="sweep" id="sweep"></div>
+<p class="small">Power sweep of 2026-12-09, 23:14–23:22. At night load the differences (about 2 W) are smaller than the spread between readings (up to ±9 W), so treat them as no saving. The DU's slot processing for the remaining cells sets a floor of roughly 47–50 W.</p>
+<div class="scroll panel">
+<table>
+<thead><tr><th>Load</th><th class="n">N1 cells asleep</th><th class="n">Per user (Mbit/s)</th><th class="n">Worst sector (Mbit/s)</th><th>N12 PRB use</th></tr></thead>
+<tbody>
+<tr><td>0.1× (night)</td><td class="n">6</td><td class="n">8.66</td><td class="n">8.65</td><td>4–19 %</td></tr>
+<tr><td>2.0× (evening peak)</td><td class="n">0</td><td class="n">8.21</td><td class="n">8.09</td><td>23–95 %</td></tr>
+<tr><td>2.0× (evening peak)</td><td class="n">6</td><td class="n">4.06</td><td class="n">2.50</td><td>68–99 %</td></tr>
+</tbody></table>
+</div>
+<p>This is the trade-off a layered network should show, and the one the agent has to manage: free sleep at night, a real cost at the evening peak.</p>
+
+<h2 id="batch">7. The overnight batch, and why its 24 h runs don't count</h2>
+<p><code>python -m ocudu_rsg.night_batch</code> ran the power sweep, then three 96-step days on the live network: the full harness with the default policy, with the <code>tuned_calibrated</code> policy, and the rule baseline. The LLM steps used the policy tuner's code stand-ins, so no GPU was needed.</p>
+<div class="alert">
+<p><b>The three days ran at different loads.</b> All stages shared one <code>Scenario</code>. <code>make_sim_fns</code> takes the number of users it finds at its first call as the baseline, so each run inherited whatever the stage before it left behind.</p>
+</div>
+<div class="scroll panel">
+<table class="stack">
+<thead><tr><th>Run</th><th>Load it actually saw</th><th class="n">Reward</th><th class="n">N1 asleep (mean)</th><th class="n">QoS violations</th></tr></thead>
+<tbody>
+<tr><td>Full harness, default policy</td><td>2× nominal</td><td class="n">0.51</td><td class="n">51 %</td><td class="n">0</td></tr>
+<tr><td>Full harness, tuned policy</td><td>0.1× nominal</td><td class="n">0.93</td><td class="n">93 %</td><td class="n">0</td></tr>
+<tr><td>Rule baseline</td><td>0.01× nominal</td><td class="n">1.00</td><td class="n">100 %</td><td class="n">0</td></tr>
+</tbody></table>
+</div>
+<p>Fixed on 2026-12-10: <code>reset_load()</code> in <code>night_batch.py</code> puts the load back to nominal before every run, and the 59 tests pass. The days need to be rerun before any policy can be compared. Each takes 18–33 minutes. The power sweep was not affected.</p>
+
+<h2 id="run">8. Running it</h2>
+<p>Network up, then a smoke test, then a day. One step takes about 15 s live, so 96 steps take 20–35 minutes.</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre>cd ~/agentWI/ran-energy-agentharness
+ocudu_rsg/run/run.sh up          # also: status | logs | down
+export RAN_BACKEND=ocudu OCUDU_DU_WS=ws://127.0.0.1:18101 OCUDU_CUCP_WS=ws://127.0.0.1:18102
+
+python -m ocudu_rsg.build_data   # data/ocudu (add --runs output/run_*_ocudu_* for measured history)
+HARNESS_DATA_DIR=data/ocudu python experiments/full_harness_vtzcycle.py --intent "5 Mbps"
+
+python -m ocudu_rsg.night_batch --stages runs   # the three comparison days, unattended</pre></div>
+<p>With the local LLM in <code>.env</code> (start the model with <code>~/agentran/ocudu_demo/scripts/llm.sh up</code> once the GPU is free, then score it offline before a network run):</p>
+<div class="code"><button class="copy" type="button">Copy</button><pre>AUTH_MODE=local
+CDSW_API_URL=http://localhost:8000/v1
+LLM_MODEL=nemotron
+LLM_MAX_TOKENS=8192
+LLM_TIMEOUT=300
+
+python -m eval.run_evals && python -m eval.eval_discovery</pre></div>
+<p class="small">Offline, without any network: <code>OCUDU_FAKE=1</code> swaps in <code>FakeTransport</code>, which is what <code>tests/test_ocudu_rsg.py</code> uses. Timing knobs: <code>OCUDU_SETTLE_S</code>, <code>OCUDU_WINDOW_S</code>, <code>OCUDU_UNLOCK_S</code>, <code>OCUDU_VERIFY_S</code>.</p>
+
+<h2 id="next">9. Next steps</h2>
+<ol>
+<li><b>Rerun the three days</b> with the load fix (about 70 minutes), so the policies finally see the same traffic.</li>
+<li><b>Run the Planner and Validator on the local LLM</b> now that the GPU is free. Score Nemotron and Qwen3 offline first (<code>eval.benchmark --repeat 3</code>).</li>
+<li><b>Rebuild <code>data/ocudu</code></b> from the live runs so the history tool reads measured data, and track the twin's Sim-1 error across a day.</li>
+<li><b>Count energy in watts, not cells asleep:</b> combine a per-state base-station model (3GPP TR 38.864) with the measured CPU power, so that a short sleep that costs a transition saves nothing.</li>
+<li><b>Make realism matter for the score:</b> report the 5th-percentile user instead of the mean, add Poisson arrivals so load varies inside a step, and run several days per policy for confidence intervals.</li>
+</ol>
+<p class="small">Full detail, open risks and bring-up notes: <code>docs/OCUDU_INTEGRATION.md</code>. The harness itself: <code>docs/HARNESS_EXPLAINER.html</code>.</p>
+</main>
+<script>
+{
+const sectors=[["S1","C1",1,7,0.4],["S1","C2",2,8,0.7],["S1","C3",3,9,1.0],["S2","C1",4,10,1.3],["S2","C2",5,11,1.6],["S2","C3",6,12,2.0]];
+document.getElementById('cells').innerHTML=sectors.map((s,i)=>`<div><b>cell_id ${i}</b> · ${s[0]}/${s[1]}<div class="n1">N1 · PCI ${s[2]} · sleeps</div><div class="n12">N12 · PCI ${s[3]} · on</div><div class="small">weight ${s[4]}</div></div>`).join('');
+const sweep=[["0.1× load (night)",[[0,49.53,1.87,8.38],[2,55.91,9.16,8.41],[4,49.87,7.61,8.49],[6,47.13,6.51,8.66]]],
+["1.0× load (morning)",[[0,61.64,4.71,8.32],[2,60.07,1.13,8.35],[4,58.45,1.83,8.35],[6,55.48,1.12,6.81]]],
+["2.0× load (evening peak)",[[0,72.58,1.25,8.22],[2,73.24,2.11,8.18],[4,64.59,1.52,7.13],[6,57.19,2.89,4.06]]]];
+const max=80;
+document.getElementById('sweep').innerHTML=sweep.map(([t,rows])=>`<div class="panel"><h3>${t}</h3>${rows.map(r=>`<div class="bar"><span>${r[0]} asleep</span><i style="width:${(r[1]/max*100).toFixed(1)}%"></i><span class="v">${r[1].toFixed(1)} W</span><span class="tp">±${r[2].toFixed(1)} W · ${r[3].toFixed(2)} Mbit/s per user</span></div>`).join('')}</div>`).join('');
+for(const b of document.querySelectorAll('.copy'))b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(b.nextElementSibling.textContent);b.textContent='Copied'}catch(e){b.textContent='Select and copy'}setTimeout(()=>b.textContent='Copy',1500)});
+}
+</script>
+</body>
+</html>
