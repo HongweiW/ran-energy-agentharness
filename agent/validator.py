@@ -3,6 +3,20 @@ Validator Agent.
 
 Reviews Planner actions against simulation results and tool context.
 Returns approved actions, rejected actions, and a structured decision log.
+
+Role in the blueprint: step 4 of the closed loop, the second LLM. It sees the
+Sim 1 result (digital-twin test of the proposed actions) and the same tool
+context as the Planner, and vetoes unsafe sleeps. AgentHarness treats its
+answer as veto-only (approved = proposed minus rejected sleeps), so it can
+block energy savings but never add an action. eval/eval_validator.py scores
+it alone.
+
+NOTE: SYSTEM_PROMPT is sent to the LLM verbatim and quotes the Sim 1 summary
+format ("avg_throughput=X.XX Mbps  sleeping=Y/Z") produced by the runners'
+simulation functions; keep the two in step. The user message layout built
+in validate() ("### Simulation Results", the ```json block, "### Operator
+Intent") is parsed by regex in experiments/tune_policy.RuleValidator, the
+code stand-in used for tuning; change both together.
 """
 from __future__ import annotations
 
@@ -70,7 +84,13 @@ def validate(
     llm: ChatOpenAI,
 ) -> tuple[list[dict], list[dict], str, float]:
     """
+    Ask the Validator LLM to approve or reject the proposed actions.
+
     Returns (approved_actions, rejected_actions, raw_response, elapsed_seconds).
+
+    No proposals means no LLM call: returns ([], [], "[]", 0.0). An
+    unreadable reply gives empty approved/rejected lists, which the harness's
+    veto-only rule turns into "approve everything".
     """
     if not proposed_actions:
         return [], [], "[]", 0.0

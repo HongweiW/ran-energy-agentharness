@@ -15,6 +15,16 @@ Safety rule: a certified safety-critical dataset (data/catalog_policy.yaml)
 is always enabled. If discovery leaves one out, it is added back and the
 miss is recorded in safety_added, so a run never loses a safety check but
 the miss still shows up in the results.
+
+Role in the blueprint: the "Discovery" experimental condition. The runners
+(experiments/full_harness*.py with --discover, maintenance_scenario.py) call
+discover() once and pass result.enabled_tools and result.bindings to
+AgentHarness; eval/eval_discovery.py and eval/benchmark.py score it alone.
+resolve() is also used without an LLM (oracle selections in tests and the
+maintenance scenario).
+
+NOTE: SYSTEM_PROMPT is sent to the LLM verbatim; editing it changes the
+discovery eval results.
 """
 from __future__ import annotations
 
@@ -47,6 +57,11 @@ Respond with JSON only, no markdown:
 
 @dataclass
 class DiscoveryResult:
+    """What discovery chose and what the harness should run with.
+
+    enabled_tools and bindings are what the runners pass to AgentHarness;
+    the rest is for the run log and the discovery eval.
+    """
     selected:      list[str]
     reasons:       dict[str, str]
     enabled_tools: frozenset[str]
@@ -57,12 +72,14 @@ class DiscoveryResult:
     elapsed_s:     float = 0.0
 
     def to_dict(self) -> dict:
+        """JSON-safe form, saved in run metadata and the discovery eval output."""
         d = asdict(self)
         d["enabled_tools"] = sorted(self.enabled_tools)
         d["elapsed_s"] = round(self.elapsed_s, 2)
         return d
 
     def summary(self) -> str:
+        """Human-readable report the runners print before the first cycle."""
         lines = [f"Discovery chose {len(self.selected)} dataset(s) in {self.elapsed_s:.1f}s:"]
         lines += [f"  {name}: {self.reasons.get(name, '')}" for name in self.selected]
         if self.safety_added:
@@ -77,6 +94,7 @@ class DiscoveryResult:
 
 
 def _is_selection(value) -> bool:
+    """find_json filter: {"selected": [...]} or a bare list of names/objects."""
     if isinstance(value, dict):
         return isinstance(value.get("selected"), list)
     return isinstance(value, list) and all(
@@ -100,7 +118,14 @@ def _parse_selection(text: str) -> list[dict]:
 
 
 def resolve(selection: list[dict], catalog: dict[str, dict], enforce_safety: bool = True) -> DiscoveryResult:
-    """Map a selection onto enabled_tools and apply the safety rule."""
+    """Map a selection onto enabled_tools and apply the safety rule.
+
+    Names not in the catalog go to `unknown` (scored as hallucinations by the
+    eval); duplicates are dropped. With enforce_safety=False the safety rule
+    is off, which the discovery eval uses to measure raw recall.
+    Tools outside ALL_TOOLS are ignored, so a catalog entry can never enable
+    code that the harness does not have.
+    """
     selected, reasons, unknown = [], {}, []
     for item in selection:
         name = item["dataset"]
@@ -138,6 +163,11 @@ def discover(
     catalog: dict[str, dict],
     enforce_safety: bool = True,
 ) -> DiscoveryResult:
+    """Ask the LLM to choose datasets from the catalog, then resolve() them.
+
+    One blocking LLM call. The raw reply and its latency are stored on the
+    result for the log.
+    """
     user_message = (
         f"### Operator Intent\n{operator_intent} minimum per-user throughput\n\n"
         f"### Data Catalog\n{catalog_prompt(catalog)}\n\n"
@@ -158,6 +188,7 @@ def discover(
 
 
 def add_discovery_args(parser: argparse.ArgumentParser) -> None:
+    """Add --discover and --catalog to a runner's CLI (full_harness*.py)."""
     parser.add_argument(
         "--discover", action="store_true",
         help="Let the Planner choose its datasets from the data catalog before the "

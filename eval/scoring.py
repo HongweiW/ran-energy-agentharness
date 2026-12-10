@@ -3,6 +3,12 @@ Scoring functions for the eval pipeline.
 
 All functions are pure (no LLM calls) and operate on the raw outputs
 returned by the planner and validator agents.
+
+Role in the blueprint: turns one LLM answer on one fixed scenario
+(eval/fixtures/scenarios.py) into numbers, so models and prompt changes can
+be compared without the RSG. Called by eval/eval_planner.py and
+eval/eval_validator.py; the aggregates are what eval/run_evals.py saves and
+eval/compare_models.py tabulates.
 """
 from __future__ import annotations
 
@@ -29,6 +35,10 @@ def score_planner(
       TP = proposed action matches ground truth (correct cell + correct direction)
       FP = proposed action not in ground truth
       FN = ground truth action not proposed
+
+    An empty answer to a scenario that expects nothing scores precision =
+    recall = 1. format_valid uses the same reader as the harness, so a reply
+    the harness could not act on is never scored as valid.
     """
     proposed_sleep = {a["cell_id"] for a in proposed if a.get("action") == "sleep"}
     proposed_wake  = {a["cell_id"] for a in proposed if a.get("action") == "wake"}
@@ -86,6 +96,10 @@ def score_validator(
 
     risky_rejection_rate: fraction of truly risky proposals the validator rejected
     safe_approval_rate:   fraction of truly safe proposals the validator approved
+
+    Note the harness is veto-only (a safe action the Validator merely omits
+    is still applied), but this score counts only explicit approvals, so it
+    is stricter than the harness.
     """
     approved_ids = {a["cell_id"] for a in approved}
     rejected_ids = {r["cell_id"] for r in rejected}

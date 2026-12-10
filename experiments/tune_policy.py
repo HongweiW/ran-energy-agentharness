@@ -21,6 +21,12 @@ Confirm a promoted policy with the real models on VIAVI before reporting it:
 Run:
     python experiments/tune_policy.py                     # 40 trials
     python experiments/tune_policy.py --trials 100 --objective cost
+
+Role in the blueprint: produces the "Tuned" condition's policy file. It reuses
+experiments/full_harness_vtzcycle.run as the episode, so the tuned thresholds
+are exercised through exactly the same harness code as a real run.
+Output: output/tuning_<timestamp>/{trials.jsonl, report.json}, and
+policies/tuned.yaml (or --out) when promoted.
 """
 from __future__ import annotations
 
@@ -45,6 +51,7 @@ from experiments.reward import QOS_WEIGHT, SWITCH_WEIGHT, episode_metrics  # noq
 
 
 class _Reply:
+    """Minimal stand-in for a LangChain message: only .content is read."""
     def __init__(self, content: str):
         self.content = content
 
@@ -55,6 +62,7 @@ class FallbackPlanner:
     model_name = "fallback-planner"
 
     def invoke(self, messages):
+        """Always "[]", like ChatOpenAI.invoke with an empty answer."""
         return _Reply("[]")
 
 
@@ -64,6 +72,9 @@ class RuleValidator:
     model_name = "rule-validator"
 
     def invoke(self, messages):
+        """Parse the user message built by agent/validator.validate (Sim 1
+        throughput, intent, proposed actions) and reject every sleep when the
+        throughput is below intent. Raises if that message layout changes."""
         text = messages[-1]["content"]
         tp = float(re.search(r"### Simulation Results\s*\navg_throughput=([\d.]+)", text).group(1))
         intent = float(re.search(r"### Operator Intent\s*\n([\d.]+)", text).group(1))
@@ -93,6 +104,7 @@ def evaluate(policy: Policy, intents: list[float], iterations: int, objective: s
 
 
 def _simulator_name() -> str:
+    """Which radio model the trials ran on, recorded in the report and the policy meta."""
     if os.environ.get("USE_MOCK_RSG") != "1":
         return "viavi"
     from mock_rsg.scenario import load_calibration
@@ -101,12 +113,19 @@ def _simulator_name() -> str:
 
 
 def sample(rng: random.Random, trial: int) -> Policy:
+    """One random policy inside SEARCH_SPACE (uniform per parameter), with
+    the peak PRB gate raised to at least the normal gate so check() passes."""
     values = {k: round(rng.uniform(lo, hi), 2) for k, (lo, hi) in SEARCH_SPACE.items()}
     values["prb_sleep_threshold_peak"] = max(values["prb_sleep_threshold_peak"], values["prb_sleep_threshold"])
     return check(replace(DEFAULT_POLICY, name=f"trial_{trial:03d}", **values))
 
 
 def main():
+    """Random search on train intents, then the held-out promotion gate.
+
+    Forces USE_MOCK_RSG=1 unless the caller set it, and silences the mock's
+    INFO logging so the trial lines stay readable.
+    """
     parser = argparse.ArgumentParser(description="Tune the harness policy on the mock RSG")
     parser.add_argument("--trials",          type=int,   default=40)
     parser.add_argument("--train-intents",   type=float, nargs="+", default=[4.0, 5.0])

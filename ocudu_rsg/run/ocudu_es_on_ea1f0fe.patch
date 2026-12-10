@@ -1,0 +1,2052 @@
+From 093ad4cc83229be862d668050b8b0777cf279d1d Mon Sep 17 00:00:00 2001
+From: ran-energy-harness <noreply@localhost>
+Date: Wed, 9 Dec 2026 22:59:52 +0100
+Subject: [PATCH 1/2] DU test mode: live per-UE traffic control and per-cell
+ scheduler limits (MWC27 patches), rebased on ea1f0fe
+
+Rebased from ~/ocudu202608/ocudu_tm (6065c77c9f + test-mode-traffic commit + uncommitted cell-limits work)
+onto upstream ea1f0fe, which adds the CU-CP cell_lock / cell_unlock / cell_status commands.
+Ported to upstream's API changes: remote commands return expected<json> (reply under "result"),
+test-mode adapter without the UE repository (Msg4 tracked per cell), scheduler result readers,
+slices held by pointer, rnti casts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../commands/du_high_remote_commands.cpp      | 191 ++++++++++++
+ .../commands/du_high_remote_commands.h        |  70 +++++
+ .../o_du_high/du_high/du_high_config.h        |   2 +
+ .../du_high/du_high_config_cli11_schema.cpp   |   6 +
+ .../du_high/du_high_config_translators.cpp    |   3 +-
+ .../du_high/du_high_config_yaml_writer.cpp    |   1 +
+ .../o_du_high/o_du_high_unit_factory.cpp      |  11 +-
+ .../ocudu/du/du_high/du_test_mode_config.h    |   2 +
+ .../ocudu/du/du_high/du_test_mode_traffic.h   | 111 +++++++
+ .../ocudu/scheduler/scheduler_cell_limits.h   | 102 ++++++
+ lib/du/du_high/test_mode/CMakeLists.txt       |   4 +-
+ .../test_mode/du_test_mode_traffic.cpp        |  48 +++
+ .../test_mode/mac_test_mode_adapter.cpp       | 106 +++----
+ .../du_high/test_mode/mac_test_mode_adapter.h |  19 +-
+ .../test_mode/mac_test_mode_helpers.cpp       |  22 +-
+ .../du_high/test_mode/mac_test_mode_helpers.h |  15 +-
+ .../mac_test_mode_traffic_shaper.cpp          | 294 ++++++++++++++++++
+ .../test_mode/mac_test_mode_traffic_shaper.h  | 124 ++++++++
+ lib/scheduler/CMakeLists.txt                  |   1 +
+ lib/scheduler/scheduler_cell_limits.cpp       |  53 ++++
+ .../slicing/inter_slice_scheduler.cpp         |  11 +-
+ lib/scheduler/slicing/ran_slice_candidate.h   |   3 +
+ .../ue_scheduling/intra_slice_scheduler.cpp   |  72 ++++-
+ .../ue_scheduling/intra_slice_scheduler.h     |   3 +
+ 24 files changed, 1205 insertions(+), 69 deletions(-)
+ create mode 100644 include/ocudu/du/du_high/du_test_mode_traffic.h
+ create mode 100644 include/ocudu/scheduler/scheduler_cell_limits.h
+ create mode 100644 lib/du/du_high/test_mode/du_test_mode_traffic.cpp
+ create mode 100644 lib/du/du_high/test_mode/mac_test_mode_traffic_shaper.cpp
+ create mode 100644 lib/du/du_high/test_mode/mac_test_mode_traffic_shaper.h
+ create mode 100644 lib/scheduler/scheduler_cell_limits.cpp
+
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
+index cee89265b3..8f24eeca23 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
+@@ -4,6 +4,8 @@
+ // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
+ 
+ #include "apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h"
++#include "ocudu/du/du_high/du_test_mode_traffic.h"
++#include "ocudu/scheduler/scheduler_cell_limits.h"
+ #include "nlohmann/json.hpp"
+ #include "ocudu/ran/arfcn.h"
+ #include "ocudu/ran/pci.h"
+@@ -822,3 +824,192 @@ expected<nlohmann::json, std::string> sib_update_remote_command::execute(const n
+ 
+   return make_unexpected("SIB update command procedure failed to be applied by the DU");
+ }
++
++/// Parses a per test UE rate, given as one number for all UEs or as an array, and applies it with the given setter.
++template <typename Setter>
++static error_type<std::string> parse_test_mode_rates(const nlohmann::json& json, std::string_view key, Setter&& set)
++{
++  auto rate_key = json.find(key);
++  if (rate_key == json.end()) {
++    return {};
++  }
++  if (rate_key->is_number()) {
++    for (unsigned i = 0; i != MAX_NOF_DU_UES; ++i) {
++      set(i, rate_key->get<float>());
++    }
++    return {};
++  }
++  if (!rate_key->is_array() or rate_key->size() > MAX_NOF_DU_UES) {
++    return make_unexpected(fmt::format("'{}' object value type should be a number or an array of numbers", key));
++  }
++  for (const auto& rate : *rate_key) {
++    if (!rate.is_number()) {
++      return make_unexpected(fmt::format("'{}' array items should be numbers", key));
++    }
++  }
++  unsigned i = 0;
++  for (const auto& rate : *rate_key) {
++    set(i++, rate.get<float>());
++  }
++  return {};
++}
++
++expected<nlohmann::json, std::string> test_mode_traffic_remote_command::execute(const nlohmann::json& json)
++{
++  odu::du_test_mode_traffic_control& ctrl = odu::get_du_test_mode_traffic_control();
++
++  // Validate everything before applying anything.
++  auto active_key = json.find("active_ues");
++  if (active_key != json.end()) {
++    bool valid = active_key->is_number_unsigned() or
++                 (active_key->is_array() and active_key->size() <= MAX_NOF_DU_CELLS and
++                  std::all_of(active_key->begin(), active_key->end(), [](const auto& n) {
++                    return n.is_number_unsigned();
++                  }));
++    if (!valid) {
++      return make_unexpected("'active_ues' object value type should be an unsigned integer or an array of them");
++    }
++  }
++
++  // Traffic profiles: [{"poisson", "period_ms", "burst_bytes", "size_cv", "jitter_ms"}, ...], id = position.
++  auto profiles_key = json.find("profiles");
++  if (profiles_key != json.end()) {
++    if (!profiles_key->is_array() or profiles_key->size() > odu::du_test_mode_traffic_control::MAX_PROFILES) {
++      return make_unexpected(fmt::format("'profiles' object value type should be an array of at most {} objects",
++                                         odu::du_test_mode_traffic_control::MAX_PROFILES));
++    }
++    unsigned id = 0;
++    for (const auto& p : *profiles_key) {
++      if (!p.is_object()) {
++        return make_unexpected("'profiles' array items should be objects");
++      }
++      odu::du_test_mode_traffic_control::traffic_profile prof;
++      prof.poisson     = p.value("poisson", false);
++      prof.period_ms   = p.value("period_ms", 0.0F);
++      prof.burst_bytes = p.value("burst_bytes", 0.0F);
++      prof.size_cv     = p.value("size_cv", 0.0F);
++      prof.jitter_ms   = p.value("jitter_ms", 0.0F);
++      if (prof.period_ms <= 0 and prof.burst_bytes <= 0) {
++        return make_unexpected(fmt::format("profile {}: 'period_ms' or 'burst_bytes' must be positive", id));
++      }
++      ctrl.set_profile(id++, prof);
++    }
++  }
++
++  auto dl = parse_test_mode_rates(json, "dl_mbps", [&ctrl](unsigned i, float mbps) { ctrl.set_dl_rate(i, mbps); });
++  if (!dl) {
++    return make_unexpected(dl.error());
++  }
++  auto ul = parse_test_mode_rates(json, "ul_mbps", [&ctrl](unsigned i, float mbps) { ctrl.set_ul_rate(i, mbps); });
++  if (!ul) {
++    return make_unexpected(ul.error());
++  }
++  // Per test UE: traffic profile id (-1: constant rate) and number of UEs it stands for.
++  auto dlp = parse_test_mode_rates(
++      json, "dl_profile", [&ctrl](unsigned i, float id) { ctrl.set_dl_profile(i, static_cast<int>(id)); });
++  if (!dlp) {
++    return make_unexpected(dlp.error());
++  }
++  auto ulp = parse_test_mode_rates(
++      json, "ul_profile", [&ctrl](unsigned i, float id) { ctrl.set_ul_profile(i, static_cast<int>(id)); });
++  if (!ulp) {
++    return make_unexpected(ulp.error());
++  }
++  auto str = parse_test_mode_rates(
++      json, "streams", [&ctrl](unsigned i, float n) { ctrl.set_streams(i, static_cast<unsigned>(std::max(1.0F, n))); });
++  if (!str) {
++    return make_unexpected(str.error());
++  }
++  if (active_key != json.end()) {
++    if (active_key->is_number_unsigned()) {
++      for (unsigned i = 0; i != MAX_NOF_DU_CELLS; ++i) {
++        ctrl.set_active_ues(to_du_cell_index(i), active_key->get<unsigned>());
++      }
++    } else {
++      unsigned i = 0;
++      for (const auto& n : *active_key) {
++        ctrl.set_active_ues(to_du_cell_index(i++), n.get<unsigned>());
++      }
++    }
++  }
++
++  return {};
++}
++
++expected<nlohmann::json, std::string> cell_limits_remote_command::execute(const nlohmann::json& json)
++{
++  auto cells_key = json.find("cells");
++  if (cells_key == json.end() or !cells_key->is_array()) {
++    return make_unexpected("'cells' array is missing and it is mandatory");
++  }
++  // Validate everything before applying anything.
++  std::vector<std::pair<du_cell_index_t, scheduler_cell_limits::limits>> todo;
++  for (const auto& c : *cells_key) {
++    auto idx = c.find("cell");
++    if (idx == c.end() or !idx->is_number_unsigned() or idx->get<unsigned>() >= MAX_NOF_DU_CELLS) {
++      return make_unexpected("each cell entry needs a valid 'cell' index");
++    }
++    scheduler_cell_limits::limits l;
++    for (auto [name, field] : {std::pair{"dl_max_rbs", &l.dl_max_rbs},
++                               std::pair{"ul_max_rbs", &l.ul_max_rbs},
++                               std::pair{"max_ue_grants", &l.max_ue_grants}}) {
++      auto v = c.find(name);
++      if (v == c.end()) {
++        continue;
++      }
++      if (!v->is_number_unsigned()) {
++        return make_unexpected(fmt::format("'{}' must be an unsigned integer", name));
++      }
++      *field = v->get<unsigned>();
++    }
++    todo.emplace_back(to_du_cell_index(idx->get<unsigned>()), l);
++  }
++  for (const auto& [cell, l] : todo) {
++    get_scheduler_cell_limits().set(cell, l);
++  }
++  return {};
++}
++
++expected<nlohmann::json, std::string> cell_limits_get_remote_command::execute(const nlohmann::json& json)
++{
++  unsigned nof_cells = 12;
++  if (auto n = json.find("nof_cells"); n != json.end()) {
++    if (!n->is_number_unsigned() or n->get<unsigned>() > MAX_NOF_DU_CELLS) {
++      return make_unexpected("'nof_cells' must be an unsigned integer up to the maximum number of cells");
++    }
++    nof_cells = n->get<unsigned>();
++  }
++  const auto now = std::chrono::steady_clock::now();
++  const double period_s = std::chrono::duration<double>(now - prev).count();
++  prev                  = now;
++
++  scheduler_cell_limits&             lim = get_scheduler_cell_limits();
++  odu::du_test_mode_traffic_control& tm  = odu::get_du_test_mode_traffic_control();
++  nlohmann::json                     out;
++  out["period_s"] = period_s;
++  out["cells"]    = nlohmann::json::array();
++  for (unsigned i = 0; i != nof_cells; ++i) {
++    const auto     cell = to_du_cell_index(i);
++    const auto     l    = lim.get(cell);
++    nlohmann::json c;
++    c["cell"]          = i;
++    c["dl_max_rbs"]    = l.dl_max_rbs;
++    c["ul_max_rbs"]    = l.ul_max_rbs;
++    c["max_ue_grants"] = l.max_ue_grants;
++    for (bool dl : {true, false}) {
++      const auto     k = lim.take(cell, dl);
++      nlohmann::json d;
++      d["slots"]             = k.slots;
++      d["ues_with_data"]     = k.ues_with_data;
++      d["ue_grants"]         = k.ue_grants;
++      d["rbs"]               = k.rbs;
++      d["pending_bytes"]     = k.pending_bytes;
++      d["tb_bytes"]          = k.tb_bytes;
++      d["max_ues_with_data"] = k.max_ues_with_data;
++      d["dropped_bytes"]     = tm.take_dropped(cell, dl);
++      c[dl ? "dl" : "ul"]    = d;
++    }
++    out["cells"].push_back(c);
++  }
++  return out;
++}
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
+index e1a37e1db8..f80109438c 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
++++ b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
+@@ -5,6 +5,8 @@
+ 
+ #pragma once
+ 
++#include <chrono>
++
+ #include "apps/services/remote_control/remote_command.h"
+ #include "ocudu/du/du_high/du_manager/du_configurator.h"
+ 
+@@ -71,4 +73,72 @@ public:
+   expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
+ };
+ 
++/// \brief Remote command that sets the traffic of the DU test mode UEs without a DU restart.
++///
++/// Fields (all optional): "active_ues" (number of test UEs with traffic per cell, one number for all cells or an array
++/// indexed by cell), "dl_mbps" and "ul_mbps" (per test UE rate in Mbit/s, one number for all test UEs or an array
++/// indexed by test UE offset, cell c owning offsets c * nof_ues ... (c + 1) * nof_ues - 1; negative = full buffer),
++/// "profiles" (burst arrival processes, see du_test_mode_traffic_control::traffic_profile), "dl_profile" and
++/// "ul_profile" (profile id per test UE, -1 = constant rate) and "streams" (UEs a test UE stands for), the last three
++/// as one number or an array like the rates.
++class test_mode_traffic_remote_command : public app_services::remote_command
++{
++public:
++  // See interface for documentation.
++  std::string_view get_name() const override { return "test_mode_traffic_set"; }
++
++  // See interface for documentation.
++  std::string_view get_description() const override
++  {
++    return "Sets the number of active DU test mode UEs and their DL/UL rates";
++  }
++
++  // See interface for documentation.
++  expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
++};
++
++/// \brief Remote command that sets the scheduler's runtime limits per cell (scheduler_cell_limits).
++///
++/// "cells": array of {"cell": DU cell index (0-based), "dl_max_rbs", "ul_max_rbs" (PRBs of all UE PDSCHs / PUSCHs
++/// of a slot), "max_ue_grants" (UE PDSCHs, and PUSCHs, per slot)}; a missing or 0 field means no limit.
++class cell_limits_remote_command : public app_services::remote_command
++{
++public:
++  // See interface for documentation.
++  std::string_view get_name() const override { return "cell_limits_set"; }
++
++  // See interface for documentation.
++  std::string_view get_description() const override
++  {
++    return "Sets per-cell caps on the UE PRBs and UE grants the scheduler allocates per slot";
++  }
++
++  // See interface for documentation.
++  expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
++};
++
++/// \brief Remote command that returns, per cell, the limits in force and what the scheduler did since the last call:
++/// slots, UEs with new data, UE grants, UE PRBs, pending bytes and served TB bytes (DL and UL), and test traffic
++/// dropped.
++///
++/// "nof_cells": number of cells to report (default 12). Answer in "result": {"cells": [...], "period_s": ...}.
++class cell_limits_get_remote_command : public app_services::remote_command
++{
++public:
++  // See interface for documentation.
++  std::string_view get_name() const override { return "cell_limits_get"; }
++
++  // See interface for documentation.
++  std::string_view get_description() const override
++  {
++    return "Returns the per-cell scheduler limits and scheduling counters since the last call";
++  }
++
++  // See interface for documentation.
++  expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
++
++private:
++  std::chrono::steady_clock::time_point prev = std::chrono::steady_clock::now();
++};
++
+ } // namespace ocudu
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h
+index a86cf08c63..14bfc1cdfd 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h
++++ b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h
+@@ -1511,6 +1511,8 @@ struct du_high_unit_test_mode_ue_config {
+   std::optional<unsigned> attach_detach_duration_ms;
+   /// Guard period duration in milliseconds between a release cycle and the next creation cycle.
+   unsigned attach_detach_guard_duration_ms = 1000;
++  /// Test UEs start with no traffic until test_mode_traffic_set gives them some (default: full buffer).
++  bool start_idle = false;
+   /// Whether PDSCH grants are automatically assigned to the test UE.
+   bool pdsch_active = true;
+   /// Whether PUSCH grants are automatically assigned to the test UE.
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp
+index b90a3b9674..edf91ab72d 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp
+@@ -2899,6 +2899,12 @@ static void configure_cli11_test_ue_mode_args(CLI::App& app, du_high_unit_test_m
+              "Guard period duration in milliseconds between a release cycle and the next creation cycle.")
+       ->capture_default_str()
+       ->range(100, 60000);
++  add_option(app,
++             "--start_idle",
++             test_params.start_idle,
++             "Test UEs start with no traffic until the test_mode_traffic_set remote command sets it. Avoids attaching "
++             "UEs into cells already loaded by full-buffer UEs, where a lost Msg4 HARQ-ACK leaves a UE unscheduled.")
++      ->capture_default_str();
+   add_option(app, "--pdsch_active", test_params.pdsch_active, "PDSCH enabled")->capture_default_str();
+   add_option(app, "--pusch_active", test_params.pusch_active, "PUSCH enabled")->capture_default_str();
+   add_option(app, "--cqi", test_params.cqi, "Channel Quality Information (CQI) to be forwarded to test UE.")
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.cpp b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.cpp
+index e264e2fedf..a131297450 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.cpp
+@@ -1610,7 +1610,8 @@ static odu::du_test_mode_config generate_test_mode_config(const du_high_unit_con
+                                                     test_ue.i_1_3,
+                                                     test_ue.i_2,
+                                                     attach_detach_duration,
+-                                                    std::chrono::milliseconds{test_ue.attach_detach_guard_duration_ms}};
++                                                    std::chrono::milliseconds{test_ue.attach_detach_guard_duration_ms},
++                                                    test_ue.start_idle};
+ 
+   return test_cfg;
+ }
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_yaml_writer.cpp b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_yaml_writer.cpp
+index 04a0e719e8..88d33a3adb 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_yaml_writer.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_yaml_writer.cpp
+@@ -1225,6 +1225,7 @@ static YAML::Node build_du_high_testmode_section(const du_high_unit_test_mode_co
+     ue_node["attach_detach_guard_duration_ms"] = config.test_ue.attach_detach_guard_duration_ms;
+     ue_node["pdsch_active"]                    = config.test_ue.pdsch_active;
+     ue_node["pusch_active"]                    = config.test_ue.pusch_active;
++    ue_node["start_idle"]                      = config.test_ue.start_idle;
+     ue_node["cqi"]                             = config.test_ue.cqi;
+     ue_node["ri"]                              = config.test_ue.ri;
+     ue_node["pmi"]                             = config.test_ue.pmi;
+diff --git a/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp b/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
+index 13de55fe0f..e4bb661198 100644
+--- a/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
++++ b/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
+@@ -219,7 +219,8 @@ static e2ap_config create_e2ap_config(const o_du_high_unit_config& o_du_high_uni
+ static application_unit_commands create_application_unit_commands(
+     odu::o_du_high& o_du_hi,
+     std::vector<std::unique_ptr<app_services::toggle_stdout_metrics_app_command::metrics_subcommand>>
+-        metrics_subcommands)
++                metrics_subcommands,
++    bool        has_test_ue)
+ {
+   application_unit_commands commands;
+ 
+@@ -229,6 +230,11 @@ static application_unit_commands create_application_unit_commands(
+   commands.remote.push_back(std::make_unique<ssb_modify_remote_command>(configurator));
+   commands.remote.push_back(std::make_unique<rrm_policy_ratio_remote_command>(configurator));
+   commands.remote.push_back(std::make_unique<sib_update_remote_command>(configurator));
++  commands.remote.push_back(std::make_unique<cell_limits_remote_command>());
++  commands.remote.push_back(std::make_unique<cell_limits_get_remote_command>());
++  if (has_test_ue) {
++    commands.remote.push_back(std::make_unique<test_mode_traffic_remote_command>());
++  }
+ 
+   return commands;
+ }
+@@ -278,6 +284,7 @@ o_du_high_unit ocudu::make_o_du_high_unit(const o_du_high_unit_config&       o_d
+ {
+   // Generate the DU high configuration and validate its derived parameters.
+   odu::du_high_configuration du_hi_cfg = generate_du_high_config(o_du_high_unit_cfg.du_high_cfg.config);
++  const bool                 has_test_ue = du_hi_cfg.test_cfg.test_ue.has_value();
+   validate_derived_du_params(du_hi_cfg.ran.cells, dependencies.du_logger);
+ 
+   // Create the DU high metrics.
+@@ -294,7 +301,7 @@ o_du_high_unit ocudu::make_o_du_high_unit(const o_du_high_unit_config&       o_d
+ 
+   // Build the application unit commands.
+   application_unit_commands commands =
+-      create_application_unit_commands(*o_du_hi, std::move(metrics.metrics_subcommands));
++      create_application_unit_commands(*o_du_hi, std::move(metrics.metrics_subcommands), has_test_ue);
+ 
+   // Create the O-DU high unit and return it.
+   return o_du_high_unit{
+diff --git a/include/ocudu/du/du_high/du_test_mode_config.h b/include/ocudu/du/du_high/du_test_mode_config.h
+index 357f41ab4e..1801a379ad 100644
+--- a/include/ocudu/du/du_high/du_test_mode_config.h
++++ b/include/ocudu/du/du_high/du_test_mode_config.h
+@@ -34,6 +34,8 @@ struct du_test_mode_config {
+     std::optional<std::chrono::milliseconds> attach_detach_duration;
+     /// \brief Guard period duration between a release cycle and the next creation cycle.
+     std::chrono::milliseconds attach_detach_guard_duration{1000};
++    /// Test UEs start with no traffic until du_test_mode_traffic_control gives them some.
++    bool start_idle = false;
+   };
+ 
+   /// Creation of a phantom UE for test mode operation.
+diff --git a/include/ocudu/du/du_high/du_test_mode_traffic.h b/include/ocudu/du/du_high/du_test_mode_traffic.h
+new file mode 100644
+index 0000000000..4a17eb5ff6
+--- /dev/null
++++ b/include/ocudu/du/du_high/du_test_mode_traffic.h
+@@ -0,0 +1,111 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#pragma once
++
++#include "ocudu/ran/du_cell_index.h"
++#include "ocudu/ran/du_types.h"
++#include <array>
++#include <atomic>
++#include <cstdint>
++#include <limits>
++
++namespace ocudu::odu {
++
++/// \brief Runtime traffic profile of the DU test mode UEs.
++///
++/// Can be changed while the DU runs (e.g. via the "test_mode_traffic_set" remote command). Rates are per test UE in
++/// Mbit/s, indexed by the UE offset from the first test UE C-RNTI (cell c owns offsets c * nof_ues ... (c + 1) *
++/// nof_ues - 1). A negative rate means full buffer, which is the default and matches the behaviour of the test mode
++/// without traffic control. Test UEs whose offset within their cell is equal to or larger than the cell's number of
++/// active UEs stay connected but have no traffic.
++///
++/// By default a UE's traffic is a constant rate. A traffic profile makes it a packet arrival process instead, with the
++/// UE's rate as its mean: bursts (video frames, files, messages) arrive periodically with jitter or as a Poisson
++/// process, with a spread of burst sizes. This is how the 3GPP evaluation traffic models are built (e.g. TR 38.838 XR
++/// video, TR 36.889 FTP model 3). A test UE may stand for several UEs ("streams"): it then gets that many bursts.
++class du_test_mode_traffic_control
++{
++public:
++  static constexpr float    FULL_BUFFER    = -1.0F;
++  static constexpr unsigned ALL_UES_ACTIVE = std::numeric_limits<unsigned>::max();
++  static constexpr unsigned MAX_PROFILES   = 16;
++  /// Profile id of a constant-rate UE.
++  static constexpr int CONSTANT_RATE = -1;
++
++  /// Burst arrival process of a traffic profile.
++  struct traffic_profile {
++    /// Poisson arrivals if true, else periodic.
++    bool poisson = false;
++    /// Mean time between bursts of one stream, in ms. Ignored if burst_bytes > 0.
++    float period_ms = 0;
++    /// Fixed mean burst size in bytes (e.g. an FTP file). If 0, the burst size is rate x period.
++    float burst_bytes = 0;
++    /// Standard deviation / mean of the burst size (truncated Gaussian on [0.5, 1.5] x mean); 0: fixed size.
++    float size_cv = 0;
++    /// Standard deviation of the periodic arrival jitter in ms (truncated Gaussian on +-2 std); 0: no jitter.
++    float jitter_ms = 0;
++  };
++
++  du_test_mode_traffic_control();
++
++  void set_active_ues(du_cell_index_t cell_index, unsigned nof_ues)
++  {
++    active_ues[cell_index].store(nof_ues, std::memory_order_relaxed);
++  }
++  unsigned get_active_ues(du_cell_index_t cell_index) const
++  {
++    return active_ues[cell_index].load(std::memory_order_relaxed);
++  }
++
++  void  set_dl_rate(unsigned ue_offset, float mbps) { dl_mbps[ue_offset].store(mbps, std::memory_order_relaxed); }
++  float get_dl_rate(unsigned ue_offset) const { return dl_mbps[ue_offset].load(std::memory_order_relaxed); }
++
++  void  set_ul_rate(unsigned ue_offset, float mbps) { ul_mbps[ue_offset].store(mbps, std::memory_order_relaxed); }
++  float get_ul_rate(unsigned ue_offset) const { return ul_mbps[ue_offset].load(std::memory_order_relaxed); }
++
++  void set_profile(unsigned id, const traffic_profile& p);
++  /// Profile `id`, read field by field: a concurrent update may be seen half applied for one slot.
++  traffic_profile get_profile(unsigned id) const;
++
++  void set_dl_profile(unsigned ue_offset, int id) { dl_profile[ue_offset].store(id, std::memory_order_relaxed); }
++  int  get_dl_profile(unsigned ue_offset) const { return dl_profile[ue_offset].load(std::memory_order_relaxed); }
++  void set_ul_profile(unsigned ue_offset, int id) { ul_profile[ue_offset].store(id, std::memory_order_relaxed); }
++  int  get_ul_profile(unsigned ue_offset) const { return ul_profile[ue_offset].load(std::memory_order_relaxed); }
++
++  /// Number of UEs a test UE stands for (>= 1).
++  void     set_streams(unsigned ue_offset, unsigned n) { streams[ue_offset].store(n, std::memory_order_relaxed); }
++  unsigned get_streams(unsigned ue_offset) const { return streams[ue_offset].load(std::memory_order_relaxed); }
++
++  /// Bytes of test traffic dropped in a cell (queue full: the UEs were not served fast enough), DL or UL.
++  std::atomic<uint64_t>& dropped(du_cell_index_t cell_index, bool dl)
++  {
++    return dl ? dl_dropped[cell_index] : ul_dropped[cell_index];
++  }
++  /// Dropped bytes since the last call, then reset.
++  uint64_t take_dropped(du_cell_index_t cell_index, bool dl)
++  {
++    return dropped(cell_index, dl).exchange(0, std::memory_order_relaxed);
++  }
++
++private:
++  std::array<std::atomic<uint64_t>, MAX_NOF_DU_CELLS> dl_dropped{};
++  std::array<std::atomic<uint64_t>, MAX_NOF_DU_CELLS> ul_dropped{};
++  std::array<std::atomic<unsigned>, MAX_NOF_DU_CELLS> active_ues;
++  std::array<std::atomic<float>, MAX_NOF_DU_UES>      dl_mbps;
++  std::array<std::atomic<float>, MAX_NOF_DU_UES>      ul_mbps;
++  std::array<std::atomic<int>, MAX_NOF_DU_UES>        dl_profile;
++  std::array<std::atomic<int>, MAX_NOF_DU_UES>        ul_profile;
++  std::array<std::atomic<unsigned>, MAX_NOF_DU_UES>   streams;
++  struct atomic_profile {
++    std::atomic<bool>  poisson{false};
++    std::atomic<float> period_ms{0}, burst_bytes{0}, size_cv{0}, jitter_ms{0};
++  };
++  std::array<atomic_profile, MAX_PROFILES> profiles;
++};
++
++/// Returns the process-wide traffic control of the DU test mode UEs.
++du_test_mode_traffic_control& get_du_test_mode_traffic_control();
++
++} // namespace ocudu::odu
+diff --git a/include/ocudu/scheduler/scheduler_cell_limits.h b/include/ocudu/scheduler/scheduler_cell_limits.h
+new file mode 100644
+index 0000000000..011c2b8c7d
+--- /dev/null
++++ b/include/ocudu/scheduler/scheduler_cell_limits.h
+@@ -0,0 +1,102 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#pragma once
++
++#include "ocudu/ran/du_types.h"
++#include <array>
++#include <atomic>
++#include <cstdint>
++
++namespace ocudu {
++
++/// \brief Runtime per-cell limits of the UE data scheduler, and counters of what it scheduled.
++///
++/// The limits bound the DU's compute load whatever traffic arrives (an orchestrator sizes the DU's cores for them):
++///  - a cap on the PRBs of all UE PDSCHs (resp. PUSCHs) of a slot, over all RAN slices, the default SRB slice
++///    included (test mode traffic runs on SRB1);
++///  - a cap on the UE PDSCHs (resp. PUSCHs) of a slot (a runtime max_pdschs_per_slot / max_puschs_per_slot that
++///    only counts UE grants).
++/// 0 means no limit. Set from any thread (e.g. a remote command); read by the cell's scheduler every slot.
++///
++/// The counters are accumulated by the scheduler (one writer per cell) and read and reset by \ref take.
++class scheduler_cell_limits
++{
++public:
++  struct limits {
++    unsigned dl_max_rbs    = 0;
++    unsigned ul_max_rbs    = 0;
++    unsigned max_ue_grants = 0;
++  };
++
++  /// Per cell and direction, since the last \ref take.
++  struct counters {
++    /// Slots in which UE data was scheduled (or tried).
++    uint64_t slots = 0;
++    /// Sum over those slots of: UEs with new data (scheduler candidates), UE grants, UE RBs, pending bytes of the
++    /// candidates (DL buffer / UL BSR as the scheduler sees it).
++    uint64_t ues_with_data = 0;
++    uint64_t ue_grants     = 0;
++    uint64_t rbs           = 0;
++    uint64_t pending_bytes = 0;
++    /// Transport block bytes of the UE grants (what was served).
++    uint64_t tb_bytes = 0;
++    /// Most UEs with new data in one slot.
++    uint64_t max_ues_with_data = 0;
++  };
++
++  void set(du_cell_index_t cell, const limits& l)
++  {
++    auto& c = cells[cell];
++    c.dl_max_rbs.store(l.dl_max_rbs, std::memory_order_relaxed);
++    c.ul_max_rbs.store(l.ul_max_rbs, std::memory_order_relaxed);
++    c.max_ue_grants.store(l.max_ue_grants, std::memory_order_relaxed);
++  }
++  limits get(du_cell_index_t cell) const
++  {
++    const auto& c = cells[cell];
++    return {c.dl_max_rbs.load(std::memory_order_relaxed),
++            c.ul_max_rbs.load(std::memory_order_relaxed),
++            c.max_ue_grants.load(std::memory_order_relaxed)};
++  }
++  unsigned max_rbs(du_cell_index_t cell, bool dl) const
++  {
++    return (dl ? cells[cell].dl_max_rbs : cells[cell].ul_max_rbs).load(std::memory_order_relaxed);
++  }
++  unsigned max_ue_grants(du_cell_index_t cell) const
++  {
++    return cells[cell].max_ue_grants.load(std::memory_order_relaxed);
++  }
++
++  /// Scheduler: one slice scheduling opportunity of a slot. new_slot: the first one of that slot.
++  void record(du_cell_index_t cell,
++              bool            dl,
++              bool            new_slot,
++              unsigned        ues_with_data,
++              unsigned        ue_grants,
++              unsigned        rbs,
++              uint64_t        pending_bytes,
++              uint64_t        tb_bytes);
++
++  /// Counters since the last call, then reset.
++  counters take(du_cell_index_t cell, bool dl);
++
++private:
++  struct atomic_counters {
++    std::atomic<uint64_t> slots{0}, ues_with_data{0}, ue_grants{0}, rbs{0}, pending_bytes{0}, tb_bytes{0},
++        max_ues_with_data{0};
++    // Scheduler thread only: UEs with data in the current slot so far.
++    uint64_t slot_ues = 0;
++  };
++  struct cell_state {
++    std::atomic<unsigned> dl_max_rbs{0}, ul_max_rbs{0}, max_ue_grants{0};
++    atomic_counters       dl, ul;
++  };
++  std::array<cell_state, MAX_NOF_DU_CELLS> cells;
++};
++
++/// Returns the process-wide scheduler cell limits.
++scheduler_cell_limits& get_scheduler_cell_limits();
++
++} // namespace ocudu
+diff --git a/lib/du/du_high/test_mode/CMakeLists.txt b/lib/du/du_high/test_mode/CMakeLists.txt
+index 561a9dd2b1..f52da26bb8 100644
+--- a/lib/du/du_high/test_mode/CMakeLists.txt
++++ b/lib/du/du_high/test_mode/CMakeLists.txt
+@@ -5,7 +5,9 @@
+ 
+ add_library(ocudu_du_high_adapters
+         du_test_mode_controller.cpp
++        du_test_mode_traffic.cpp
+         f1c_du_test_mode_adapter.cpp
+         mac_test_mode_adapter.cpp
+-        mac_test_mode_helpers.cpp)
++        mac_test_mode_helpers.cpp
++        mac_test_mode_traffic_shaper.cpp)
+ target_link_libraries(ocudu_du_high_adapters ocudulog ocudu_support ocudu_du_manager ocudu_mac ocudu_f1ap_du)
+diff --git a/lib/du/du_high/test_mode/du_test_mode_traffic.cpp b/lib/du/du_high/test_mode/du_test_mode_traffic.cpp
+new file mode 100644
+index 0000000000..8ec471576f
+--- /dev/null
++++ b/lib/du/du_high/test_mode/du_test_mode_traffic.cpp
+@@ -0,0 +1,48 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#include "ocudu/du/du_high/du_test_mode_traffic.h"
++
++using namespace ocudu;
++using namespace odu;
++
++du_test_mode_traffic_control::du_test_mode_traffic_control()
++{
++  for (auto& n : active_ues) {
++    n.store(ALL_UES_ACTIVE, std::memory_order_relaxed);
++  }
++  for (unsigned i = 0; i != MAX_NOF_DU_UES; ++i) {
++    dl_mbps[i].store(FULL_BUFFER, std::memory_order_relaxed);
++    ul_mbps[i].store(FULL_BUFFER, std::memory_order_relaxed);
++    dl_profile[i].store(CONSTANT_RATE, std::memory_order_relaxed);
++    ul_profile[i].store(CONSTANT_RATE, std::memory_order_relaxed);
++    streams[i].store(1, std::memory_order_relaxed);
++  }
++}
++
++void du_test_mode_traffic_control::set_profile(unsigned id, const traffic_profile& p)
++{
++  auto& a = profiles[id];
++  a.poisson.store(p.poisson, std::memory_order_relaxed);
++  a.period_ms.store(p.period_ms, std::memory_order_relaxed);
++  a.burst_bytes.store(p.burst_bytes, std::memory_order_relaxed);
++  a.size_cv.store(p.size_cv, std::memory_order_relaxed);
++  a.jitter_ms.store(p.jitter_ms, std::memory_order_relaxed);
++}
++
++du_test_mode_traffic_control::traffic_profile du_test_mode_traffic_control::get_profile(unsigned id) const
++{
++  const auto& a = profiles[id];
++  return {a.poisson.load(std::memory_order_relaxed),
++          a.period_ms.load(std::memory_order_relaxed),
++          a.burst_bytes.load(std::memory_order_relaxed),
++          a.size_cv.load(std::memory_order_relaxed),
++          a.jitter_ms.load(std::memory_order_relaxed)};
++}
++
++du_test_mode_traffic_control& odu::get_du_test_mode_traffic_control()
++{
++  static du_test_mode_traffic_control ctrl;
++  return ctrl;
++}
+diff --git a/lib/du/du_high/test_mode/mac_test_mode_adapter.cpp b/lib/du/du_high/test_mode/mac_test_mode_adapter.cpp
+index b85a8f9eb5..827bcc75da 100644
+--- a/lib/du/du_high/test_mode/mac_test_mode_adapter.cpp
++++ b/lib/du/du_high/test_mode/mac_test_mode_adapter.cpp
+@@ -10,50 +10,13 @@
+ #include "ocudu/mac/mac_cell_timing_context.h"
+ #include "ocudu/mac/mac_factory.h"
+ #include "ocudu/ran/harq_id.h"
++#include <chrono>
+ #include <functional>
+ #include <utility>
+ 
+ using namespace ocudu;
+ using namespace odu;
+ 
+-/// Buffer state that the fake RLC will report to the MAC. This value should be large enough for the scheduler to fill
+-/// the largest TB possible.
+-static constexpr unsigned TEST_UE_DL_BUFFER_STATE_UPDATE_SIZE = 10000000;
+-
+-namespace {
+-
+-/// \brief Adapter for the MAC SDU TX builder that auto fills the DL buffer state update.
+-class test_ue_mac_sdu_tx_builder_adapter : public mac_sdu_tx_builder
+-{
+-  static constexpr unsigned TX_SDU_MAX_SIZE = 5000;
+-
+-public:
+-  test_ue_mac_sdu_tx_builder_adapter()
+-  {
+-    report_fatal_error_if_not(tx_sdu.append(std::vector<uint8_t>(TX_SDU_MAX_SIZE, 0)),
+-                              "Unable to allocate byte buffer");
+-  }
+-
+-  size_t on_new_tx_sdu(span<uint8_t> mac_sdu_buf) override
+-  {
+-    // Return empty MAC SDU so that the MAC PDU is padded.
+-    return 0;
+-  }
+-
+-  rlc_buffer_state on_buffer_state_update() override
+-  {
+-    rlc_buffer_state bs = {};
+-    bs.pending_bytes    = TEST_UE_DL_BUFFER_STATE_UPDATE_SIZE;
+-    // TODO: set bs.hol_toa
+-    return bs;
+-  }
+-
+-private:
+-  byte_buffer tx_sdu;
+-};
+-
+-} // namespace
+-
+ class mac_test_mode_adapter::mac_wrapper final : public mac_interface,
+                                                  public mac_ue_control_information_handler,
+                                                  public mac_cell_manager,
+@@ -168,7 +131,8 @@ mac_test_mode_cell_adapter::mac_test_mode_cell_adapter(const du_test_mode_config
+                                                        mac_cell_result_notifier&                       result_notifier_,
+                                                        std::function<void(du_ue_index_t)>              dl_bs_notifier_,
+                                                        mac_test_mode_event_notifier&                   ev_notifier_,
+-                                                       mac_test_mode_event_handler&                    event_handler_) :
++                                                       mac_test_mode_event_handler&                    event_handler_,
++                                                       test_ue_traffic_shaper&                         shaper_) :
+   cell_index(cell_cfg.cell_index),
+   test_ue_cfg(test_ue_cfg_),
+   adapted(adapted_),
+@@ -181,7 +145,9 @@ mac_test_mode_cell_adapter::mac_test_mode_cell_adapter(const du_test_mode_config
+   ev_notifier(ev_notifier_),
+   logger(ocudulog::fetch_basic_logger("MAC")),
+   history(cell_cfg),
+-  event_handler(event_handler_)
++  event_handler(event_handler_),
++  shaper(shaper_),
++  established(test_ue_cfg_.nof_ues, INVALID_DU_UE_INDEX)
+ {
+ }
+ 
+@@ -236,9 +202,34 @@ void mac_test_mode_cell_adapter::handle_slot_indication(const mac_cell_timing_co
+     }
+   }
+ 
++  shape_traffic(context.sl_tx.without_hyper_sfn());
++
+   slot_handler.handle_slot_indication(context);
+ }
+ 
++void mac_test_mode_cell_adapter::shape_traffic(slot_point sl_tx)
++{
++  const std::chrono::nanoseconds slot_dur{1000000U >> sl_tx.numerology()};
++  for (unsigned i = 0; i != test_ue_cfg.nof_ues; ++i) {
++    const du_ue_index_t ue_index = established[i];
++    if (ue_index == INVALID_DU_UE_INDEX) {
++      // UE not established yet.
++      continue;
++    }
++    const rnti_t                              rnti   = to_rnti(static_cast<unsigned>(test_rnti_start) + i);
++    const test_ue_traffic_shaper::slot_report report = shaper.on_slot(cell_index, rnti, i, slot_dur);
++    if (report.push_dl_bs and test_ue_cfg.pdsch_active) {
++      dl_bs_notifier(ue_index);
++    }
++    if (report.ul_bsr_index.has_value() and test_ue_cfg.pusch_active) {
++      auto rx_pdu = create_test_pdu_with_bsr(cell_index, sl_tx, rnti, to_harq_id(0), *report.ul_bsr_index);
++      if (rx_pdu.has_value()) {
++        pdu_handler.handle_rx_data_indication(std::move(rx_pdu.value()));
++      }
++    }
++  }
++}
++
+ void mac_test_mode_cell_adapter::handle_error_indication(slot_point sl_tx, error_event event)
+ {
+   slot_handler.handle_error_indication(sl_tx, event);
+@@ -334,7 +325,8 @@ void mac_test_mode_cell_adapter::forward_crc_ind_to_mac(const mac_crc_indication
+       continue;
+     }
+ 
+-    auto rx_pdu = create_test_pdu_with_bsr(cell_index, crc_msg.sl_rx, pdu.rnti, to_harq_id(pdu.harq_id));
++    auto rx_pdu = create_test_pdu_with_bsr(
++        cell_index, crc_msg.sl_rx, pdu.rnti, to_harq_id(pdu.harq_id), shaper.get_ul_bsr_index(pdu.rnti));
+     if (not rx_pdu.has_value()) {
+       logger.warning("TEST_MODE c-rnti={}: Unable to create test PDU with BSR", pdu.rnti);
+       continue;
+@@ -460,13 +452,16 @@ void mac_test_mode_cell_adapter::handle_msg4(const dl_msg_alloc& grant, slot_poi
+ {
+   const rnti_t crnti = grant.pdsch_cfg.rnti;
+ 
++  // From now on the traffic shaper feeds this UE.
++  established[static_cast<unsigned>(crnti) - static_cast<unsigned>(test_rnti_start)] = grant.context.ue_index;
++
+   if (test_ue_cfg.pdsch_active) {
+     // Update DL buffer state automatically.
+     dl_bs_notifier(grant.context.ue_index);
+   }
+ 
+   if (test_ue_cfg.pusch_active) {
+-    auto rx_pdu = create_test_pdu_with_bsr(cell_index, sl_tx, crnti, to_harq_id(0));
++    auto rx_pdu = create_test_pdu_with_bsr(cell_index, sl_tx, crnti, to_harq_id(0), shaper.get_ul_bsr_index(crnti));
+     if (not rx_pdu.has_value()) {
+       logger.warning("TEST_MODE c-rnti={}: Unable to create test PDU with BSR", crnti);
+     } else {
+@@ -509,6 +504,7 @@ void mac_test_mode_cell_adapter::on_new_uplink_scheduler_results(const mac_ul_sc
+       for (const ul_sched_info& pusch : ul_res.ul_res.puschs()) {
+         if (is_test_ue(pusch.pusch_cfg.rnti)) {
+           entry->puschs.push_back(pusch);
++          shaper.on_ul_grant(pusch.pusch_cfg.rnti, pusch.pusch_cfg.tb_size_bytes.value());
+         }
+       }
+     } else {
+@@ -573,8 +569,14 @@ mac_test_mode_adapter::mac_test_mode_adapter(const du_test_mode_config::test_mod
+   nof_cells(nof_cells_),
+   ev_notifier(std::move(ev_notifier_)),
+   event_handler(nof_cells),
++  shaper(test_ue.rnti, test_ue.nof_ues, nof_cells),
+   phy_notifier(std::make_unique<phy_test_mode_adapter>(phy_notifier_))
+ {
++  if (test_ue.start_idle) {
++    for (unsigned i = 0; i != nof_cells; ++i) {
++      get_du_test_mode_traffic_control().set_active_ues(to_du_cell_index(i), 0);
++    }
++  }
+ }
+ 
+ mac_test_mode_adapter::~mac_test_mode_adapter() = default;
+@@ -608,7 +610,7 @@ mac_cell_controller& mac_test_mode_adapter::add_cell(const mac_cell_creation_req
+ 
+   // Create the cell in the MAC test mode.
+   auto func_dl_bs_push = [this](du_ue_index_t ue_index) {
+-    handle_dl_buffer_state_update({ue_index, lcid_t::LCID_SRB1, TEST_UE_DL_BUFFER_STATE_UPDATE_SIZE});
++    handle_dl_buffer_state_update({ue_index, lcid_t::LCID_SRB1, shaper.get_dl_pending_bytes(ue_index)});
+   };
+ 
+   auto new_cell =
+@@ -620,7 +622,8 @@ mac_cell_controller& mac_test_mode_adapter::add_cell(const mac_cell_creation_req
+                                                    phy_notifier->adapted_phy.get_cell(cell_cfg.cell_index),
+                                                    func_dl_bs_push,
+                                                    *ev_notifier,
+-                                                   event_handler);
++                                                   event_handler,
++                                                   shaper);
+ 
+   if (cell_info_handler.size() <= cell_cfg.cell_index) {
+     cell_info_handler.resize(cell_cfg.cell_index + 1);
+@@ -647,22 +650,20 @@ void mac_test_mode_adapter::handle_dl_buffer_state_update(const mac_dl_buffer_st
+ {
+   mac_dl_buffer_state_indication_message dl_bs_copy = dl_bs;
+   if (is_test_ue(dl_bs.ue_index) and test_ue.pdsch_active and dl_bs.lcid != LCID_SRB0) {
+-    // It is the test UE. Set a positive DL buffer state if PDSCH is set to "activated".
+-    dl_bs_copy.bs = TEST_UE_DL_BUFFER_STATE_UPDATE_SIZE;
++    // It is the test UE. Report its DL bucket if PDSCH is set to "activated".
++    dl_bs_copy.bs = shaper.get_dl_pending_bytes(dl_bs.ue_index);
+   }
+   mac_adapted->get_ue_control_info_handler().handle_dl_buffer_state_update(dl_bs_copy);
+ }
+ 
+ std::vector<mac_logical_channel_config>
+-mac_test_mode_adapter::adapt_bearers(const std::vector<mac_logical_channel_config>& orig_bearers) const
++mac_test_mode_adapter::adapt_bearers(rnti_t crnti, const std::vector<mac_logical_channel_config>& orig_bearers)
+ {
+-  static test_ue_mac_sdu_tx_builder_adapter dl_adapter;
+-
+   auto test_ue_adapted_bearers = orig_bearers;
+   for (auto& bearer : test_ue_adapted_bearers) {
+     if (bearer.lcid != lcid_t::LCID_SRB0) {
+       if (test_ue.pdsch_active) {
+-        bearer.dl_bearer = &dl_adapter;
++        bearer.dl_bearer = &shaper.get_dl_bearer(crnti);
+       }
+     }
+   }
+@@ -680,9 +681,10 @@ async_task<mac_ue_create_response> mac_test_mode_adapter::handle_ue_create_reque
+                  cfg.crnti);
+     mac_ue_create_request cfg_copy = cfg;
+     cfg_copy.initial_fallback      = true;
++    shaper.set_ue_index(cfg.ue_index, cfg.crnti);
+ 
+     // Add adapters to the UE config bearers before passing it to MAC.
+-    cfg_copy.bearers = adapt_bearers(cfg.bearers);
++    cfg_copy.bearers = adapt_bearers(cfg.crnti, cfg.bearers);
+ 
+     // Forward test UE creation request to MAC.
+     return mac_adapted->get_ue_configurator().handle_ue_create_request(cfg_copy);
+@@ -700,7 +702,7 @@ mac_test_mode_adapter::handle_ue_reconfiguration_request(const mac_ue_reconfigur
+     auto cfg_adapted = cfg;
+ 
+     // Add adapters to the UE config bearers before passing it to MAC.
+-    cfg_adapted.bearers_to_addmod = adapt_bearers(cfg.bearers_to_addmod);
++    cfg_adapted.bearers_to_addmod = adapt_bearers(cfg.crnti, cfg.bearers_to_addmod);
+ 
+     return mac_adapted->get_ue_configurator().handle_ue_reconfiguration_request(cfg_adapted);
+   }
+diff --git a/lib/du/du_high/test_mode/mac_test_mode_adapter.h b/lib/du/du_high/test_mode/mac_test_mode_adapter.h
+index a3bce66022..757b751a29 100644
+--- a/lib/du/du_high/test_mode/mac_test_mode_adapter.h
++++ b/lib/du/du_high/test_mode/mac_test_mode_adapter.h
+@@ -12,6 +12,7 @@
+ #include "ocudu/mac/mac_cell_manager.h"
+ #include "ocudu/mac/mac_cell_result.h"
+ #include "ocudu/ocudulog/ocudulog.h"
++#include "mac_test_mode_traffic_shaper.h"
+ 
+ namespace ocudu::odu {
+ 
+@@ -72,7 +73,8 @@ public:
+                              mac_cell_result_notifier&                            result_notifier_,
+                              std::function<void(du_ue_index_t)>                   dl_bs_notifier_,
+                              mac_test_mode_event_notifier&                        ev_notifier_,
+-                             mac_test_mode_event_handler&                         event_handler_);
++                             mac_test_mode_event_handler&                         event_handler_,
++                             test_ue_traffic_shaper&                              shaper_);
+ 
+   void on_new_downlink_scheduler_results(const mac_dl_sched_result& dl_res) override;
+ 
+@@ -105,6 +107,9 @@ private:
+   /// Reacts to the Msg4 of a test UE.
+   void handle_msg4(const dl_msg_alloc& grant, slot_point sl_tx);
+ 
++  /// Refills the traffic buckets of the cell's established test UEs and reports new data to the scheduler.
++  void shape_traffic(slot_point sl_tx);
++
+   const du_cell_index_t                           cell_index;
+   const du_test_mode_config::test_mode_ue_config& test_ue_cfg;
+   mac_cell_control_information_handler&           adapted;
+@@ -124,6 +129,12 @@ private:
+ 
+   mac_test_mode_event_handler& event_handler;
+ 
++  test_ue_traffic_shaper& shaper;
++
++  /// Per test UE of the cell (offset from test_rnti_start): DU UE index once its Msg4 was sent, else
++  /// INVALID_DU_UE_INDEX. Written and read in the cell's slot context only.
++  std::vector<du_ue_index_t> established;
++
+   slot_point last_slot_ind;
+ };
+ 
+@@ -164,8 +175,8 @@ private:
+   /// Returns true if the UE index belongs to a test UE of any cell.
+   bool is_test_ue(du_ue_index_t ue_index) const { return ue_index < test_ue.nof_ues * nof_cells; }
+ 
+-  std::vector<mac_logical_channel_config>
+-  adapt_bearers(const std::vector<mac_logical_channel_config>& orig_bearers) const;
++  std::vector<mac_logical_channel_config> adapt_bearers(rnti_t                                         crnti,
++                                                        const std::vector<mac_logical_channel_config>& orig_bearers);
+ 
+   du_test_mode_config::test_mode_ue_config      test_ue;
+   const unsigned                                nof_cells;
+@@ -175,6 +186,8 @@ private:
+ 
+   mac_test_mode_event_handler event_handler;
+ 
++  test_ue_traffic_shaper shaper;
++
+   std::unique_ptr<phy_test_mode_adapter> phy_notifier;
+ 
+   std::vector<std::unique_ptr<mac_test_mode_cell_adapter>> cell_info_handler;
+diff --git a/lib/du/du_high/test_mode/mac_test_mode_helpers.cpp b/lib/du/du_high/test_mode/mac_test_mode_helpers.cpp
+index 52ec563475..acfc82e5a4 100644
+--- a/lib/du/du_high/test_mode/mac_test_mode_helpers.cpp
++++ b/lib/du/du_high/test_mode/mac_test_mode_helpers.cpp
+@@ -8,6 +8,7 @@
+ #include "ocudu/ran/csi_report/csi_report_packed.h"
+ #include "ocudu/ran/csi_report/csi_report_size.h"
+ #include "ocudu/ran/precoding/precoding_codebook_type1_helpers.h"
++#include "../../../mac/mac_ul/ul_bsr.h"
+ #include "ocudu/scheduler/result/pucch_info.h"
+ #include "ocudu/scheduler/result/pusch_info.h"
+ #include <algorithm>
+@@ -15,8 +16,11 @@
+ using namespace ocudu;
+ using namespace odu;
+ 
+-expected<mac_rx_data_indication>
+-odu::create_test_pdu_with_bsr(du_cell_index_t cell_index, slot_point sl_rx, rnti_t test_rnti, harq_id_t harq_id)
++expected<mac_rx_data_indication> odu::create_test_pdu_with_bsr(du_cell_index_t cell_index,
++                                                               slot_point      sl_rx,
++                                                               rnti_t          test_rnti,
++                                                               harq_id_t       harq_id,
++                                                               uint8_t         buffer_size_index)
+ {
+   // - 8-bit R/LCID MAC subheader.
+   // - MAC CE with Long BSR.
+@@ -27,8 +31,8 @@ odu::create_test_pdu_with_bsr(du_cell_index_t cell_index, slot_point sl_rx, rnti
+   // | LCG7 | LCG6 |    ...   | LCG0 |  Octet 3
+   // |         Buffer Size 1         |  Octet 4
+ 
+-  // We pass BSR=254, which according to TS 38.321 is the maximum value for the LBSR size.
+-  auto buf = byte_buffer::create({0x3e, 0x02, 0x01, 254});
++  // BSR=254 is, according to TS38.321, the maximum value for the LBSR size.
++  auto buf = byte_buffer::create({0x3e, 0x02, 0x01, buffer_size_index});
+   if (not buf.has_value()) {
+     return make_unexpected(default_error_t{});
+   }
+@@ -36,6 +40,16 @@ odu::create_test_pdu_with_bsr(du_cell_index_t cell_index, slot_point sl_rx, rnti
+       sl_rx, cell_index, mac_rx_pdu_list{mac_rx_pdu{test_rnti, harq_id, std::move(buf.value())}}};
+ }
+ 
++uint8_t odu::long_bsr_index_for_bytes(uint64_t nof_bytes)
++{
++  for (unsigned idx = 0; idx != MAX_LONG_BSR_INDEX; ++idx) {
++    if (buff_size_field_to_bytes(idx, bsr_format::LONG_BSR) >= nof_bytes) {
++      return idx;
++    }
++  }
++  return MAX_LONG_BSR_INDEX;
++}
++
+ expected<mac_rx_data_indication> odu::create_test_pdu_with_rrc_setup_complete(du_cell_index_t cell_index,
+                                                                               slot_point      sl_rx,
+                                                                               rnti_t          test_rnti,
+diff --git a/lib/du/du_high/test_mode/mac_test_mode_helpers.h b/lib/du/du_high/test_mode/mac_test_mode_helpers.h
+index 243bbeb358..ad692909cd 100644
+--- a/lib/du/du_high/test_mode/mac_test_mode_helpers.h
++++ b/lib/du/du_high/test_mode/mac_test_mode_helpers.h
+@@ -18,9 +18,18 @@ struct ul_sched_info;
+ 
+ namespace odu {
+ 
+-/// Create dummy PDU with BSR.
+-expected<mac_rx_data_indication>
+-create_test_pdu_with_bsr(du_cell_index_t cell_index, slot_point sl_rx, rnti_t test_rnti, harq_id_t harq_id);
++/// Largest 8-bit Buffer Size index of a Long BSR (TS 38.321, Table 6.1.3.1-2).
++constexpr uint8_t MAX_LONG_BSR_INDEX = 254;
++
++/// Create dummy PDU with a Long BSR for LCG0 with the given 8-bit buffer size index.
++expected<mac_rx_data_indication> create_test_pdu_with_bsr(du_cell_index_t cell_index,
++                                                          slot_point      sl_rx,
++                                                          rnti_t          test_rnti,
++                                                          harq_id_t       harq_id,
++                                                          uint8_t         buffer_size_index = MAX_LONG_BSR_INDEX);
++
++/// Smallest 8-bit Long BSR buffer size index that reports at least the given number of bytes.
++uint8_t long_bsr_index_for_bytes(uint64_t nof_bytes);
+ 
+ /// Create dummy PDU with rrcSetupComplete.
+ expected<mac_rx_data_indication> create_test_pdu_with_rrc_setup_complete(du_cell_index_t cell_index,
+diff --git a/lib/du/du_high/test_mode/mac_test_mode_traffic_shaper.cpp b/lib/du/du_high/test_mode/mac_test_mode_traffic_shaper.cpp
+new file mode 100644
+index 0000000000..1dd669fb3b
+--- /dev/null
++++ b/lib/du/du_high/test_mode/mac_test_mode_traffic_shaper.cpp
+@@ -0,0 +1,294 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#include "mac_test_mode_traffic_shaper.h"
++#include "mac_test_mode_helpers.h"
++#include "fmt/ranges.h"
++#include <algorithm>
++#include <cmath>
++
++using namespace ocudu;
++using namespace odu;
++
++/// At constant rate, credit is reported to the scheduler in whole packets of this size, as data arrives in a real RLC queue. Reporting
++/// the per-slot trickle instead makes the scheduler send a mostly padded minimum-size TB to every UE in every slot.
++static constexpr int64_t PACKET_BYTES = 1500;
++/// A bucket holds at most this much traffic at the configured rate.
++static constexpr std::chrono::milliseconds BURST_WINDOW{10};
++/// Lower bound of the bucket size, so that low rates still release whole packets.
++static constexpr int64_t MIN_BUCKET_BYTES = 2 * PACKET_BYTES;
++/// A burst queue holds at most this much traffic at the UE's mean rate (and at least 4 mean bursts); bursts that do
++/// not fit are dropped, as a real RLC queue would when the UE is not served.
++static constexpr std::chrono::milliseconds MAX_QUEUE_TIME{200};
++/// Bound on the bursts handled per UE per slot (very short periods with many streams).
++static constexpr unsigned MAX_BURSTS_PER_SLOT = 64;
++
++class test_ue_traffic_shaper::dl_bearer_adapter : public mac_sdu_tx_builder
++{
++public:
++  dl_bearer_adapter(test_ue_traffic_shaper& parent_, ue_state& ue_) : parent(parent_), ue(ue_) {}
++
++  size_t on_new_tx_sdu(span<uint8_t> mac_sdu_buf) override
++  {
++    parent.on_dl_bytes_sent(ue, mac_sdu_buf.size());
++    // Return empty MAC SDU so that the MAC PDU is padded.
++    return 0;
++  }
++
++  rlc_buffer_state on_buffer_state_update() override
++  {
++    rlc_buffer_state bs = {};
++    bs.pending_bytes    = parent.get_dl_pending_bytes(ue);
++    // TODO: set bs.hol_toa
++    return bs;
++  }
++
++private:
++  test_ue_traffic_shaper& parent;
++  ue_state&               ue;
++};
++
++namespace {
++
++/// Bytes of the whole packets a bucket holds.
++int64_t whole_packets(int64_t bucket)
++{
++  return std::max<int64_t>(bucket, 0) / PACKET_BYTES * PACKET_BYTES;
++}
++
++/// Gaussian draw truncated (by redraw) to mean +- `bound`.
++double truncated_gaussian(std::minstd_rand& rng, double mean, double std, double bound)
++{
++  if (std <= 0) {
++    return mean;
++  }
++  std::normal_distribution<double> dist(mean, std);
++  for (unsigned i = 0; i != 16; ++i) {
++    const double x = dist(rng);
++    if (std::abs(x - mean) <= bound) {
++      return x;
++    }
++  }
++  return mean;
++}
++
++bool same(const du_test_mode_traffic_control::traffic_profile& a, const du_test_mode_traffic_control::traffic_profile& b)
++{
++  return a.poisson == b.poisson and a.period_ms == b.period_ms and a.burst_bytes == b.burst_bytes and
++         a.size_cv == b.size_cv and a.jitter_ms == b.jitter_ms;
++}
++
++/// Refills a bucket for one slot and returns its new level; what overflows it is counted as dropped.
++int64_t refill(std::atomic<int64_t>& bucket, float mbps, std::chrono::nanoseconds slot_dur, std::atomic<uint64_t>& dropped)
++{
++  const double  bytes_per_ns = static_cast<double>(mbps) * 1e6 / 8 / 1e9;
++  const int64_t cap          = std::max(
++      static_cast<int64_t>(bytes_per_ns * std::chrono::nanoseconds(BURST_WINDOW).count()), MIN_BUCKET_BYTES);
++  const int64_t level = bucket.fetch_add(static_cast<int64_t>(bytes_per_ns * slot_dur.count())) +
++                        static_cast<int64_t>(bytes_per_ns * slot_dur.count());
++  if (level > cap) {
++    dropped.fetch_add(static_cast<uint64_t>(level - cap), std::memory_order_relaxed);
++    bucket.store(cap);
++    return cap;
++  }
++  return level;
++}
++
++} // namespace
++
++test_ue_traffic_shaper::test_ue_traffic_shaper(rnti_t rnti_start_, unsigned nof_ues_per_cell, unsigned nof_cells) :
++  rnti_start(static_cast<unsigned>(rnti_start_))
++{
++  ues.resize(nof_ues_per_cell * nof_cells);
++  for (unsigned i = 0; i != ues.size(); ++i) {
++    ues[i]            = std::make_unique<ue_state>();
++    ues[i]->dl_bearer = std::make_unique<dl_bearer_adapter>(*this, *ues[i]);
++    ues[i]->rng.seed(i + 1);
++  }
++  for (auto& offset : ue_index_to_offset) {
++    offset.store(-1);
++  }
++}
++
++test_ue_traffic_shaper::~test_ue_traffic_shaper() = default;
++
++test_ue_traffic_shaper::slot_report
++test_ue_traffic_shaper::on_slot(du_cell_index_t          cell_index,
++                                rnti_t                   rnti,
++                                unsigned                 ue_offset_in_cell,
++                                std::chrono::nanoseconds slot_dur)
++{
++  const du_test_mode_traffic_control& ctrl      = get_du_test_mode_traffic_control();
++  const unsigned                      ue_offset = static_cast<unsigned>(rnti) - rnti_start;
++  const bool                          active    = ue_offset_in_cell < ctrl.get_active_ues(cell_index);
++  const unsigned                      streams   = std::max(1U, ctrl.get_streams(ue_offset));
++
++  ue_state&   ue = get_ue(rnti);
++  slot_report report;
++  du_test_mode_traffic_control& drops = get_du_test_mode_traffic_control();
++  report.push_dl_bs                   = fill(ue.dl,
++                           ue.rng,
++                           active ? ctrl.get_dl_rate(ue_offset) : 0.0F,
++                           ctrl.get_dl_profile(ue_offset),
++                           streams,
++                           slot_dur,
++                           drops.dropped(cell_index, true));
++  if (fill(ue.ul,
++           ue.rng,
++           active ? ctrl.get_ul_rate(ue_offset) : 0.0F,
++           ctrl.get_ul_profile(ue_offset),
++           streams,
++           slot_dur,
++           drops.dropped(cell_index, false))) {
++    report.ul_bsr_index = get_ul_bsr_index(rnti);
++  }
++  return report;
++}
++
++bool test_ue_traffic_shaper::fill(direction&               d,
++                                  std::minstd_rand&        rng,
++                                  float                    mbps,
++                                  int                      profile,
++                                  unsigned                 streams,
++                                  std::chrono::nanoseconds slot_dur,
++                                  std::atomic<uint64_t>&   dropped)
++{
++  const float prev_mbps    = d.rate.exchange(mbps);
++  const int   prev_profile = d.profile.exchange(profile);
++  if (mbps < 0) {
++    if (prev_mbps >= 0) {
++      // Back to full buffer.
++      d.queue.store(FULL_BUFFER_BYTES);
++      return true;
++    }
++    return false;
++  }
++
++  bool report = false;
++  if (prev_mbps < 0) {
++    // Leaving full buffer: drop the 10 MB the scheduler believes is pending.
++    d.queue.store(0);
++    report = true;
++  }
++
++  if (profile < 0) {
++    // Constant rate.
++    const int64_t level = refill(d.queue, mbps, slot_dur, dropped);
++    return report or level - d.reported.load() >= PACKET_BYTES;
++  }
++
++  // Bursts of the traffic profile.
++  const double bytes_per_ns = static_cast<double>(mbps) * 1e6 / 8 / 1e9;
++  const auto   params       = get_du_test_mode_traffic_control().get_profile(profile);
++  d.t_ns += slot_dur.count();
++  if (profile != prev_profile or mbps != prev_mbps or streams != d.streams or not same(params, d.params)) {
++    const double prev_interval = d.interval_ns;
++    d.params                   = params;
++    d.streams                  = streams;
++    if (bytes_per_ns <= 0) {
++      d.interval_ns = 0;
++    } else if (params.burst_bytes > 0) {
++      d.mean_burst  = params.burst_bytes;
++      d.interval_ns = params.burst_bytes / bytes_per_ns;
++    } else {
++      // Superposition of `streams` streams of the profile's period.
++      d.interval_ns = params.period_ms * 1e6 / streams;
++      d.mean_burst  = bytes_per_ns * d.interval_ns;
++    }
++    // New process, or a running one whose interval changed (streams, or the rate of a burst_bytes profile): restart it
++    // at a random phase. Keeping the old schedule fires every UE's next burst within its old interval of the instant
++    // one plan changes them all, which phase-locks periodic UEs across cells (seen: DASH UEs going from k streams to
++    // one, the DL then swinging 0.7 <-> 2.3 Gbit/s on a 2 s cycle). A Poisson process is memoryless: a fresh draw.
++    if (d.interval_ns > 0 and (profile != prev_profile or prev_mbps <= 0 or d.interval_ns != prev_interval)) {
++      const double wait = d.params.poisson
++                              ? std::exponential_distribution<double>(1.0 / d.interval_ns)(rng)
++                              : std::uniform_real_distribution<double>(0, d.interval_ns)(rng);
++      d.nominal_ns = d.t_ns + static_cast<int64_t>(wait);
++      d.next_ns    = d.nominal_ns;
++    }
++  }
++  if (d.interval_ns <= 0) {
++    return report;
++  }
++
++  const int64_t cap = static_cast<int64_t>(
++      std::max(4 * d.mean_burst, bytes_per_ns * std::chrono::nanoseconds(MAX_QUEUE_TIME).count()));
++  for (unsigned i = 0; i != MAX_BURSTS_PER_SLOT and d.t_ns >= d.next_ns; ++i) {
++    const auto burst = static_cast<int64_t>(
++        std::max(1.0, truncated_gaussian(rng, d.mean_burst, d.params.size_cv * d.mean_burst, 0.5 * d.mean_burst)));
++    if (d.queue.load() + burst <= cap) {
++      d.queue.fetch_add(burst);
++      report = true;
++    } else {
++      dropped.fetch_add(static_cast<uint64_t>(burst), std::memory_order_relaxed);
++    }
++    if (d.params.poisson) {
++      d.next_ns += static_cast<int64_t>(std::exponential_distribution<double>(1.0 / d.interval_ns)(rng));
++    } else {
++      d.nominal_ns += static_cast<int64_t>(d.interval_ns);
++      const double jitter = d.params.jitter_ms * 1e6;
++      d.next_ns           = d.nominal_ns + static_cast<int64_t>(truncated_gaussian(rng, 0, jitter, 2 * jitter));
++    }
++  }
++  return report;
++}
++
++int64_t test_ue_traffic_shaper::pending(direction& d)
++{
++  if (d.rate.load() < 0) {
++    return FULL_BUFFER_BYTES;
++  }
++  const int64_t bytes =
++      d.profile.load() < 0 ? whole_packets(d.queue.load()) : std::max<int64_t>(d.queue.load(), 0);
++  d.reported.store(bytes);
++  return bytes;
++}
++
++void test_ue_traffic_shaper::set_ue_index(du_ue_index_t ue_index, rnti_t rnti)
++{
++  ue_index_to_offset[ue_index].store(static_cast<unsigned>(rnti) - rnti_start);
++}
++
++unsigned test_ue_traffic_shaper::get_dl_pending_bytes(du_ue_index_t ue_index)
++{
++  const int offset = ue_index_to_offset[ue_index].load();
++  return offset < 0 ? FULL_BUFFER_BYTES : get_dl_pending_bytes(*ues[offset]);
++}
++
++unsigned test_ue_traffic_shaper::get_dl_pending_bytes(rnti_t rnti)
++{
++  return get_dl_pending_bytes(get_ue(rnti));
++}
++
++unsigned test_ue_traffic_shaper::get_dl_pending_bytes(ue_state& ue)
++{
++  return static_cast<unsigned>(pending(ue.dl));
++}
++
++uint8_t test_ue_traffic_shaper::get_ul_bsr_index(rnti_t rnti)
++{
++  direction& ul = get_ue(rnti).ul;
++  return ul.rate.load() < 0 ? MAX_LONG_BSR_INDEX : long_bsr_index_for_bytes(pending(ul));
++}
++
++void test_ue_traffic_shaper::on_ul_grant(rnti_t rnti, unsigned nof_bytes)
++{
++  direction& ul = get_ue(rnti).ul;
++  if (ul.rate.load() >= 0) {
++    ul.queue.fetch_sub(nof_bytes);
++    ul.reported.fetch_sub(nof_bytes);
++  }
++}
++
++void test_ue_traffic_shaper::on_dl_bytes_sent(ue_state& ue, unsigned nof_bytes)
++{
++  if (ue.dl.rate.load() >= 0) {
++    ue.dl.queue.fetch_sub(nof_bytes);
++  }
++}
++
++mac_sdu_tx_builder& test_ue_traffic_shaper::get_dl_bearer(rnti_t rnti)
++{
++  return *get_ue(rnti).dl_bearer;
++}
+diff --git a/lib/du/du_high/test_mode/mac_test_mode_traffic_shaper.h b/lib/du/du_high/test_mode/mac_test_mode_traffic_shaper.h
+new file mode 100644
+index 0000000000..61fcf0e015
+--- /dev/null
++++ b/lib/du/du_high/test_mode/mac_test_mode_traffic_shaper.h
+@@ -0,0 +1,124 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#pragma once
++
++#include "ocudu/du/du_high/du_test_mode_traffic.h"
++#include "ocudu/mac/mac_sdu_handler.h"
++#include "ocudu/ran/du_types.h"
++#include "ocudu/ran/rnti.h"
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <memory>
++#include <optional>
++#include <random>
++#include <vector>
++
++namespace ocudu::odu {
++
++/// \brief Traffic of the test UEs, driven by du_test_mode_traffic_control.
++///
++/// Each test UE has a DL and an UL queue. The DL queue is the buffer state reported to the scheduler and is drained by
++/// the PDSCH bytes built for the UE; the UL queue is the buffer size reported in the injected BSRs and is drained by
++/// the PUSCH grants. A queue is filled either at a constant rate (a token bucket holding up to BURST_WINDOW of
++/// traffic, reported in whole packets) or by the bursts of the UE's traffic profile (periodic or Poisson arrivals,
++/// see du_test_mode_traffic_control::traffic_profile), up to MAX_QUEUE_TIME of traffic: beyond that, bursts are
++/// dropped. A negative rate keeps the full-buffer behaviour of the stock test mode.
++class test_ue_traffic_shaper
++{
++public:
++  /// Buffer state reported in full-buffer mode. Large enough for the scheduler to fill the largest TB possible.
++  static constexpr int64_t FULL_BUFFER_BYTES = 10000000;
++
++  /// What a slot refill requires to be reported to the scheduler.
++  struct slot_report {
++    /// A new DL buffer state must be pushed to the scheduler.
++    bool push_dl_bs = false;
++    /// A BSR with this buffer size index must be injected.
++    std::optional<uint8_t> ul_bsr_index;
++  };
++
++  test_ue_traffic_shaper(rnti_t rnti_start, unsigned nof_ues_per_cell, unsigned nof_cells);
++  ~test_ue_traffic_shaper();
++
++  /// \brief Fills the queues of one test UE for one slot.
++  /// \param cell_index Cell of the test UE.
++  /// \param rnti C-RNTI of the test UE.
++  /// \param ue_offset_in_cell Index of the test UE within its cell, compared against the number of active UEs.
++  /// \param slot_dur Duration of the slot.
++  /// \note Called from the cell thread.
++  slot_report on_slot(du_cell_index_t          cell_index,
++                      rnti_t                   rnti,
++                      unsigned                 ue_offset_in_cell,
++                      std::chrono::nanoseconds slot_dur);
++
++  /// Associates the DU UE index of a test UE with its C-RNTI.
++  void set_ue_index(du_ue_index_t ue_index, rnti_t rnti);
++
++  /// DL buffer state to report to the scheduler for a test UE.
++  unsigned get_dl_pending_bytes(rnti_t rnti);
++  unsigned get_dl_pending_bytes(du_ue_index_t ue_index);
++
++  /// BSR buffer size index to report for a test UE.
++  uint8_t get_ul_bsr_index(rnti_t rnti);
++
++  /// Called when the scheduler allocates a PUSCH to a test UE.
++  void on_ul_grant(rnti_t rnti, unsigned nof_bytes);
++
++  /// DL bearer that replaces the RLC of a test UE. It pads the PDUs and reports the DL queue as buffer state.
++  mac_sdu_tx_builder& get_dl_bearer(rnti_t rnti);
++
++private:
++  class dl_bearer_adapter;
++
++  /// Traffic of one direction of one test UE.
++  struct direction {
++    std::atomic<float>   rate{du_test_mode_traffic_control::FULL_BUFFER};
++    std::atomic<int>     profile{du_test_mode_traffic_control::CONSTANT_RATE};
++    std::atomic<int64_t> queue{FULL_BUFFER_BYTES};
++    /// Last buffer state reported to the scheduler.
++    std::atomic<int64_t> reported{FULL_BUFFER_BYTES};
++
++    // Burst arrivals; cell thread only.
++    du_test_mode_traffic_control::traffic_profile params;
++    unsigned                                      streams     = 0;
++    int64_t                                       t_ns        = 0;
++    int64_t                                       next_ns     = 0;
++    int64_t                                       nominal_ns  = 0;
++    double                                        interval_ns = 0;
++    double                                        mean_burst  = 0;
++  };
++
++  struct ue_state {
++    direction                          dl;
++    direction                          ul;
++    std::minstd_rand                   rng;
++    std::unique_ptr<dl_bearer_adapter> dl_bearer;
++  };
++
++  ue_state& get_ue(rnti_t rnti) { return *ues[static_cast<unsigned>(rnti) - rnti_start]; }
++
++  /// Fills one direction for one slot. Returns true if the scheduler must be told about new data.
++  static bool fill(direction&               d,
++                   std::minstd_rand&        rng,
++                   float                    mbps,
++                   int                      profile,
++                   unsigned                 streams,
++                   std::chrono::nanoseconds slot_dur,
++                   std::atomic<uint64_t>&   dropped);
++
++  /// Bytes to report for a direction: whole packets at constant rate, the exact queue for bursts.
++  static int64_t pending(direction& d);
++
++  unsigned get_dl_pending_bytes(ue_state& ue);
++  void     on_dl_bytes_sent(ue_state& ue, unsigned nof_bytes);
++
++  const unsigned                         rnti_start;
++  std::vector<std::unique_ptr<ue_state>> ues;
++  /// Test UE offset of each DU UE index, -1 if not a test UE.
++  std::array<std::atomic<int>, MAX_NOF_DU_UES> ue_index_to_offset;
++};
++
++} // namespace ocudu::odu
+diff --git a/lib/scheduler/CMakeLists.txt b/lib/scheduler/CMakeLists.txt
+index b47c595b2c..afd3d28d6c 100644
+--- a/lib/scheduler/CMakeLists.txt
++++ b/lib/scheduler/CMakeLists.txt
+@@ -27,6 +27,7 @@ set(SOURCES
+         uci_scheduling/uci_scheduler_impl.cpp
+         uci_scheduling/uci_allocator_impl.cpp
+         uci_scheduling/uci_indication_selector.cpp
++        scheduler_cell_limits.cpp
+         slicing/inter_slice_scheduler.cpp
+         slicing/ran_slice_instance.cpp
+         slicing/slice_ue_repository.cpp
+diff --git a/lib/scheduler/scheduler_cell_limits.cpp b/lib/scheduler/scheduler_cell_limits.cpp
+new file mode 100644
+index 0000000000..6f4e5ca541
+--- /dev/null
++++ b/lib/scheduler/scheduler_cell_limits.cpp
+@@ -0,0 +1,53 @@
++// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
++
++#include "ocudu/scheduler/scheduler_cell_limits.h"
++#include <algorithm>
++
++using namespace ocudu;
++
++void scheduler_cell_limits::record(du_cell_index_t cell,
++                                   bool            dl,
++                                   bool            new_slot,
++                                   unsigned        ues_with_data,
++                                   unsigned        ue_grants,
++                                   unsigned        rbs,
++                                   uint64_t        pending_bytes,
++                                   uint64_t        tb_bytes)
++{
++  atomic_counters& c = dl ? cells[cell].dl : cells[cell].ul;
++  if (new_slot) {
++    c.slots.fetch_add(1, std::memory_order_relaxed);
++    c.slot_ues = 0;
++  }
++  c.slot_ues += ues_with_data;
++  c.ues_with_data.fetch_add(ues_with_data, std::memory_order_relaxed);
++  c.ue_grants.fetch_add(ue_grants, std::memory_order_relaxed);
++  c.rbs.fetch_add(rbs, std::memory_order_relaxed);
++  c.pending_bytes.fetch_add(pending_bytes, std::memory_order_relaxed);
++  c.tb_bytes.fetch_add(tb_bytes, std::memory_order_relaxed);
++  if (c.slot_ues > c.max_ues_with_data.load(std::memory_order_relaxed)) {
++    c.max_ues_with_data.store(c.slot_ues, std::memory_order_relaxed);
++  }
++}
++
++scheduler_cell_limits::counters scheduler_cell_limits::take(du_cell_index_t cell, bool dl)
++{
++  atomic_counters& c = dl ? cells[cell].dl : cells[cell].ul;
++  counters         out;
++  out.slots             = c.slots.exchange(0, std::memory_order_relaxed);
++  out.ues_with_data     = c.ues_with_data.exchange(0, std::memory_order_relaxed);
++  out.ue_grants         = c.ue_grants.exchange(0, std::memory_order_relaxed);
++  out.rbs               = c.rbs.exchange(0, std::memory_order_relaxed);
++  out.pending_bytes     = c.pending_bytes.exchange(0, std::memory_order_relaxed);
++  out.tb_bytes          = c.tb_bytes.exchange(0, std::memory_order_relaxed);
++  out.max_ues_with_data = c.max_ues_with_data.exchange(0, std::memory_order_relaxed);
++  return out;
++}
++
++scheduler_cell_limits& ocudu::get_scheduler_cell_limits()
++{
++  static scheduler_cell_limits limits;
++  return limits;
++}
+diff --git a/lib/scheduler/slicing/inter_slice_scheduler.cpp b/lib/scheduler/slicing/inter_slice_scheduler.cpp
+index 0cf7dd1112..8d4a45682d 100644
+--- a/lib/scheduler/slicing/inter_slice_scheduler.cpp
++++ b/lib/scheduler/slicing/inter_slice_scheduler.cpp
+@@ -10,6 +10,7 @@
+ #include "ocudu/adt/static_vector.h"
+ #include "ocudu/ocudulog/ocudulog.h"
+ #include <algorithm>
++#include "ocudu/scheduler/scheduler_cell_limits.h"
+ 
+ using namespace ocudu;
+ 
+@@ -457,7 +458,15 @@ inter_slice_scheduler::get_next_candidate()
+                        "This slice has been allocated more RBs than its previous slice candidate rb_max");
+     // If the slice this candidate belongs to has been already allocated some RBs, then cap max_rbs_candidate to the
+     // difference rb_lims.stop() - rb_count.
+-    const unsigned max_rbs_candidate = std::min(rb_lims.stop() - rb_count, rem_rbs);
++    unsigned max_rbs_candidate = std::min(rb_lims.stop() - rb_count, rem_rbs);
++    // Runtime cap on the UE RBs of the slot, over all slices (scheduler_cell_limits): bounds the DU's PHY load.
++    if (const unsigned cap = get_scheduler_cell_limits().max_rbs(cell_cfg.cell_index, IsDownlink); cap != 0) {
++      unsigned slot_rbs = 0;
++      for (const auto& s : slices) {
++        slot_rbs += IsDownlink ? s->inst.nof_pdsch_rbs_allocated(pxsch_slot) : s->inst.nof_pusch_rbs_allocated(pxsch_slot);
++      }
++      max_rbs_candidate = slot_rbs >= cap ? 0 : std::min(max_rbs_candidate, cap - slot_rbs);
++    }
+     if (max_rbs_candidate == 0) {
+       // We can skip this candidate, as there is no more RB space for it.
+       continue;
+diff --git a/lib/scheduler/slicing/ran_slice_candidate.h b/lib/scheduler/slicing/ran_slice_candidate.h
+index 6edf151330..4ccf268904 100644
+--- a/lib/scheduler/slicing/ran_slice_candidate.h
++++ b/lib/scheduler/slicing/ran_slice_candidate.h
+@@ -69,6 +69,9 @@ public:
+     return max_rbs - rb_count;
+   }
+ 
++  /// RBs this candidate has allocated so far.
++  [[nodiscard]] unsigned allocated_rbs() const { return rb_count; }
++
+   /// Returns slot at which PUSCH/PDSCH needs to be scheduled for this slice candidate.
+   slot_point get_slot_tx() const { return slot_tx; }
+ 
+diff --git a/lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp b/lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp
+index bd64c0c1b7..8f643f38c9 100644
+--- a/lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp
++++ b/lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp
+@@ -4,6 +4,7 @@
+ // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
+ 
+ #include "intra_slice_scheduler.h"
++#include "ocudu/scheduler/scheduler_cell_limits.h"
+ #include "../logging/cell_metrics_handler.h"
+ #include "../ue_context/ue_cell_repository.h"
+ #include "ocudu/ran/pdcch/search_space.h"
+@@ -203,21 +204,48 @@ void intra_slice_scheduler::dl_sched(dl_ran_slice_candidate slice, scheduler_pol
+     update_used_dl_vrbs(slice);
+   }
+ 
++  // Counters of what this slice opportunity scheduled (scheduler_cell_limits), recorded on every return.
++  const unsigned ues_with_data = slice.get_slice_ues().get_ues_with_pending_newtx_data(true).count();
++  newtx_candidates.clear();
++  unsigned   grants = 0;
++  const auto record = [&]() {
++    uint64_t pending = 0;
++    for (const auto& c : newtx_candidates) {
++      pending += c.pending_bytes.value();
++    }
++    // The grants of this opportunity are the last ones of the slot's list.
++    uint64_t    tb   = 0;
++    const auto& list = cell_alloc[pdsch_slot].result_reader().dl().ue_grants();
++    for (unsigned i = list.size() - std::min<unsigned>(grants, list.size()); i != list.size(); ++i) {
++      for (const auto& cw : list[i].pdsch_cfg.codewords) {
++        tb += cw.tb_size_bytes.value();
++      }
++    }
++    const bool new_slot = slice.get_slot_tx() != last_dl_recorded;
++    last_dl_recorded    = slice.get_slot_tx();
++    get_scheduler_cell_limits().record(
++        cell_alloc.cell_index(), true, new_slot, ues_with_data, grants, slice.allocated_rbs(), pending, tb);
++  };
++
+   // Determine max number of UE grants that can be scheduled in this slot.
+   unsigned pdschs_to_alloc = max_pdschs_to_alloc(slice);
+   if (pdschs_to_alloc == 0) {
++    record();
+     return;
+   }
+ 
+   // Schedule reTxs.
+   unsigned nof_retxs_alloc = schedule_dl_retx_candidates(slice, pdschs_to_alloc);
++  grants += nof_retxs_alloc;
+   pdschs_to_alloc -= std::min(pdschs_to_alloc, nof_retxs_alloc);
+   if (pdschs_to_alloc == 0) {
++    record();
+     return;
+   }
+ 
+   // Allocate UE newTx grants.
+-  schedule_dl_newtx_candidates(slice, policy, pdschs_to_alloc);
++  grants += schedule_dl_newtx_candidates(slice, policy, pdschs_to_alloc);
++  record();
+ }
+ 
+ void intra_slice_scheduler::ul_sched(ul_ran_slice_candidate slice, scheduler_policy& ul_policy)
+@@ -236,21 +264,45 @@ void intra_slice_scheduler::ul_sched(ul_ran_slice_candidate slice, scheduler_pol
+     update_used_ul_vrbs(slice);
+   }
+ 
++  // Counters of what this slice opportunity scheduled (scheduler_cell_limits), recorded on every return.
++  const unsigned ues_with_data = slice.get_slice_ues().get_ues_with_pending_newtx_data(false).count();
++  newtx_candidates.clear();
++  unsigned   grants = 0;
++  const auto record = [&]() {
++    uint64_t pending = 0;
++    for (const auto& c : newtx_candidates) {
++      pending += c.pending_bytes.value();
++    }
++    uint64_t    tb   = 0;
++    const auto& list = cell_alloc[pusch_slot].result_reader().ul().puschs();
++    for (unsigned i = list.size() - std::min<unsigned>(grants, list.size()); i != list.size(); ++i) {
++      tb += list[i].pusch_cfg.tb_size_bytes.value();
++    }
++    const bool new_slot = slice.get_slot_tx() != last_ul_recorded;
++    last_ul_recorded    = slice.get_slot_tx();
++    get_scheduler_cell_limits().record(
++        cell_alloc.cell_index(), false, new_slot, ues_with_data, grants, slice.allocated_rbs(), pending, tb);
++  };
++
+   // Determine max number of UE grants that can be scheduled in this slot.
+   unsigned puschs_to_alloc = max_puschs_to_alloc(slice);
+   if (puschs_to_alloc == 0) {
++    record();
+     return;
+   }
+ 
+   // Schedule reTxs.
+   unsigned nof_retxs_alloc = schedule_ul_retx_candidates(slice, puschs_to_alloc);
++  grants += nof_retxs_alloc;
+   puschs_to_alloc -= std::min(puschs_to_alloc, nof_retxs_alloc);
+   if (puschs_to_alloc == 0) {
++    record();
+     return;
+   }
+ 
+   // Allocate UE newTx grants.
+-  schedule_ul_newtx_candidates(slice, ul_policy, puschs_to_alloc);
++  grants += schedule_ul_newtx_candidates(slice, ul_policy, puschs_to_alloc);
++  record();
+ }
+ 
+ /// \brief Helper function that returns a pair with the remaining number of RBs to allocate in this slice scheduling
+@@ -885,6 +937,14 @@ unsigned intra_slice_scheduler::max_pdschs_to_alloc(const dl_ran_slice_candidate
+     return 0;
+   }
+ 
++  // Runtime cap on the UE PDSCHs of the slot (scheduler_cell_limits): bounds the DU's per-UE load.
++  if (const unsigned lim = get_scheduler_cell_limits().max_ue_grants(cell_alloc.cell_index()); lim != 0) {
++    pdschs_to_alloc = std::min(pdschs_to_alloc, static_cast<int>(lim) - static_cast<int>(pdsch_res.dl().ue_grants().size()));
++    if (pdschs_to_alloc <= 0) {
++      return 0;
++    }
++  }
++
+   // Assume at least one RB per UE.
+   pdschs_to_alloc = std::min(pdschs_to_alloc, static_cast<int>(slice.remaining_rbs()));
+ 
+@@ -910,6 +970,14 @@ unsigned intra_slice_scheduler::max_puschs_to_alloc(const ul_ran_slice_candidate
+     return 0;
+   }
+ 
++  // Runtime cap on the UE PUSCHs of the slot (scheduler_cell_limits).
++  if (const unsigned lim = get_scheduler_cell_limits().max_ue_grants(cell_alloc.cell_index()); lim != 0) {
++    puschs_to_alloc = std::min(puschs_to_alloc, static_cast<int>(lim) - static_cast<int>(pusch_res.ul().puschs().size()));
++    if (puschs_to_alloc <= 0) {
++      return 0;
++    }
++  }
++
+   // The max UL grants-per-slot limit cannot be exceeded.
+   puschs_to_alloc = std::min(puschs_to_alloc,
+                              static_cast<int>(expert_cfg.max_ul_grants_per_slot - pusch_res.ul().puschs().size() -
+diff --git a/lib/scheduler/ue_scheduling/intra_slice_scheduler.h b/lib/scheduler/ue_scheduling/intra_slice_scheduler.h
+index bb261fc1ba..ae69d7ba22 100644
+--- a/lib/scheduler/ue_scheduling/intra_slice_scheduler.h
++++ b/lib/scheduler/ue_scheduling/intra_slice_scheduler.h
+@@ -111,6 +111,9 @@ private:
+ 
+   const scheduler_ue_expert_config& expert_cfg;
+   const cell_resource_allocator&    cell_alloc;
++  /// Last slots recorded in the scheduler_cell_limits counters.
++  slot_point last_dl_recorded;
++  slot_point last_ul_recorded;
+   cell_metrics_handler&             cell_metrics;
+   cell_harq_manager&                cell_harqs;
+   uci_allocator&                    uci_alloc;
+-- 
+2.34.1
+
+
+From 9a2ce5f0cc325b2a51e4d44be4106d94d20a1536 Mon Sep 17 00:00:00 2001
+From: ran-energy-harness <noreply@localhost>
+Date: Wed, 9 Dec 2026 23:09:17 +0100
+Subject: [PATCH 2/2] DU remote commands cell_deactivate / cell_activate; test
+ UEs re-created after a cell restart
+
+cell_deactivate / cell_activate feed the DU's F1AP a gNB-CU Configuration Update (cells to be deactivated /
+activated), as a CU-CP's cell_lock would: in test mode the DU's F1-C ends at a built-in mock CU.
+The test-mode controller re-creates a cell's test UEs when its slot stream resumes after a gap (cell stopped and
+started), and the traffic shaper forgets the old UEs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../commands/du_high_remote_commands.cpp      | 47 +++++++++++++++++++
+ .../commands/du_high_remote_commands.h        | 30 ++++++++++++
+ .../o_du_high/o_du_high_unit_factory.cpp      |  4 ++
+ .../test_mode/du_test_mode_controller.cpp     | 20 ++++++++
+ .../test_mode/mac_test_mode_adapter.cpp       |  7 +++
+ .../du_high/test_mode/mac_test_mode_adapter.h |  4 ++
+ 6 files changed, 112 insertions(+)
+
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
+index 8f24eeca23..cbf7141101 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
+@@ -6,6 +6,12 @@
+ #include "apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h"
+ #include "ocudu/du/du_high/du_test_mode_traffic.h"
+ #include "ocudu/scheduler/scheduler_cell_limits.h"
++#include "lib/f1ap/asn1_helpers.h"
++#include "ocudu/asn1/f1ap/common.h"
++#include "ocudu/asn1/f1ap/f1ap_pdu_contents.h"
++#include "ocudu/f1ap/f1ap_message.h"
++#include "ocudu/ran/nr_cgi.h"
++#include "ocudu/ran/plmn_identity.h"
+ #include "nlohmann/json.hpp"
+ #include "ocudu/ran/arfcn.h"
+ #include "ocudu/ran/pci.h"
+@@ -1013,3 +1019,44 @@ expected<nlohmann::json, std::string> cell_limits_get_remote_command::execute(co
+   }
+   return out;
+ }
++
++expected<nlohmann::json, std::string> cell_activation_remote_command::execute(const nlohmann::json& json)
++{
++  auto cgi_key = json.find("cgi");
++  if (cgi_key == json.end() or not cgi_key->is_object()) {
++    return make_unexpected("'cgi' object is missing and it is mandatory");
++  }
++  auto plmn_key = cgi_key->find("plmn");
++  auto nci_key  = cgi_key->find("nci");
++  if (plmn_key == cgi_key->end() or not plmn_key->is_string() or nci_key == cgi_key->end() or
++      not nci_key->is_number_unsigned()) {
++    return make_unexpected("'cgi' needs a string 'plmn' and an unsigned 'nci'");
++  }
++  auto plmn = plmn_identity::parse(plmn_key->get_ref<const nlohmann::json::string_t&>());
++  auto nci  = nr_cell_identity::create(nci_key->get<uint64_t>());
++  if (not plmn or not nci) {
++    return make_unexpected("Invalid PLMN or NR cell identity value");
++  }
++  nr_cell_global_id_t cgi;
++  cgi.plmn_id = plmn.value();
++  cgi.nci     = nci.value();
++
++  f1ap_message msg;
++  msg.pdu.set_init_msg().load_info_obj(ASN1_F1AP_ID_GNB_CU_CFG_UPD);
++  asn1::f1ap::gnb_cu_cfg_upd_s& req = msg.pdu.init_msg().value.gnb_cu_cfg_upd();
++  req->transaction_id               = transaction_id++ % 256;
++  if (activate) {
++    req->cells_to_be_activ_list_present = true;
++    req->cells_to_be_activ_list.resize(1);
++    req->cells_to_be_activ_list[0].load_info_obj(ASN1_F1AP_ID_CELLS_TO_BE_ACTIV_LIST_ITEM);
++    req->cells_to_be_activ_list[0].value().cells_to_be_activ_list_item().nr_cgi = cgi_to_asn1(cgi);
++  } else {
++    req->cells_to_be_deactiv_list_present = true;
++    req->cells_to_be_deactiv_list.resize(1);
++    req->cells_to_be_deactiv_list[0].load_info_obj(ASN1_F1AP_ID_CELLS_TO_BE_DEACTIV_LIST_ITEM);
++    req->cells_to_be_deactiv_list[0].value().cells_to_be_deactiv_list_item().nr_cgi = cgi_to_asn1(cgi);
++  }
++  // Runs in the F1AP's control executor; the DU answers the (mock) CU with an acknowledge.
++  f1ap.handle_message(msg);
++  return {};
++}
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
+index f80109438c..e559d5e87f 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
++++ b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
+@@ -9,6 +9,7 @@
+ 
+ #include "apps/services/remote_control/remote_command.h"
+ #include "ocudu/du/du_high/du_manager/du_configurator.h"
++#include "ocudu/f1ap/f1ap_message_handler.h"
+ 
+ namespace ocudu {
+ 
+@@ -141,4 +142,33 @@ private:
+   std::chrono::steady_clock::time_point prev = std::chrono::steady_clock::now();
+ };
+ 
++/// \brief Remote command that deactivates (activate = false) or activates one cell of this DU, identified by its NR CGI.
++///
++/// Feeds the DU's F1AP the gNB-CU Configuration Update a CU-CP sends for a cell lock / unlock (cells to be deactivated
++/// or activated, TS 38.473), so the DU runs its own stop_cell / start_cell procedure. For a DU in test mode, whose F1-C
++/// goes to a built-in mock CU and so never sees the CU-CP's cell_lock. Payload: {"cgi": {"plmn": "00101", "nci": n}}.
++/// Names: cell_deactivate, cell_activate. The procedure runs asynchronously; read the result from the DU metrics.
++class cell_activation_remote_command : public app_services::remote_command
++{
++  f1ap_message_handler& f1ap;
++  const bool            activate;
++  unsigned              transaction_id = 0;
++
++public:
++  cell_activation_remote_command(f1ap_message_handler& f1ap_, bool activate_) : f1ap(f1ap_), activate(activate_) {}
++
++  // See interface for documentation.
++  std::string_view get_name() const override { return activate ? "cell_activate" : "cell_deactivate"; }
++
++  // See interface for documentation.
++  std::string_view get_description() const override
++  {
++    return activate ? "Activates a DU cell as a gNB-CU Configuration Update would (cell unlock)"
++                    : "Deactivates a DU cell as a gNB-CU Configuration Update would (cell lock)";
++  }
++
++  // See interface for documentation.
++  expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
++};
++
+ } // namespace ocudu
+diff --git a/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp b/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
+index e4bb661198..01c59bf1a1 100644
+--- a/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
++++ b/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
+@@ -232,6 +232,10 @@ static application_unit_commands create_application_unit_commands(
+   commands.remote.push_back(std::make_unique<sib_update_remote_command>(configurator));
+   commands.remote.push_back(std::make_unique<cell_limits_remote_command>());
+   commands.remote.push_back(std::make_unique<cell_limits_get_remote_command>());
++  commands.remote.push_back(
++      std::make_unique<cell_activation_remote_command>(o_du_hi.get_du_high().get_f1ap_pdu_handler(), false));
++  commands.remote.push_back(
++      std::make_unique<cell_activation_remote_command>(o_du_hi.get_du_high().get_f1ap_pdu_handler(), true));
+   if (has_test_ue) {
+     commands.remote.push_back(std::make_unique<test_mode_traffic_remote_command>());
+   }
+diff --git a/lib/du/du_high/test_mode/du_test_mode_controller.cpp b/lib/du/du_high/test_mode/du_test_mode_controller.cpp
+index 9c879feed6..b8f006d4e0 100644
+--- a/lib/du/du_high/test_mode/du_test_mode_controller.cpp
++++ b/lib/du/du_high/test_mode/du_test_mode_controller.cpp
+@@ -3,6 +3,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+ // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
+ 
++#include <chrono>
+ #include "du_test_mode_controller.h"
+ #include "ocudu/adt/byte_buffer.h"
+ #include "ocudu/support/executors/task_executor.h"
+@@ -94,6 +95,22 @@ public:
+ 
+   void handle_slot_completed(slot_point slot)
+   {
++    // A gap in the slot stream means the cell was stopped and started again (e.g. a gNB-CU Configuration Update
++    // deactivated and reactivated it): its test UEs were removed with it, so create them again.
++    const auto now = std::chrono::steady_clock::now();
++    if (last_slot_time.time_since_epoch().count() != 0 and now - last_slot_time > std::chrono::milliseconds(500)) {
++      if (not parent.ctrl_exec.defer([this]() {
++            parent.logger.info("TEST_MODE cell={}: Cell restarted. Creating its {} UE(s) again.",
++                               cell_index,
++                               parent.cfg.nof_ues);
++            stop();
++            start_next_ue_creation_cycle();
++          })) {
++        parent.logger.warning("TEST_MODE cell={}: Failed to dispatch UE re-creation after cell restart", cell_index);
++      }
++    }
++    last_slot_time = now;
++
+     // Stagger UE creation.
+     const unsigned cell_offset_mod =
+         parent.cfg.ue_creation_stagger_slots * static_cast<unsigned>(cell_index) / MAX_NOF_DU_CELLS;
+@@ -254,6 +271,9 @@ private:
+ 
+   // Flag accessed from cell RT executor.
+   std::atomic<bool> ue_creation_enabled{true};
++
++  // Wall-clock time of the last completed slot (cell RT executor only), to detect a cell restart.
++  std::chrono::steady_clock::time_point last_slot_time{};
+ };
+ 
+ class du_test_mode_controller::mac_event_notifier final : public mac_test_mode_event_notifier
+diff --git a/lib/du/du_high/test_mode/mac_test_mode_adapter.cpp b/lib/du/du_high/test_mode/mac_test_mode_adapter.cpp
+index 827bcc75da..92ebd5d096 100644
+--- a/lib/du/du_high/test_mode/mac_test_mode_adapter.cpp
++++ b/lib/du/du_high/test_mode/mac_test_mode_adapter.cpp
+@@ -209,6 +209,13 @@ void mac_test_mode_cell_adapter::handle_slot_indication(const mac_cell_timing_co
+ 
+ void mac_test_mode_cell_adapter::shape_traffic(slot_point sl_tx)
+ {
++  // After a cell stop / start (gap in the slot stream) the old test UEs are gone: forget them until their new Msg4.
++  const auto now = std::chrono::steady_clock::now();
++  if (now - last_shape_time > std::chrono::milliseconds(500)) {
++    std::fill(established.begin(), established.end(), INVALID_DU_UE_INDEX);
++  }
++  last_shape_time = now;
++
+   const std::chrono::nanoseconds slot_dur{1000000U >> sl_tx.numerology()};
+   for (unsigned i = 0; i != test_ue_cfg.nof_ues; ++i) {
+     const du_ue_index_t ue_index = established[i];
+diff --git a/lib/du/du_high/test_mode/mac_test_mode_adapter.h b/lib/du/du_high/test_mode/mac_test_mode_adapter.h
+index 757b751a29..9206ecfe12 100644
+--- a/lib/du/du_high/test_mode/mac_test_mode_adapter.h
++++ b/lib/du/du_high/test_mode/mac_test_mode_adapter.h
+@@ -13,6 +13,7 @@
+ #include "ocudu/mac/mac_cell_result.h"
+ #include "ocudu/ocudulog/ocudulog.h"
+ #include "mac_test_mode_traffic_shaper.h"
++#include <chrono>
+ 
+ namespace ocudu::odu {
+ 
+@@ -135,6 +136,9 @@ private:
+   /// INVALID_DU_UE_INDEX. Written and read in the cell's slot context only.
+   std::vector<du_ue_index_t> established;
+ 
++  /// Wall-clock time of the last shape_traffic call, to detect a cell restart.
++  std::chrono::steady_clock::time_point last_shape_time{};
++
+   slot_point last_slot_ind;
+ };
+ 
+-- 
+2.34.1
+

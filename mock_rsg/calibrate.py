@@ -26,6 +26,11 @@ Run (VIAVI runs only; mock runs are skipped):
     python -m mock_rsg.calibrate output/run_2026092* --out /tmp/calibration.json
 
 Output: mock_rsg/viavi_calibration.json (default)
+
+Role in the blueprint: closes the sim-to-real gap for policy tuning. VIAVI
+runs (experiments/*_vtzcycle.py) log pre/post KPIs to iterations.jsonl;
+this turns them into the lookup tables that mock_rsg/scenario.py serves, so
+experiments/tune_policy.py optimises against VIAVI-like throughput.
 """
 from __future__ import annotations
 
@@ -48,6 +53,8 @@ PRB_TOLERANCE_PCT = 6.0   # and within ~4 PRB points; older setups differ by 10â
 
 
 def _is_mock_run(iterations: list[dict]) -> bool:
+    """True if the run came from the mock: its site keys use the mock's
+    "gNB.." cell names. Mock runs must not calibrate the mock."""
     for it in iterations:
         for k in ("pre_kpis", "post_kpis"):
             sites = (it.get(k) or {}).get("per_site") or {}
@@ -70,6 +77,10 @@ def _states(run_dir: Path):
         return None
     iterations = [json.loads(line) for line in open(path) if line.strip()]
     if not iterations or _is_mock_run(iterations):
+        return None
+    # Runs since the oCUDU backend record their backend; only VIAVI runs calibrate the VIAVI mock
+    cfg = run_dir / "run_config.json"
+    if cfg.exists() and json.load(open(cfg)).get("backend", "viavi") != "viavi":
         return None
     out = []
     for it in iterations:
@@ -121,6 +132,15 @@ def _disagreement(run: tuple[dict, dict], ref: tuple[dict, dict]) -> str | None:
 
 
 def calibrate(run_dirs: list[Path], reference: Path | None = None) -> dict:
+    """Build the calibration dict from run folders (see the module docstring).
+
+    Steps: read each VIAVI run's states; compare every run with the reference
+    and exclude disagreeing ones; pool the rest per traffic level into
+    per-set throughput, per-count throughput, a fitted line and per-cell PRB.
+    Returns {"source_runs", "reference_run", "excluded_runs", "n1_cells",
+    "profiles": {ratio: {...}}}; the profile keys are read by
+    scenario.calibrated_throughput and MockSimulation._cell_reports.
+    """
     runs = {Path(d).name: s for d in sorted(run_dirs, key=lambda d: Path(d).name)
             if (s := _states(Path(d)))}
     if not runs:
@@ -171,6 +191,7 @@ def calibrate(run_dirs: list[Path], reference: Path | None = None) -> dict:
 
 
 def main():
+    """CLI: calibrate from the given run folders, write the JSON, print a fit report."""
     parser = argparse.ArgumentParser(description="Calibrate the mock RSG against VIAVI runs")
     parser.add_argument("run_dirs", nargs="+", type=Path)
     parser.add_argument("--out", type=Path, default=CALIBRATION_PATH)

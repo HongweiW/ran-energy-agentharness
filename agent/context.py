@@ -11,6 +11,24 @@ Pass `bindings` (from discovery) for datasets bound to a role reader
 (agent/roles.py). A cell_blocker dataset's active cells are left out of the
 sleep candidates and listed as required wakes when asleep; the harness then
 enforces both in code.
+
+Role in the blueprint: step 1 of every cycle (called from
+AgentHarness.run_iteration). It is the only place where the five tools in
+tools/ are turned into decision input. Its two outputs go to different
+consumers:
+  - the text block goes into both the Planner and the Validator prompts;
+  - the dict carries the harness rules' inputs (sleep_candidates,
+    wake_candidates, role_blocked, required_wake) and the per-tool
+    "tool_blocks" breakdown that is logged and later used to attribute each
+    decision to a signal in the analysis notebook.
+The "Pre-computed Action Guidance" section is what makes the full harness
+different from the digital-twin baseline: the reasoning across tools is done
+here in code, so a small Planner model only has to copy a list.
+
+NOTE: the prompt lines built here (headings such as "### Pre-computed Action
+Guidance", "SLEEP these cells", "WAKE these cells", "DO NOT sleep") are
+referred to by name in the Planner and Validator system prompts and in the
+eval fixtures. Change them together or not at all.
 """
 from __future__ import annotations
 
@@ -25,6 +43,8 @@ from tools.energy_pricing     import query as energy_pricing_query
 from agent.policy             import DEFAULT_POLICY, Policy
 from agent.roles              import blocked_cells
 
+# The tool names accepted by --tools, enabled_tools and the catalog's "tool"
+# field (agent/catalog.TOOL_SOURCES). Discovery can only enable names in here.
 ALL_TOOLS = frozenset([
     "historical_kpi",
     "traffic_forecast",
@@ -46,7 +66,17 @@ def assemble(
     bindings: dict[str, dict] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """
+    Build the tool context for one cycle.
+
     Returns (raw_context_dict, formatted_prompt_block).
+
+    Inputs: timestamp selects the time-of-day row in each synthetic dataset;
+    current_utilization is {cell_id: N1_PRB %}; sleeping_cell_ids is the
+    true current state (cells already asleep are never sleep candidates);
+    current_throughput_mbps and intent_mbps feed the throughput guard.
+    The decision summary is only built when at least one tool or binding is
+    active, so the digital-twin baseline (no tools) gets no guidance and no
+    "sleep_candidates" key; the harness's guidance rule keys off that.
 
     policy supplies the numeric thresholds (agent/policy.py); None uses the
     defaults.

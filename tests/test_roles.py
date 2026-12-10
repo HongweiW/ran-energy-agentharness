@@ -2,6 +2,9 @@
 Tests for role readers (agent/roles.py), role bindings in the catalog and
 discovery, and the harness's certified-blocker rule. No LLM or RSG needed.
 
+Role in the blueprint: guards the path that lets new data (the maintenance
+schedule) become a hard rule with no new code.
+
 Run from the project root:
     python -m pytest tests/        (or: python tests/test_roles.py)
 """
@@ -32,12 +35,14 @@ WINDOW_MAPPING = {"cell": "cell", "start": "from", "end": "to", "reason": "work"
 
 
 def _windows_file(d: Path) -> Path:
+    """Write WINDOWS as a CSV in d."""
     path = d / "windows.csv"
     WINDOWS.to_csv(path, index=False)
     return path
 
 
 def test_windows_block_from_start_until_end_on_any_date():
+    """A maintenance window blocks its cell from start up to (not including) end, on any virtual date."""
     with tempfile.TemporaryDirectory() as d:
         b = {"role": "cell_blocker", "source": str(_windows_file(Path(d))), "mapping": WINDOW_MAPPING}
         assert cell_blocker("2026-11-18 00:45", b) == {}
@@ -58,6 +63,7 @@ def test_event_shape_reads_the_fault_feed_like_the_fault_tool():
 
 
 def _catalog_with(d: Path, policy: dict) -> dict:
+    """Load a one-entry catalog of the windows file under the given policy."""
     path = _windows_file(d)
     entry = {"description": "work windows", "files": [path.name], "tool": None,
              "columns": profile_file(path)["columns"]}
@@ -67,6 +73,7 @@ def _catalog_with(d: Path, policy: dict) -> dict:
 
 
 def test_only_a_certified_entry_is_bound_and_its_source_sits_next_to_the_catalog():
+    """An unreviewed entry can't bind a role, so it can't change what the harness enforces."""
     with tempfile.TemporaryDirectory() as d:
         rule = {"role": "cell_blocker", "mapping": WINDOW_MAPPING}
         assert _catalog_with(Path(d), {"work": {"certified": False, **rule}})["work"]["binding"] is None
@@ -75,6 +82,7 @@ def test_only_a_certified_entry_is_bound_and_its_source_sits_next_to_the_catalog
 
 
 def test_a_binding_that_cannot_be_read_is_refused():
+    """A bad role, an incomplete mapping or a missing column fails at catalog load, not mid-run."""
     with tempfile.TemporaryDirectory() as d:
         for rule, why in [
             ({"role": "cell_sleeper", "mapping": WINDOW_MAPPING}, "unknown role"),
@@ -90,6 +98,7 @@ def test_a_binding_that_cannot_be_read_is_refused():
 
 
 def test_resolve_carries_the_bindings_of_chosen_datasets_only():
+    """Only datasets discovery chose (or the safety rule added) are passed to the harness as bindings."""
     binding = {"role": "cell_blocker", "source": "x.csv", "mapping": WINDOW_MAPPING}
     catalog = {"faults": {"tool": "alarm_fault", "safety_critical": True},
                "work":   {"tool": None, "binding": binding},
@@ -122,6 +131,7 @@ class _ApproveAll:
 
 
 def test_harness_rule_blocks_sleep_and_wakes_cells_in_a_window_whatever_the_llms_say():
+    """A cell under maintenance is woken and never slept, even when both LLMs say otherwise."""
     applied = []
     sim = lambda actions: ("avg_throughput=9.00 Mbps  sleeping=0/42", {})  # noqa: E731
 

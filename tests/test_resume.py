@@ -23,6 +23,7 @@ CONFIG = {"condition": "full_harness_vtzcycle__test", "intent": "5 Mbps", "itera
 
 
 def _write_run(d: Path, iterations: list[dict], config: dict = CONFIG) -> Path:
+    """Write a fake run folder with the given config and iterations."""
     d.mkdir(parents=True, exist_ok=True)
     (d / "run_config.json").write_text(json.dumps(config))
     (d / "iterations.jsonl").write_text("".join(json.dumps(i) + "\n" for i in iterations))
@@ -30,11 +31,13 @@ def _write_run(d: Path, iterations: list[dict], config: dict = CONFIG) -> Path:
 
 
 def _quiet(fn, *args, **kwargs):
+    """Call fn with its stdout suppressed."""
     with contextlib.redirect_stdout(io.StringIO()):
         return fn(*args, **kwargs)
 
 
 def test_replay_applies_actions_in_order():
+    """A sleep then wake on the same cell ends awake when the state is rebuilt."""
     state = {}
     replay_sleep_state(state, {0: "A/N1/1", 1: "B/N1/1"}, [
         {"action": "sleep", "cell_id": 0}, {"action": "sleep", "cell_id": 1},
@@ -43,6 +46,7 @@ def test_replay_applies_actions_in_order():
 
 
 def test_resume_refuses_a_run_it_cannot_continue():
+    """--resume with other arguments, a gap in the log, or a finished run fails instead of mixing results."""
     its = [{"iteration": 1, "timestamp": "2026-11-21 00:00:00", "approved_actions": []},
            {"iteration": 2, "timestamp": "2026-11-21 00:15:00", "approved_actions": []}]
     with tempfile.TemporaryDirectory() as d:

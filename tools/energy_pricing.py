@@ -4,16 +4,27 @@ Tool: Energy Pricing
 Returns the current electricity price and tier, plus a short-horizon
 forecast. The agent can use this to modulate aggressiveness: sleep more
 cells during peak pricing, be conservative during off-peak.
+
+Role in the blueprint: the only tool that changes how aggressive the harness
+is rather than vetoing a cell. agent/context.py reads current_tier: at "peak"
+it raises the PRB sleep gate from policy.prb_sleep_threshold (12%) to
+prb_sleep_threshold_peak (25%), so more cells qualify when energy is
+expensive. The tier is also logged per iteration (pricing_tier) for the
+cost analysis. Data: data/synthetic/energy_pricing.csv from
+generators/generate_energy_pricing.py.
 """
 import pandas as pd
 from pathlib import Path
 from functools import lru_cache
 
-_DEFAULT_PATH = Path(__file__).parent.parent / "data" / "synthetic" / "energy_pricing.csv"
+from tools.data_dir import DATA_DIR   # data/synthetic, or HARNESS_DATA_DIR
+
+_DEFAULT_PATH = DATA_DIR / "energy_pricing.csv"
 
 
 @lru_cache(maxsize=1)
 def _load(path: str) -> pd.DataFrame:
+    """Read the CSV once per process; every decision cycle re-queries it."""
     df = pd.read_csv(path, parse_dates=["timestamp"])
     df.sort_values("timestamp", inplace=True)
     return df

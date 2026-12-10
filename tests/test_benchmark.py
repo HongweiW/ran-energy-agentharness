@@ -2,6 +2,9 @@
 Tests for the multi-model benchmark's models file and discovery modes
 (eval/benchmark.py). No LLM needed.
 
+Role in the blueprint: keeps the model-selection benchmark trustworthy, so a
+malformed models file fails up front and repeated runs are summarised right.
+
 Run from the project root:
     python -m pytest tests/        (or: python tests/test_benchmark.py)
 """
@@ -19,6 +22,7 @@ from eval.eval_discovery import HARD_CATALOG_PATH  # noqa: E402
 
 
 def test_models_file_takes_ids_with_or_without_an_endpoint():
+    """A models.yaml mixing bare ids and per-model endpoints/timeouts loads; an empty or id-less one is refused."""
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "models.yaml"
         path.write_text("models:\n  - id: org/a\n  - id: org/b\n    api_base: https://b/v1\n"
@@ -37,6 +41,7 @@ def test_models_file_takes_ids_with_or_without_an_endpoint():
 
 
 def test_discovery_modes_go_from_easiest_to_the_drafted_catalog():
+    """The benchmark runs discovery modes easiest first and adds the drafted catalog only when it exists."""
     draft = Path("catalog_draft.yaml")
     assert discovery_modes(None) == [(CATALOG_PATH, False), (CATALOG_PATH, True),
                                      (HARD_CATALOG_PATH, False), (HARD_CATALOG_PATH, True)]
@@ -55,6 +60,7 @@ def _run(model, planner_f1s, validator=(1.0, 1.0)):
 
 
 def test_across_runs_counts_perfect_runs_and_where_each_model_missed():
+    """With --repeat, a model that is right only sometimes shows as such, with the scenarios it missed."""
     import contextlib
     import io
     from eval.compare_models import across_runs, compare_repeats

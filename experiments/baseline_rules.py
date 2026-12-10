@@ -7,6 +7,13 @@ above `wake_threshold_pct`. No tool context. No simulation test.
 
 Run:
     python experiments/baseline_rules.py --intent "5 Mbps" --iterations 20
+
+Role in the blueprint: "Baseline A", the no-LLM reference. It uses the same
+make_sim_fns simulator wrapper and virtual clock as the VTZ runners, so its
+throughput and sleep counts are directly comparable. The actual rule is
+N1_PRB < sleep_threshold_pct (default 15%) to sleep and the co-sited N12 PRB
+> n12_wake_threshold_pct (60%) to wake (see rule_policy). run_all.sh and
+run_vtzcycle_job.py use this same script for the VTZ-cycle comparison.
 """
 from __future__ import annotations
 
@@ -56,6 +63,9 @@ def run(
     n12_wake_threshold_pct: float = 60.0,
     condition_name: str     = "baseline_rules",
 ) -> list[dict]:
+    """Observe the previous window, apply the rules into the current one;
+    return the log rows (saved by main()). Wall-clock time per step is tiny,
+    so total_elapsed_s mostly measures the two simulations."""
     from experiments.common import make_sim_fns, _kpi_to_text_viavi
     sim_test_fn, sim_apply_fn, set_virtual_ts = make_sim_fns(scenario)
 
@@ -123,6 +133,7 @@ def run(
 
 
 def main():
+    """CLI: run and save to output/run_*_baseline_rules_rules."""
     apply_job_arguments()
     parser = argparse.ArgumentParser(description="Baseline A: rule-based policy")
     parser.add_argument("--intent",       default="5 Mbps")

@@ -28,6 +28,14 @@ Run after the other generators, including generate_maintenance.py
 own random generator, so it never changes the other datasets.
 
 Output: data/synthetic/catalog.yaml and catalog_hard.yaml (+ the distractor CSVs)
+
+Role in the blueprint: produces the input to discovery (agent/discovery.py)
+and its eval (eval/eval_discovery.py). agent/catalog.load_catalog merges this
+file with the reviewed policy at run time.
+
+NOTE: the description, concepts and column-meaning strings in SEMANTICS,
+DISTRACTORS and HARD_DISTRACTORS are shown to the discovery LLM verbatim
+(agent/catalog.catalog_prompt). Editing them changes discovery results.
 """
 from __future__ import annotations
 
@@ -168,6 +176,7 @@ DISTRACTORS = {
 
 
 def write_distractors(data_dir: Path, n_cells: int, seed: int) -> None:
+    """Write the three DISTRACTORS CSVs (plausible but irrelevant data)."""
     rng = np.random.default_rng(seed)
 
     n_subs = 200
@@ -271,10 +280,16 @@ HARD_DISTRACTORS = {
 
 
 def write_hard_distractors(data_dir: Path, seed: int) -> None:
-    """Near-copies of the relevant files, so the columns give nothing away."""
+    """Near-copies of the relevant files, so the columns give nothing away.
+
+    Reads the real traffic_forecast, faults, load_shift_matrix and
+    energy_pricing CSVs and writes perturbed copies, plus capacity_plan and
+    change_history. seed + 1 keeps this RNG separate from write_distractors.
+    """
     rng = np.random.default_rng(seed + 1)
 
     def shift_years(df: pd.DataFrame, col: str, years: int) -> pd.DataFrame:
+        """Move a timestamp column back by whole years (in place), so it looks outdated."""
         df[col] = (pd.to_datetime(df[col]) - pd.DateOffset(years=years)).astype(str)
         return df
 
@@ -325,6 +340,9 @@ def generate_hard(entries: dict[str, dict], data_dir: Path = DATA_DIR, seed: int
 
 
 def build_entry(name: str, spec: dict, data_dir: Path) -> dict:
+    """One catalog entry: the spec's meanings merged with the profiled
+    structure of its files, and its tool from TOOL_SOURCES (None for data
+    no tool reads)."""
     profiles = {f: profile_file(data_dir / f) for f in spec["files"]}
     columns = {}
     for prof in profiles.values():
@@ -347,6 +365,8 @@ def build_entry(name: str, spec: dict, data_dir: Path) -> dict:
 
 
 def generate(data_dir: Path = DATA_DIR, seed: int = 42) -> dict[str, dict]:
+    """Write the distractor CSVs and return the catalog.yaml entries
+    (relevant datasets first, then distractors)."""
     data_dir = Path(data_dir)
     n_cells = int(pd.read_csv(data_dir / "historical_kpi.csv", usecols=["cell_id"]).cell_id.nunique())
     write_distractors(data_dir, n_cells, seed)
@@ -354,6 +374,7 @@ def generate(data_dir: Path = DATA_DIR, seed: int = 42) -> dict[str, dict]:
 
 
 def main():
+    """CLI: write catalog.yaml and catalog_hard.yaml into --data-dir."""
     parser = argparse.ArgumentParser(description="Generate the data catalog for the synthetic datasets")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--seed",     type=int,  default=42)

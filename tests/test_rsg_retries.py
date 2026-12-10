@@ -2,6 +2,10 @@
 Tests for the RSG retry policy (experiments/common.with_rsg_retries). No RSG
 needed: attempts are stubs and sleeping is recorded, not done.
 
+Role in the blueprint: a 96-iteration VIAVI run takes hours, and the
+2026-11 outages ended runs early; these tests pin the waits that let a run
+ride out an outage.
+
 Run from the project root:
     python -m pytest tests/        (or: python tests/test_rsg_retries.py)
 """
@@ -53,6 +57,7 @@ def test_the_run_that_failed_on_2026_11_20_now_survives():
 
 
 def test_a_quota_error_does_not_use_up_an_attempt():
+    """Quota cooldowns don't eat into the retry budget meant for real failures."""
     waits = []
     outcomes = [HTTPError()] * MAX_QUOTA_WAITS + [INFLUX] * (SIM_MAX_ATTEMPTS - 1)
     assert with_rsg_retries(_attempts(*outcomes), sleep=waits.append) == "ok"
@@ -60,6 +65,7 @@ def test_a_quota_error_does_not_use_up_an_attempt():
 
 
 def test_a_wrapped_quota_error_is_recognised():
+    """A 429 re-raised inside another exception still gets the cooldown wait."""
     try:
         raise RuntimeError("query failed") from HTTPError()
     except RuntimeError as e:
@@ -70,6 +76,7 @@ def test_a_wrapped_quota_error_is_recognised():
 
 
 def test_retries_and_quota_waits_are_bounded():
+    """A permanently broken RSG ends the run with an error instead of hanging forever."""
     for outcomes, why in [([INFLUX] * SIM_MAX_ATTEMPTS, f"after {SIM_MAX_ATTEMPTS} attempts"),
                           ([HTTPError()] * (MAX_QUOTA_WAITS + 1), "quota still exceeded")]:
         try:

@@ -7,6 +7,10 @@ returns scored results per scenario.
 Usage:
     from eval.eval_validator import run_validator_eval
     results = run_validator_eval(llm, scenarios)
+
+Role in the blueprint: measures step 4 of the closed loop on its own, through
+the production agent.validator.validate(), using each scenario's fixed Sim 1
+text in place of an RSG run. Called by eval/run_evals.py.
 """
 from __future__ import annotations
 
@@ -30,6 +34,9 @@ def run_validator_eval(
     Evaluate the validator on all validator scenarios.
 
     Returns a list of per-scenario result dicts.
+
+    One LLM call per scenario. PASS in the verbose output means both rates
+    >= 0.8 with a valid format.
     """
     validator_scenarios = [s for s in scenarios if s.is_validator_scenario]
     results = []

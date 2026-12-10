@@ -4,6 +4,21 @@ Shared helpers for all experiment runners.
 - LLM factory (reads .env, same pattern as the PoC)
 - VIAVI RSG simulation wrappers (Sim 1 test, Sim 2 apply)
 - Output logging helpers
+
+Role in the blueprint: the plumbing every experimental condition shares, so
+the conditions differ only in their decision logic. It provides the models
+(get_llm, get_validator_llm), the digital twin (connect_scenario returns
+VIAVI's Scenario or mock_rsg's, make_sim_fns turns it into the Sim 1 / Sim 2
+callbacks AgentHarness takes; with RAN_BACKEND=ocudu it is a real oCUDU
+network, see ocudu_rsg/), the 24 h traffic schedule (_TRAFFIC_PROFILES),
+the KPI table the Planner reads (_kpi_to_text_viavi), RSG outage handling
+(with_rsg_retries) and the run folder layout under output/ (run_config.json,
+iterations.jsonl, summary.csv) that reward.py, mock_rsg/calibrate.py and the
+analysis notebook read. --resume support (load_resume, Resume) also lives here.
+
+Layout: CML job args → LLM factory → RSG connection → traffic profiles and
+retries → KPI extraction → per-iteration sim wrappers (make_sim_fns) →
+resume → continuous-sim variant → KPI formatting → output helpers.
 """
 from __future__ import annotations
 
@@ -44,7 +59,18 @@ def apply_job_arguments() -> None:
 
 def get_llm(model: str | None = None, api_base: str | None = None,
             timeout: float | None = None) -> ChatOpenAI:
-    """timeout: seconds per request (default 120); reasoning models can need more."""
+    """The Planner (and default Validator) model on Cloudera AI Inference.
+
+    Uses the OpenAI-compatible endpoint CDSW_API_URL with model LLM_MODEL
+    unless overridden. AUTH_MODE=jwt (default) takes the CML session token
+    from /tmp/jwt and falls back to CDSW_API_KEY; AUTH_MODE=local is a
+    local vLLM server (e.g. Nemotron from MWC27 scripts/llm.sh at
+    http://localhost:8000/v1), which needs no key; any other mode uses
+    CDSW_API_KEY. Exits the process when no key is found. temperature=0.1
+    keeps runs close to repeatable. LLM_MAX_TOKENS (default 4096) caps the
+    reply: a reasoning model that thinks in the content needs more.
+
+    timeout: seconds per request (default LLM_TIMEOUT or 120); reasoning models can need more."""
     load_dotenv(find_dotenv(), override=True)
     auth_mode = os.getenv("AUTH_MODE", "jwt").strip().lower()
 
@@ -58,6 +84,8 @@ def get_llm(model: str | None = None, api_base: str | None = None,
                 raise ValueError
         except Exception:
             api_key = os.getenv("CDSW_API_KEY", "").strip()
+    elif auth_mode in ("local", "none"):
+        api_key = os.getenv("CDSW_API_KEY", "").strip() or "EMPTY"   # vLLM ignores it unless --api-key is set
     else:
         api_key = os.getenv("CDSW_API_KEY", "").strip()
 
@@ -69,8 +97,8 @@ def get_llm(model: str | None = None, api_base: str | None = None,
         openai_api_key=api_key,
         openai_api_base=(api_base or os.getenv("CDSW_API_URL", "")).strip(),
         temperature=0.1,
-        max_tokens=4096,
-        request_timeout=timeout or 120,
+        max_tokens=int(os.getenv("LLM_MAX_TOKENS", "4096")),
+        request_timeout=timeout or float(os.getenv("LLM_TIMEOUT", "120")),
     )
 
 
@@ -105,6 +133,12 @@ def connect_scenario(rsg_host: str = "", scenario_conf: str | None = None):
 
     if scenario_conf is None:
         scenario_conf = str(PROJECT_ROOT / "ai_rsg_config" / "config.conf")
+
+    # RAN_BACKEND=ocudu: a real oCUDU DU + CU-CP (ocudu_rsg/); Sim 1 runs on its twin.
+    if os.getenv("RAN_BACKEND", "").strip().lower() == "ocudu":
+        from ocudu_rsg.scenario import Scenario as OcuduScenario
+        print("oCUDU backend active (RAN_BACKEND=ocudu)")
+        return OcuduScenario()
 
     if os.getenv("USE_MOCK_RSG", "").strip().lower() in ("1", "true", "yes"):
         from mock_rsg.scenario import Scenario as MockScenario
@@ -142,6 +176,9 @@ def connect_scenario(rsg_host: str = "", scenario_conf: str | None = None):
 
 
 # ── Traffic profiles (mirrors PoC VTZ model) ──────────────────────────────────
+# The 24 h load schedule: UE counts in the RSG config are scaled by ue_ratio.
+# tools/traffic_prediction.py keeps an identical copy for its forecast, and
+# mock_rsg/calibrate.py keys its fit on these ratios; change all three together.
 
 _TRAFFIC_PROFILES = [
     {"name": "Night",      "start_hour": 0,  "duration_hours": 8,  "ue_ratio": 0.1},
@@ -209,6 +246,7 @@ def with_rsg_retries(attempt_fn, label: str = "RSG simulation", sleep=None):
 
 
 def _get_profile(ts: pd.Timestamp) -> dict:
+    """The traffic profile active at ts's hour (date ignored)."""
     hour = ts.hour
     for p in _TRAFFIC_PROFILES:
         if p["start_hour"] <= hour < p["start_hour"] + p["duration_hours"]:
@@ -217,7 +255,15 @@ def _get_profile(ts: pd.Timestamp) -> dict:
 
 
 def _compute_kpis(sim_ue: pd.DataFrame, sim_cell: pd.DataFrame) -> dict:
-    """Convert VIAVI DataFrames to a summary dict the agent can consume."""
+    """Convert VIAVI DataFrames to a summary dict the agent can consume.
+
+    Cell names "<site>/<band>/<sector>" are grouped per site+sector, so each
+    per_site entry is one N1/N12 pair: {"n1_prb", "n12_prb", "avg_qos"
+    (mean UE throughput on that N1 cell, Mbps), "n1_sleeping"}. The sorted
+    per_site keys define the integer cell_id the LLMs use everywhere.
+    avg_throughput_mbps is the mean per-UE DL throughput, the number compared
+    with the operator intent. This dict is logged as pre_kpis/post_kpis.
+    """
     avg_thp = float(sim_ue["DRB.UEThpDl"].mean()) if len(sim_ue) > 0 else 0.0
     per_site: dict = {}
 
@@ -256,8 +302,10 @@ def _compute_kpis(sim_ue: pd.DataFrame, sim_cell: pd.DataFrame) -> dict:
 # ── VIAVI RSG simulation wrappers ─────────────────────────────────────────────
 
 def _is_mock(scenario) -> bool:
-    """True for mock_rsg.Scenario, which has no SBA endpoint to rate-limit."""
-    return type(scenario).__module__.startswith("mock_rsg")
+    """True for mock_rsg.Scenario and the ocudu_rsg backend, which have no SBA
+    endpoint to rate-limit (ocudu_rsg's command() only records the request;
+    run_for() talks to the network)."""
+    return type(scenario).__module__.startswith(("mock_rsg", "ocudu_rsg"))
 
 
 def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
@@ -283,6 +331,10 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
     - Traffic profile (UE count) is set from current_vts (set via set_virtual_ts).
     - replay_actions: the actions a resumed run already applied (see
       load_resume); they rebuild the accumulated sleep state.
+    - A live network (scenario.live, the oCUDU backend) is not probed: a
+      Sim 1 with actions runs on scenario.twin, while observations (no
+      actions) and Sim 2 run on the network. A session's extra_kpis()
+      (server power, offered users) are added to the KPI dict under "extra".
     """
     cell_sleep_state:   dict[str, bool]       = {}   # cell_name -> is_sleeping
     cell_name_map:      dict[int, str]         = {}   # int id -> full VIAVI name
@@ -294,12 +346,18 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
         current_vts[0] = ts
 
     def _cache_ue_dist() -> list[list[int]]:
+        """The config's original UE counts, saved once so profiles scale from
+        the base and not from the previous profile's counts."""
         if not original_ue_dist:
             for grp in scenario.config["UE_Configuration"]["UE_Groups"]:
                 original_ue_dist.append([d["ues"] for d in grp.get("distribution", [])])
         return original_ue_dist
 
+    twin = getattr(scenario, "twin", None) if getattr(scenario, "live", False) else None
+    last_prediction: dict = {}        # the twin's Sim 1 KPIs, keyed by the actions it tested
+
     def _apply_profile(profile: dict) -> None:
+        """Scale every UE group to the profile's ue_ratio in scenario.config."""
         orig = _cache_ue_dist()
         for g, grp in enumerate(scenario.config["UE_Configuration"]["UE_Groups"]):
             for d, dist in enumerate(grp.get("distribution", [])):
@@ -308,6 +366,11 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
                 svc["targetTput_Mbps"] = DEFAULT_THROUGHPUT_MBPS
 
     def _run(actions: list[dict], update_state: bool) -> tuple[str, dict]:
+        """One fresh simulation: replay state, apply actions, read KPIs.
+
+        Returns (prompt text from _kpi_to_text_viavi, KPI dict). With
+        update_state=True the actions are committed to cell_sleep_state.
+        """
         import time as _time
 
         ts = current_vts[0] if current_vts[0] is not None else pd.Timestamp.now()
@@ -316,9 +379,11 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
 
         scenario.config["System"]["batch_mode"] = True
         scenario.config["System"]["duration"]   = SIM_DURATION
+        target = twin if (twin is not None and actions and not update_state) else scenario
+        extra: dict = {}
 
         def _attempt():
-            sim = scenario.simulation(force_start=True, adk_pace=True)
+            sim = target.simulation(force_start=True, adk_pace=True)
             sim.start()
 
             # Replay accumulated sleep state so each fresh simulation starts from
@@ -328,7 +393,7 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
             for cell_name, is_sleeping in cell_sleep_state.items():
                 cmd = "turn_off" if is_sleeping else "turn_on"
                 sim.command(cmd, cell=cell_name, reason="accumulated state")
-                if not _is_mock(scenario):
+                if not _is_mock(target):
                     _time.sleep(0.15)
 
             # Apply new actions for this iteration
@@ -342,6 +407,8 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
             sim.run_for(f"{SIM_DURATION}s")
             sim_ue   = sim.query("UEReports",   start=SIM_DURATION - 1, stop=SIM_DURATION)
             sim_cell = sim.query("CellReports", start=SIM_DURATION - 1, stop=SIM_DURATION)
+            if hasattr(sim, "extra_kpis"):
+                extra.update(sim.extra_kpis())
             sim.finish()
             return sim_ue, sim_cell
 
@@ -357,6 +424,23 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
             cell_name_map.update({idx: name for idx, name in enumerate(n1_names)})
 
         kpis = _compute_kpis(sim_ue, sim_cell)
+        if extra:
+            kpis["extra"] = extra
+
+        # Twin fidelity: when Sim 2 applies exactly what the twin predicted in
+        # Sim 1, log the prediction error (throughput and N1 PRB per cell).
+        if twin is not None:
+            key = json.dumps(sorted((a["cell_id"], a["action"]) for a in (actions or [])))
+            if target is twin:
+                last_prediction.clear()
+                last_prediction[key] = kpis
+            elif update_state and key in last_prediction:
+                pred = last_prediction.pop(key)
+                prb_err = [abs(pred["per_site"][k]["n1_prb"] - v["n1_prb"])
+                           for k, v in kpis["per_site"].items() if k in pred["per_site"]]
+                kpis.setdefault("extra", {})["twin_error"] = {
+                    "throughput_mbps": round(pred["avg_throughput_mbps"] - kpis["avg_throughput_mbps"], 3),
+                    "n1_prb_mae": round(sum(prb_err) / max(1, len(prb_err)), 2)}
 
         # Persist state only for the apply simulation
         if update_state:
@@ -430,6 +514,7 @@ def replay_sleep_state(cell_sleep_state: dict, cell_name_map: dict, actions: lis
 # ── Resuming a run ────────────────────────────────────────────────────────────
 
 def add_resume_arg(parser) -> None:
+    """Add --resume RUN_DIR to a VTZ-cycle runner's CLI."""
     parser.add_argument(
         "--resume", default=None, metavar="RUN_DIR",
         help="Continue a run that stopped early (e.g. an RSG outage) in its own folder: "
@@ -438,7 +523,12 @@ def add_resume_arg(parser) -> None:
 
 
 class Resume:
-    """What a resumed run needs from the iterations a stopped run saved."""
+    """What a resumed run needs from the iterations a stopped run saved.
+
+    Runners use done (first iteration to run), applied (passed to
+    make_sim_fns as replay_actions), base_ts (virtual midnight) and run_dir
+    (where to keep appending).
+    """
 
     def __init__(self, run_dir: Path, config: dict, iterations: list[dict]):
         self.run_dir = run_dir
@@ -457,7 +547,12 @@ class Resume:
 
 def load_resume(run_dir: str | Path, expected: dict) -> Resume:
     """Read a stopped run so it can continue. expected: run_config.json values
-    the new invocation must match (condition, intent, iterations, ...)."""
+    the new invocation must match (condition, intent, iterations, ...).
+
+    run_dir may be a path or a bare folder name under output/. Exits with a
+    message when the config differs, the iterations are not 1..n in order, or
+    the run is already complete. Side effect: appends a "resumed" entry to the
+    run's run_config.json."""
     path = Path(run_dir)
     if not path.exists():
         path = OUTPUT_DIR / Path(run_dir).name
@@ -517,6 +612,9 @@ def make_sim_fns_continuous(scenario, step_s: int = VTZ_STEP_S,
 
     sim_apply_fn(actions) issues commands to the running simulation,
     advances settle_s seconds for stabilisation, and returns post-action KPIs.
+
+    NOTE: no runner or test calls this at present; every *_vtzcycle.py runner
+    uses make_sim_fns with a virtual clock instead.
     """
     cell_sleep_state: dict[str, bool] = {}
     cell_name_map:    dict[int, str]  = {}
@@ -548,6 +646,7 @@ def make_sim_fns_continuous(scenario, step_s: int = VTZ_STEP_S,
     print(f"Continuous VTZ sim started. Cell map: {len(cell_name_map)} N1 cells.")
 
     def _query_now() -> dict:
+        """KPIs over the last query_window_s simulated seconds."""
         t  = cumulative_t[0]
         ue = sim.query("UEReports",   start=max(0, t - query_window_s), stop=t)
         cl = sim.query("CellReports", start=max(0, t - query_window_s), stop=t)
@@ -579,6 +678,7 @@ def make_sim_fns_continuous(scenario, step_s: int = VTZ_STEP_S,
         return _kpi_to_text_viavi(kpis), kpis
 
     def finish_sim() -> None:
+        """End the long-running simulation (once, after the last iteration)."""
         sim.finish()
 
     return advance_step, sim_test_fn, sim_apply_fn, finish_sim
@@ -591,6 +691,11 @@ def _kpi_to_text_viavi(kpis: dict) -> str:
 
     Integer cell_id is included in each line so the Planner can reference
     it directly in JSON actions.
+
+    This text is both the Planner's "Current Network KPIs" and the
+    Validator's "Simulation Results". The first line's
+    "avg_throughput=X.XX Mbps  sleeping=Y/Z" format is quoted in the
+    Validator prompt and parsed by tune_policy.RuleValidator; keep it stable.
     """
     lines = [f"avg_throughput={kpis['avg_throughput_mbps']:.2f} Mbps  "
              f"sleeping={kpis['sleeping_cells']}/{kpis['total_cells']}"]
@@ -624,6 +729,12 @@ def get_current_kpis(scenario, timestamp: pd.Timestamp | None = None) -> dict:
     Pass `timestamp` (the virtual iteration time) so traffic profiles advance
     through a 24-hour cycle across iterations rather than staying fixed at the
     current wall-clock time.  Falls back to now() when omitted.
+
+    Used by the non-VTZ runners (baseline_openloop.py,
+    baseline_digital_twin.py, full_harness.py). It starts a fresh
+    simulation with no commands, so it does not replay the sleep state that
+    make_sim_fns accumulates: the KPIs it returns show every N1 cell awake.
+    The *_vtzcycle.py runners read the state via sim_test_fn([]) instead.
     """
     profile = _get_profile(timestamp if timestamp is not None else pd.Timestamp.now())
 
@@ -655,6 +766,8 @@ def get_current_kpis(scenario, timestamp: pd.Timestamp | None = None) -> dict:
 
 
 def make_run_dir(condition_name: str, model_name: str) -> Path:
+    """Create output/run_<YYYYmmdd_HHMMSS>_<condition>_<model>/. The name's
+    timestamp is what calibrate.py uses to pick the newest run."""
     ts      = datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir = OUTPUT_DIR / f"run_{ts}_{condition_name}_{model_name.replace('/', '_')}"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -662,7 +775,20 @@ def make_run_dir(condition_name: str, model_name: str) -> Path:
 
 
 def save_run_config(run_dir: Path, config: dict) -> None:
-    """Write run_config.json to the run directory for provenance tracking."""
+    """Write run_config.json to the run directory for provenance tracking.
+
+    Adds "backend" (viavi, mock or ocudu) and the data folder unless the
+    caller set them: ocudu_rsg/build_data.py keeps only oCUDU runs, and
+    mock_rsg/calibrate.py should only fit VIAVI ones."""
+    config = dict(config)
+    if os.getenv("RAN_BACKEND", "").strip().lower() == "ocudu":
+        backend = "ocudu"
+    elif os.getenv("USE_MOCK_RSG", "").strip().lower() in ("1", "true", "yes"):
+        backend = "mock"
+    else:
+        backend = "viavi"
+    config.setdefault("backend", backend)
+    config.setdefault("data_dir", os.getenv("HARNESS_DATA_DIR", "").strip() or "data/synthetic")
     with open(run_dir / "run_config.json", "w") as f:
         json.dump(config, f, indent=2)
 
@@ -674,6 +800,12 @@ def append_result(run_dir: Path, result: dict) -> None:
 
 
 def save_results(run_dir: Path, results: list[dict]) -> None:
+    """Rewrite iterations.jsonl with all results and write summary.csv.
+
+    Used at the end of the non-VTZ runners. The VTZ runners only append
+    (append_result), because rewriting would drop the iterations a resumed
+    run did before it stopped.
+    """
     log_path = run_dir / "iterations.jsonl"
     with open(log_path, "w") as f:
         for r in results:

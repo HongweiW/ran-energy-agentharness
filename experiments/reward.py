@@ -14,6 +14,12 @@ results list in memory or on any output/run_*/iterations.jsonl.
                            capacity limit the policy cannot fix, so they are
                            reported but not penalised
   switches_per_iteration   sleep + wake actions applied, per iteration
+
+Role in the blueprint: the single score that compares conditions and drives
+policy tuning. experiments/tune_policy.py maximises it on the mock RSG and
+experiments/maintenance_scenario.py reports it. The weights make one
+avoidable violation per iteration cost 5× a fully asleep network's gain, so
+the tuner can't buy energy with QoS.
 """
 from __future__ import annotations
 
@@ -24,11 +30,12 @@ import pandas as pd
 
 from tools.energy_pricing import query as energy_pricing_query
 
-QOS_WEIGHT    = 5.0
-SWITCH_WEIGHT = 0.01
+QOS_WEIGHT    = 5.0    # penalty per unit avoidable_violation_rate (saving is at most 1.0)
+SWITCH_WEIGHT = 0.01   # small cost per switch, to discourage sleep/wake flapping
 
 
 def load_iterations(run_dir: str | Path) -> list[dict]:
+    """The rows of run_dir/iterations.jsonl."""
     with open(Path(run_dir) / "iterations.jsonl") as f:
         return [json.loads(line) for line in f if line.strip()]
 
@@ -40,6 +47,13 @@ def episode_metrics(
     qos_weight: float = QOS_WEIGHT,
     switch_weight: float = SWITCH_WEIGHT,
 ) -> dict:
+    """Score one episode; returns the reward and its parts (all per iteration).
+
+    Each row needs "timestamp" (for the price lookup) and post_kpis or
+    pre_kpis. The "cost" objective weights each step's sleep fraction by
+    price / the day's peak price, so sleeping at peak counts most.
+    Raises ValueError on an unknown objective or an empty episode.
+    """
     if objective not in ("energy", "cost"):
         raise ValueError("objective must be 'energy' or 'cost'")
     n = len(iterations)

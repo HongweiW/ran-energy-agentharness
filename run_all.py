@@ -5,6 +5,12 @@ Designed to be launched as a CML Job (Workbench / Python 3.10).
 Environment overrides:
   ITER   — number of iterations per condition (default 96)
   INTENT — operator QoS intent string       (default "5 Mbps")
+
+Role in the blueprint: one-click reproduction of the four non-VTZ conditions
+(Baselines A, B, C and the full harness), each as a subprocess writing its
+own output/run_* folder. Side effect: pip-installs requirements.txt first.
+For the VTZ-cycle variants use run_all.sh or
+experiments/run_vtzcycle_job.py.
 """
 import os
 import subprocess

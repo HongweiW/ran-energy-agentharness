@@ -3,16 +3,25 @@ Tool: Alarm and Fault Feed
 
 Returns cells with active faults at the given simulation timestamp.
 The agent should avoid proposing sleep actions on faulted cells.
+
+Role in the blueprint: the safety-critical tool. agent/context.py puts every
+active-fault cell in the blocked set (so it is never a sleep candidate) and
+lists it under "Active faults (DO NOT sleep these cells)", which the
+Validator's FAULT rule checks. Data: data/synthetic/faults.csv from
+generators/generate_faults.py, one row per state change.
 """
 import pandas as pd
 from pathlib import Path
 from functools import lru_cache
 
-_DEFAULT_PATH = Path(__file__).parent.parent / "data" / "synthetic" / "faults.csv"
+from tools.data_dir import DATA_DIR   # data/synthetic, or HARNESS_DATA_DIR
+
+_DEFAULT_PATH = DATA_DIR / "faults.csv"
 
 
 @lru_cache(maxsize=1)
 def _load(path: str) -> pd.DataFrame:
+    """Read the CSV once per process; every decision cycle re-queries it."""
     df = pd.read_csv(path, parse_dates=["timestamp"])
     df.sort_values(["cell_id", "timestamp"], inplace=True)
     return df

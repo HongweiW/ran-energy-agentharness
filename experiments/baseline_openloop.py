@@ -8,6 +8,16 @@ The Planner proposes actions and they are applied directly without:
 
 This isolates the contribution of the closed-loop structure and tool context.
 
+Role in the blueprint: "Baseline B", the lower bound for an LLM controller.
+It calls agent.planner.plan() directly (no AgentHarness) with a deliberately
+aggressive prompt, and every proposal is applied via sim_apply_fn. Its QoS
+violations show what the Sim 1 test and the Validator prevent.
+
+NOTE: each iteration reads its KPIs with get_current_kpis(), a fresh
+simulation that does not replay the accumulated sleep state, so the Planner
+always sees every cell awake. The *_vtzcycle.py variant reads the state via
+sim_test_fn([]) instead.
+
 Run:
     python experiments/baseline_openloop.py --intent "5 Mbps" --iterations 20
 """
@@ -52,6 +62,12 @@ def run(
     n_iterations: int,
     condition_name: str = "baseline_openloop",
 ) -> list[dict]:
+    """Plan-and-apply for n_iterations virtual steps; return the log rows.
+
+    proposed == approved in every row (nothing is vetoed). When the LLM
+    returns [], the 40% PRB rule supplies the actions so the condition
+    still acts.
+    """
     llm = get_llm()
     _, sim_apply_fn, _ = make_sim_fns(scenario)
 
@@ -118,6 +134,7 @@ def run(
 
 
 def main():
+    """CLI: connect to the RSG, run, save to output/run_*_baseline_openloop_llm."""
     apply_job_arguments()
     parser = argparse.ArgumentParser(description="Baseline B: open-loop LLM")
     parser.add_argument("--intent",     default="5 Mbps")

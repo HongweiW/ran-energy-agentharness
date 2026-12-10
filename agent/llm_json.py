@@ -8,12 +8,20 @@ thinking and answer, and the reply looks unparseable although its answer is
 fine. Instead: take the last complete JSON value of the expected shape,
 looking after the last </think> first and in the whole reply only if
 nothing is found there.
+
+Role in the blueprint: the single reply parser for every LLM in the project:
+Planner (agent/planner.py), Validator (agent/validator.py), discovery
+(agent/discovery.py), catalog drafting (generators/profile_catalog.py), and
+the parse-rate scoring in eval/scoring.py. Parsing failures look like bad
+decisions in the results, so all callers share this one tolerant reader.
 """
 from __future__ import annotations
 
 import json
 from typing import Any, Callable
 
+# raw_decode parses one JSON value starting at an index and reports where it
+# ended, which lets _values() skip over prose between values.
 _DECODER = json.JSONDecoder()
 
 

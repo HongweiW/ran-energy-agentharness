@@ -7,6 +7,13 @@ a geometric distribution (mean ~3 intervals). Overlapping faults on the
 same cell are merged.
 
 Output: data/synthetic/faults.csv
+
+Role in the blueprint: the data behind tools/alarm_fault.py, the
+safety-critical signal (faulted cells are never slept). Rows are state events:
+one active=True row per interval while a fault lasts and one active=False row
+when it clears, so the tool's "latest row at or before t" lookup gives the
+current state. Reads historical_kpi.csv for its cell ids and timestamps, so
+generate_historical_kpi.py must run first.
 """
 import argparse
 import numpy as np
@@ -37,6 +44,10 @@ def generate(
     mean_duration_intervals: int = 3,
     seed: int = 42,
 ) -> pd.DataFrame:
+    """Fault events (timestamp, cell_id, fault_type, severity, active) on the
+    historical KPI timeline. A fault starts with probability
+    fault_probability per idle interval and lasts a geometric number of
+    intervals (mean mean_duration_intervals)."""
     rng = np.random.default_rng(seed)
     df  = pd.read_csv(historical_path, parse_dates=["timestamp"])
 
@@ -106,6 +117,7 @@ def generate(
 
 
 def main():
+    """CLI: generate and write the CSV."""
     parser = argparse.ArgumentParser(description="Generate synthetic fault/alarm events")
     parser.add_argument("--historical",      type=Path,  default=HISTORICAL_PATH)
     parser.add_argument("--fault-prob",      type=float, default=0.05)

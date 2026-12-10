@@ -11,6 +11,11 @@ giving the Validator varying network conditions to reason about.
 
 Run:
     python experiments/baseline_digital_twin_vtzcycle.py --intent "3 Mbps" --iterations 96
+
+Role in the blueprint: "Baseline C" for the reported VTZ-cycle comparison
+(run_all.sh step 3, run_vtzcycle_job.py). Compare with
+full_harness_vtzcycle.py: same loop, no tools, blueprint prompt. Supports
+--resume like the other VTZ runners.
 """
 from __future__ import annotations
 
@@ -46,6 +51,12 @@ def run(
     model_id: str = "",
     resume: Resume | None = None,
 ) -> list[dict]:
+    """Run the tool-less closed loop over the virtual day; append each row
+    to run_dir/iterations.jsonl and return the rows.
+
+    Static candidates from the blueprint PRB rules are passed as fallbacks
+    for when the Planner returns no actions.
+    """
     llm = get_llm()
     sim_test_fn, sim_apply_fn, set_virtual_ts = make_sim_fns(
         scenario, replay_actions=resume.applied if resume else None)
@@ -135,6 +146,7 @@ def run(
 
 
 def main():
+    """CLI: record run_config.json (or resume) and run."""
     # Load .env first, so LLM_MODEL below is the model get_llm() will use and
     # run_config.json records it
     load_dotenv(find_dotenv(), override=True)

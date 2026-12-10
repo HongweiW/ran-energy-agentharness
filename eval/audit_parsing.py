@@ -21,6 +21,10 @@ Per run, this reports:
 
 Run:
     python -m eval.audit_parsing output/run_*full_harness*
+
+Role in the blueprint: a one-off check on past results. It tells whether runs
+made before the llm_json.py fix are distorted by lost LLM answers, and so
+whether they need re-running before they are compared with newer runs.
 """
 from __future__ import annotations
 
@@ -59,13 +63,21 @@ def _old_rejections(text: str) -> list | None:
 
 
 def _key(actions: list[dict]) -> list[tuple]:
+    """Order-free comparable form of an action list (not used at present)."""
     return sorted((str(a.get("action")), a.get("cell_id")) for a in actions or [])
 
 
+# Prefixes of the reasons agent/harness.py gives its fallback actions
 FALLBACK_REASONS = ("tool analysis", "blueprint PRB rule", "surge imminent", "QoS below intent")
 
 
 def audit_run(run_dir: Path) -> dict | None:
+    """One table row for a run folder, or None if it has no iterations.jsonl.
+
+    Iterations without a Planner call (planner_elapsed_s 0, e.g. rules
+    baseline) are skipped. The unread/lost columns stay "—" for logs without
+    the raw replies.
+    """
     path = run_dir / "iterations.jsonl"
     if not path.exists():
         return None
@@ -110,6 +122,7 @@ def audit_run(run_dir: Path) -> dict | None:
 
 
 def main():
+    """CLI: audit the given run folders and print one aligned table."""
     parser = argparse.ArgumentParser(description="Audit how harness runs read their LLM replies")
     parser.add_argument("run_dirs", nargs="+", type=Path)
     args = parser.parse_args()

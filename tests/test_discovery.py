@@ -2,6 +2,12 @@
 Tests for the data catalog and the discovery step. No LLM or RSG needed:
 a stub model returns canned selections.
 
+Role in the blueprint: guards the Discovery condition: the generated
+catalog, the policy merge that decides what is safety-critical, the prompt
+the LLM sees, and the safety rule that adds back missed critical data.
+Needs data/synthetic/ generated with --n-cells 21 (the 21-cell assertions
+fail on generate_all.py's 6-cell default).
+
 Run from the project root:
     python -m pytest tests/        (or: python tests/test_discovery.py)
 """
@@ -36,6 +42,7 @@ class StubLLM:
 
 
 def _generated_catalog(tmp: Path) -> Path:
+    """Build a full catalog in tmp from copies of the real synthetic data files."""
     for f in SOURCES:
         shutil.copy(DATA_DIR / f, tmp / f)
     generate_maintenance.generate(tmp / "historical_kpi.csv").to_csv(tmp / "maintenance_windows.csv", index=False)
@@ -46,6 +53,7 @@ def _generated_catalog(tmp: Path) -> Path:
 
 
 def test_generated_catalog_maps_every_tool_and_adds_distractors():
+    """Every harness tool is reachable from the catalog, maintenance gets its role, and the distractors carry no tool."""
     with tempfile.TemporaryDirectory() as d:
         catalog = load_catalog(_generated_catalog(Path(d)))
     tools = {e["tool"] for e in catalog.values()} - {None}
@@ -59,6 +67,7 @@ def test_generated_catalog_maps_every_tool_and_adds_distractors():
 
 
 def test_generation_is_deterministic():
+    """Regenerating the catalog gives identical files, so discovery results are comparable across runs."""
     with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
         pa, pb = _generated_catalog(Path(a)), _generated_catalog(Path(b))
         assert pa.read_text() == pb.read_text()
@@ -66,6 +75,7 @@ def test_generation_is_deterministic():
 
 
 def test_policy_certifies_and_only_certified_can_be_safety_critical():
+    """An uncertified entry can't become safety-critical, even if the policy file says so."""
     with tempfile.TemporaryDirectory() as d:
         path = _generated_catalog(Path(d))
         policy = Path(d) / "policy.yaml"
@@ -80,6 +90,7 @@ def test_policy_certifies_and_only_certified_can_be_safety_critical():
 
 
 def test_prompt_hides_tool_and_safety_flag_and_uncertified_decision_use():
+    """The discovery prompt never gives the answer away (tool names, safety flags, unreviewed decision_use)."""
     catalog = {
         "faults": {"description": "fault feed", "tool": "alarm_fault", "certified": True,
                    "safety_critical": True, "decision_use": "never sleep a faulted cell"},
@@ -91,6 +102,7 @@ def test_prompt_hides_tool_and_safety_flag_and_uncertified_decision_use():
 
 
 def test_parse_selection_tolerates_reasoning_and_bare_lists():
+    """Reasoning-model replies and bare lists are read; a reply with no JSON gives an empty selection."""
     raw = '<think>maybe {"selected": []}</think>\n{"selected": [{"dataset": "faults", "reason": "safety"}]}'
     assert _parse_selection(raw) == [{"dataset": "faults", "reason": "safety"}]
     assert _parse_selection('["faults", "energy_pricing"]')[1]["dataset"] == "energy_pricing"
@@ -98,6 +110,7 @@ def test_parse_selection_tolerates_reasoning_and_bare_lists():
 
 
 def test_resolve_maps_tools_adds_missed_safety_and_ignores_unknown():
+    """A selection that misses the fault feed still runs with it; hallucinated names are ignored."""
     catalog = {
         "faults":         {"tool": "alarm_fault", "safety_critical": True},
         "energy_pricing": {"tool": "energy_pricing", "safety_critical": False},
@@ -111,6 +124,7 @@ def test_resolve_maps_tools_adds_missed_safety_and_ignores_unknown():
 
 
 def test_discover_with_real_policy_end_to_end():
+    """With the repo's real catalog_policy.yaml, a discovery that skips the faults gets them added back."""
     with tempfile.TemporaryDirectory() as d:
         catalog = load_catalog(_generated_catalog(Path(d)), POLICY_PATH)
     llm = StubLLM('{"selected": [{"dataset": "historical_kpi", "reason": "load"}, '
@@ -123,6 +137,7 @@ def test_discover_with_real_policy_end_to_end():
 
 
 def test_profile_catalog_without_llm():
+    """The no-LLM catalog draft profiles every data file and maps tool sources."""
     with tempfile.TemporaryDirectory() as d:
         _generated_catalog(Path(d))
         draft = profile_catalog.draft_catalog(Path(d))
@@ -132,6 +147,7 @@ def test_profile_catalog_without_llm():
 
 
 def test_profile_catalog_uses_llm_draft():
+    """An LLM-drafted entry keeps the model's meanings and records who drafted it."""
     with tempfile.TemporaryDirectory() as d:
         shutil.copy(DATA_DIR / "faults.csv", Path(d) / "faults.csv")
         llm = StubLLM('{"description": "Fault events per cell.", "concepts": ["fault"], '
@@ -143,6 +159,7 @@ def test_profile_catalog_uses_llm_draft():
 
 
 def test_hard_catalog_adds_unusable_near_misses_next_to_their_twins():
+    """The hard catalog adds look-alike distractors without changing which datasets are relevant."""
     from eval.eval_discovery import relevant_datasets
     with tempfile.TemporaryDirectory() as d:
         path = _generated_catalog(Path(d))
@@ -159,6 +176,7 @@ def test_hard_catalog_adds_unusable_near_misses_next_to_their_twins():
 
 
 def test_eval_keeps_raw_responses_and_counts_unparsed_ones_apart_from_empty_choices():
+    """A truncated reply is scored as a parse failure, not as a model that chose nothing."""
     from eval.eval_discovery import run_discovery_eval
     catalog = {"faults": {"tool": "alarm_fault", "safety_critical": True},
                "energy_pricing": {"tool": "energy_pricing"},
@@ -183,6 +201,7 @@ def test_eval_keeps_raw_responses_and_counts_unparsed_ones_apart_from_empty_choi
 
 
 def test_compare_models_prints_a_discovery_row_per_model_and_mode():
+    """The discovery table has one row per model and mode, sorted, with the most-missed datasets."""
     import contextlib
     import io
     from eval.compare_models import compare
@@ -206,6 +225,7 @@ def test_compare_models_prints_a_discovery_row_per_model_and_mode():
 
 
 def test_recall_counts_a_capability_once_however_many_files_provide_it():
+    """Choosing one of the two interference files is full recall for that capability."""
     from eval.eval_discovery import score
     catalog = {"neighbor_graph":    {"tool": "interference"},
                "load_shift_matrix": {"tool": "interference"},

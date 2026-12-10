@@ -14,6 +14,13 @@ Roles so far:
 
 A binding is the dict a reader takes:
   {"role": "cell_blocker", "source": "<file>", "mapping": {<field>: <column>}}
+
+Role in the blueprint: the bridge from data discovery to hard safety rules.
+agent/catalog.load_catalog builds the bindings (and calls check_binding),
+agent/discovery.resolve passes the chosen ones to the harness, and
+agent/context.assemble calls blocked_cells() every cycle to get the cells
+that the harness then keeps awake. experiments/maintenance_scenario.py uses
+this to read the maintenance schedule with no maintenance-specific code.
 """
 from __future__ import annotations
 
@@ -32,6 +39,8 @@ CELL_BLOCKER_SHAPES = {
 
 
 class BindingError(ValueError):
+    """A certified catalog entry whose role/mapping can't be read; raised at
+    catalog load time so a bad review fails before the run starts."""
     pass
 
 
@@ -48,6 +57,8 @@ def check_binding(name: str, binding: dict) -> None:
 
 @lru_cache(maxsize=16)
 def _load(path: str) -> pd.DataFrame:
+    """Read a bound CSV once per process (it is queried every cycle).
+    Callers must not mutate the returned frame: it is shared."""
     return pd.read_csv(path)
 
 
@@ -58,7 +69,13 @@ def _time_of_day(ts: pd.Timestamp, ref_date: pd.Timestamp) -> pd.Timestamp:
 
 
 def cell_blocker(timestamp: pd.Timestamp | str, binding: dict) -> dict[int, str]:
-    """Cells blocked at `timestamp`, each with a reason: {cell_id: reason}."""
+    """Cells blocked at `timestamp`, each with a reason: {cell_id: reason}.
+
+    Supports both CELL_BLOCKER_SHAPES: "windows" (blocked while
+    start <= t < end) and "events" (blocked while the cell's latest event at
+    or before t is active). The optional "reason" mapping supplies the text
+    shown in the prompt and in the harness's rejection reasons.
+    """
     m  = binding["mapping"]
     df = _load(str(binding["source"]))
     ts = pd.Timestamp(timestamp)

@@ -9,6 +9,12 @@ Usage:
         --jsonl output/full_harness_*/iterations.jsonl \
         --out   eval/fixtures/real_scenarios.py \
         --max   5
+
+Role in the blueprint: a way to grow the eval suite from real network states
+logged by harness runs, next to the hand-made ones in scenarios.py. It parses
+the kpi_summary text that the VTZ runners log (format of
+experiments/common._kpi_to_text_viavi). The written fixtures carry cells
+only, so their expected answers come from the blueprint rules (CASE B).
 """
 from __future__ import annotations
 
@@ -19,6 +25,7 @@ from typing import Any
 
 
 def _load_jsonl(path: str | Path) -> list[dict]:
+    """All non-empty JSON lines of a file."""
     lines = Path(path).read_text().splitlines()
     return [json.loads(l) for l in lines if l.strip()]
 
@@ -131,7 +138,11 @@ def write_python_fixtures(
     scenarios: list[dict],
     out_path: str | Path,
 ) -> None:
-    """Write extracted scenarios as Python source so they can be imported."""
+    """Write extracted scenarios as Python source so they can be imported.
+
+    Only id, description, tags and cells are written; the logged actions are
+    dropped. Nothing imports the output file automatically.
+    """
     lines = [
         '"""Auto-generated real-data fixtures. Do not edit by hand."""',
         "from eval.fixtures.scenarios import CellState, EvalScenario",
@@ -159,6 +170,7 @@ def write_python_fixtures(
 
 
 def main():
+    """CLI: extract scenarios from one iterations.jsonl and write the fixture module."""
     parser = argparse.ArgumentParser(description="Extract real KPI fixtures from iterations.jsonl")
     parser.add_argument("--jsonl",     required=True,       help="Path to iterations.jsonl")
     parser.add_argument("--out",       default="eval/fixtures/real_scenarios.py")

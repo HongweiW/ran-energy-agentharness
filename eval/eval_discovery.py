@@ -22,6 +22,11 @@ response that could not be parsed (parse_failed) is not mistaken for a wrong
 choice.
 
 Writes eval/results/discovery_<timestamp>_<model>_<catalog>_<policy>.json.
+
+Role in the blueprint: measures the discovery step (agent/discovery.py) on
+its own. The safety-critical miss rate is the number that matters most: it
+shows how often the run-time safety rule in resolve() has to step in.
+eval/benchmark.py calls evaluate() for each catalog mode.
 """
 from __future__ import annotations
 
@@ -73,6 +78,8 @@ def score(selected: list[str], catalog: dict[str, dict], critical: set[str],
 
 def run_discovery_eval(catalog: dict[str, dict], critical: set[str], llm, intent: str, runs: int,
                        verbose: bool = True, relevant: dict[str, str] | None = None) -> dict:
+    """Run discover() `runs` times and score each run; return the per-run
+    results and their means. One LLM call per run."""
     results = []
     for i in range(runs):
         res = discover(llm, intent, catalog)
@@ -99,6 +106,7 @@ def run_discovery_eval(catalog: dict[str, dict], critical: set[str], llm, intent
 
 
 def main():
+    """CLI: pick the catalog file and policy mode, then evaluate()."""
     load_dotenv(find_dotenv(), override=True)
     parser = argparse.ArgumentParser(description="Score data discovery against the catalog")
     parser.add_argument("--catalog",   type=Path, default=None,
@@ -128,7 +136,12 @@ def main():
 
 def evaluate(llm, catalog_path: Path, no_policy: bool, runs: int, intent: str = "5 Mbps",
              output: Path = Path("eval/results"), verbose: bool = True) -> Path:
-    """One model on one catalog and policy mode; returns the results file."""
+    """One model on one catalog and policy mode; returns the results file.
+
+    The model sees the catalog with or without the policy (no_policy), but
+    the truth (which datasets are relevant and safety-critical) always comes
+    from the certified catalog, so every mode is scored against the same answer.
+    """
     catalog_path = Path(catalog_path)
     catalog = load_catalog(catalog_path, None if no_policy else POLICY_PATH)
     certified = load_catalog(catalog_path)

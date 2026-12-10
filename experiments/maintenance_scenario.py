@@ -28,6 +28,11 @@ generate_catalog.py):
     python experiments/maintenance_scenario.py --discover oracle --intent 4
 
 Output: output/maintenance_<timestamp>/report.json
+
+Role in the blueprint: the demonstration that the catalog + role reader path
+works end to end. The fixed harness cannot see the schedule, so any
+maintenance conflicts it has, and the discovery harness avoids, are the value
+of discovery plus certified roles.
 """
 from __future__ import annotations
 
@@ -75,6 +80,8 @@ def conflicts(results: list[dict], binding: dict) -> list[dict]:
 
 
 def run_condition(name: str, intent: float, iterations: int, policy, tools, bindings) -> list[dict]:
+    """One full_harness_vtzcycle episode on the mock with the tuner's LLM
+    stand-ins; only the tools and bindings differ between conditions."""
     from experiments.full_harness_vtzcycle import run
     from experiments.tune_policy import FallbackPlanner, RuleValidator
     with contextlib.redirect_stdout(io.StringIO()):
@@ -91,6 +98,11 @@ def oracle(catalog: dict[str, dict]) -> DiscoveryResult:
 
 
 def main():
+    """Run the fixed and the discovery condition, score both, write report.json.
+
+    Always forces USE_MOCK_RSG=1. The maintenance binding from the catalog
+    is the ground truth for conflicts in both conditions.
+    """
     load_dotenv(find_dotenv(), override=True)
     parser = argparse.ArgumentParser(description="Fixed vs discovery harness with a maintenance schedule")
     parser.add_argument("--intent",     type=float, default=5.0)

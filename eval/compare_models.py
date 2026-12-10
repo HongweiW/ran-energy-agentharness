@@ -18,6 +18,10 @@ Usage:
     python -m eval.compare_models \
         eval/results/eval_20260920_120000_Qwen2.5-7B-Instruct.json \
         eval/results/eval_20260920_130000_Nemotron-70B.json
+
+Role in the blueprint: the reporting end of the offline evals. It reads the
+files written by run_evals.py and eval_discovery.py; eval/benchmark.py calls
+compare() to produce its summary.txt.
 """
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ from pathlib import Path
 
 
 def load_result(path: str | Path) -> dict:
+    """Read one result JSON; exits if the file is missing."""
     p = Path(path)
     if not p.exists():
         sys.exit(f"File not found: {p}")
@@ -35,6 +40,7 @@ def load_result(path: str | Path) -> dict:
 
 
 def _fmt(val) -> str:
+    """Table cell text: "—" for missing values, floats to 3 decimals."""
     if val is None:
         return "—"
     if isinstance(val, float):
@@ -43,6 +49,7 @@ def _fmt(val) -> str:
 
 
 def _print_table(rows: list[dict], headers: list[str]) -> None:
+    """Print rows as a left-aligned plain-text table (columns sized to fit)."""
     widths = [max(len(h), max(len(_fmt(r.get(h, "—"))) for r in rows)) for h in headers]
     sep    = "  ".join("-" * w for w in widths)
     header = "  ".join(h.ljust(w) for h, w in zip(headers, widths))
@@ -53,10 +60,12 @@ def _print_table(rows: list[dict], headers: list[str]) -> None:
 
 
 def is_discovery(result: dict) -> bool:
+    """True for an eval_discovery.py result file (vs a run_evals.py one)."""
     return "mean_precision" in result and "runs" in result
 
 
 def _top(counts: dict[str, int], n: int = 2) -> str:
+    """The n most frequent names as "name×count, ..."."""
     items = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
     return ", ".join(f"{k}×{v}" for k, v in items) or "—"
 
@@ -157,6 +166,11 @@ def compare_repeats(results: list[dict]) -> None:
 
 
 def compare(paths: list[str | Path], show_per_scenario: bool = False) -> None:
+    """Print every table that applies to the given result files (stdout).
+
+    Discovery files get the discovery table; planner/validator files get
+    the metadata, score and (with several runs per model) across-runs tables.
+    """
     results = [load_result(p) for p in paths]
     discovery = [r for r in results if is_discovery(r)]
     if discovery:
@@ -256,6 +270,7 @@ def compare(paths: list[str | Path], show_per_scenario: bool = False) -> None:
 
 
 def main():
+    """CLI wrapper around compare()."""
     parser = argparse.ArgumentParser(description="Compare eval results across models")
     parser.add_argument("files", nargs="+", help="Paths to eval result JSON files")
     parser.add_argument("--per-scenario", action="store_true",

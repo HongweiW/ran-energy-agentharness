@@ -21,6 +21,12 @@ Run:
 
 A run that stops early (e.g. an RSG outage) continues in its own folder with
 the same arguments plus --resume output/<run folder>.
+
+Role in the blueprint: the main runner for the proposed system and its
+variants (ablation via --tools, Discovery via --discover, Tuned via
+--policy). Its run() is also the episode function for the offline studies:
+experiments/tune_policy.py and experiments/maintenance_scenario.py call it on
+the mock RSG with code stand-ins for the two LLMs.
 """
 from __future__ import annotations
 
@@ -70,6 +76,14 @@ def run(
     bindings: dict[str, dict] | None = None,
     resume: Resume | None = None,
 ) -> list[dict]:
+    """Run n_iterations 15-minute steps of the closed loop; return the log rows.
+
+    Each step: set the virtual clock, read the current state (sim_test_fn([])
+    replays the accumulated sleep state), compute reactive wake candidates,
+    run one harness iteration, and append the row (with qos_violated) to
+    run_dir/iterations.jsonl when run_dir is given. Returns harness.summary(),
+    which lacks the extra fields added to the appended rows.
+    """
     # llm / validator_llm let the policy tuner pass stand-ins instead of endpoints
     llm           = llm or get_llm(model)
     validator_llm = validator_llm or get_validator_llm(validator_model)
@@ -160,6 +174,10 @@ def run(
 
 
 def main():
+    """CLI: resolve tools/discovery/policy, name the condition, record
+    run_config.json and run. The condition label encodes the variant
+    (full / ablation_<tools> / discovery, plus _<policy>) and is what the
+    analysis notebook groups by."""
     load_dotenv(find_dotenv(), override=True)
     apply_job_arguments()
     parser = argparse.ArgumentParser(

@@ -1,0 +1,116 @@
+# The energy harness's 12-cell DU (ocudu_rsg/topology.yaml: PCI 1-6 = N1 capacity cells, 7-12 = N12 coverage
+# cells). From ~/MWC27/ochestrator/scripts/tmexp/du_12c_tm.yml; remote control on 0.0.0.0:8001 in the own
+# netns, published on 127.0.0.1:18101 by run.sh. The N12 cells use 40 MHz (106 PRB): a coverage carrier that
+# cannot absorb a busy sector's capacity cell, so sleeping has a QoS cost at peak load.
+f1ap:
+  addrs: 127.0.10.1
+  bind_addrs: 127.0.10.2
+f1u:
+  socket:
+  - bind_addr: 127.0.10.2
+ru_dummy: {}
+cell_cfg:
+  dl_arfcn: 637212
+  band: 78
+  channel_bandwidth_MHz: 100
+  common_scs: 30
+  plmn: '00101'
+  tac: 7
+  nof_antennas_dl: 4
+  nof_antennas_ul: 2
+  tdd_ul_dl_cfg:
+    dl_ul_tx_period: 10
+    nof_dl_slots: 7
+    nof_dl_symbols: 6
+    nof_ul_slots: 2
+    nof_ul_symbols: 4
+  scheduler:
+    policy:
+      rr_sched: {}
+test_mode:
+  test_ue:
+    rnti: 68
+    nof_ues: 32
+    ri: 2
+    cqi: 15
+    pdsch_active: true
+    pusch_active: true
+    start_idle: true
+metrics:
+  enable_json: true
+  periodicity:
+    du_report_period: 1000
+  layers:
+    enable_ru: true
+    enable_sched: true
+    enable_sched_ue: true
+remote_control:
+  enabled: true
+  bind_addr: 0.0.0.0
+  port: 8001
+log:
+  filename: /logs/du.log
+  all_level: warning
+expert_execution:
+  affinities:
+    main_pool_cpus: 5-35
+    main_pool_pinning: mask
+  cell_affinities:
+  - ru_cpus: 4
+  - ru_cpus: 4
+  - ru_cpus: 4
+  - ru_cpus: 4
+  - ru_cpus: 4
+  - ru_cpus: 4
+  - ru_cpus: 4
+  - ru_cpus: 4
+  - ru_cpus: 4
+  - ru_cpus: 4
+  - ru_cpus: 4
+  - ru_cpus: 4
+  threads:
+    main_pool:
+      nof_threads: 20
+cells:
+- pci: 1
+  prach:
+    prach_root_sequence_index: 1
+- pci: 2
+  prach:
+    prach_root_sequence_index: 11
+- pci: 3
+  prach:
+    prach_root_sequence_index: 21
+- pci: 4
+  prach:
+    prach_root_sequence_index: 31
+- pci: 5
+  prach:
+    prach_root_sequence_index: 41
+- pci: 6
+  prach:
+    prach_root_sequence_index: 51
+- pci: 7
+  channel_bandwidth_MHz: 40
+  prach:
+    prach_root_sequence_index: 61
+- pci: 8
+  channel_bandwidth_MHz: 40
+  prach:
+    prach_root_sequence_index: 71
+- pci: 9
+  channel_bandwidth_MHz: 40
+  prach:
+    prach_root_sequence_index: 81
+- pci: 10
+  channel_bandwidth_MHz: 40
+  prach:
+    prach_root_sequence_index: 91
+- pci: 11
+  channel_bandwidth_MHz: 40
+  prach:
+    prach_root_sequence_index: 101
+- pci: 12
+  channel_bandwidth_MHz: 40
+  prach:
+    prach_root_sequence_index: 111

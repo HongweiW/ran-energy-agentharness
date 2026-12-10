@@ -14,6 +14,12 @@ Run:
     python generators/profile_catalog.py --no-llm                  # structure only
 
 Output: data/synthetic/catalog_draft.yaml (default)
+
+Role in the blueprint: shows how the discovery path would start on real
+operator data, where no generator wrote the meanings. eval/benchmark.py can
+score discovery on this LLM-drafted catalog against the hand-written one.
+
+NOTE: DRAFT_PROMPT is sent to the LLM verbatim.
 """
 from __future__ import annotations
 
@@ -43,6 +49,7 @@ decisions. Respond with JSON only, no markdown:
 
 
 def _samples(path: Path, n: int = 3) -> str:
+    """The first n CSV rows, or the first 400 characters of a JSON file, for the prompt."""
     if path.suffix == ".json":
         text = path.read_text()
         return text[:400] + ("…" if len(text) > 400 else "")
@@ -50,6 +57,7 @@ def _samples(path: Path, n: int = 3) -> str:
 
 
 def _parse_draft(text: str) -> dict:
+    """The last JSON object with a description or columns in the reply, else {}."""
     return find_json(text, lambda v: isinstance(v, dict) and ("description" in v or "columns" in v)) or {}
 
 
@@ -83,12 +91,15 @@ def draft_entry(path: Path, llm=None) -> dict:
 
 
 def draft_catalog(data_dir: Path, llm=None) -> dict[str, dict]:
+    """Draft entries for every CSV/JSON file in data_dir, keyed by file stem.
+    One LLM call per file when llm is given."""
     files = sorted(p for p in Path(data_dir).iterdir()
                    if p.suffix in (".csv", ".json") and p.name not in SKIP)
     return {p.stem: draft_entry(p, llm) for p in files}
 
 
 def main():
+    """CLI: draft the catalog (with or without an LLM) and write it."""
     parser = argparse.ArgumentParser(description="Draft a data catalog from a folder of data files")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--out",      type=Path, default=None,

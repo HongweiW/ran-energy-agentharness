@@ -7,6 +7,16 @@ faults, interference, energy pricing).
 
 Run:
     python experiments/baseline_digital_twin.py --intent "5 Mbps" --iterations 20
+
+Role in the blueprint: "Baseline C", the reference the full harness must
+beat. Same AgentHarness, Sim 1 and Validator, but enabled_tools is empty and
+the Planner gets BLUEPRINT_SYSTEM_PROMPT, so any difference from the full
+harness comes from the tool context.
+
+NOTE: each iteration reads its KPIs with get_current_kpis(), a fresh
+simulation that does not replay the accumulated sleep state, so the Planner
+always sees every cell awake. The *_vtzcycle.py variant reads the state via
+sim_test_fn([]) instead.
 """
 from __future__ import annotations
 
@@ -27,6 +37,11 @@ def run(
     n_iterations: int,
     condition_name: str = "baseline_digital_twin",
 ) -> list[dict]:
+    """Run the tool-less closed loop; return the log rows (saved by main()).
+
+    The blueprint PRB rule (awake N1 cells under 12%) is passed as the
+    static fallback, used only when the Planner returns no actions.
+    """
     llm                       = get_llm()
     sim_test_fn, sim_apply_fn, _ = make_sim_fns(scenario)
 
@@ -78,6 +93,7 @@ def run(
 
 
 def main():
+    """CLI: connect to the RSG, run, save to output/run_*_baseline_digital_twin_llm."""
     apply_job_arguments()
     parser = argparse.ArgumentParser(description="Baseline C: digital twin only")
     parser.add_argument("--intent",     default="5 Mbps")

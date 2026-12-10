@@ -7,6 +7,11 @@ Produces two artefacts:
 
 The load-shift fractions are derived from a synthetic distance-based signal
 strength model: closer neighbors absorb more of the sleeping cell's traffic.
+
+Role in the blueprint: the data behind tools/interference.py, which uses the
+load-shift matrix to block sleeps that would overload a neighbour.
+Independent of the other generators. A cell with no neighbour within the
+radius gets no matrix rows, so its sleep is always reported safe.
 """
 import argparse
 import json
@@ -32,6 +37,7 @@ def generate(
     neighbor_radius_km: float = 4.0,
     seed: int = 42,
 ) -> tuple[dict, pd.DataFrame]:
+    """Return (neighbour graph {str(cell): [cells]}, load-shift matrix)."""
     rng       = np.random.default_rng(seed)
     positions = _cell_positions(n_cells, rng)
 
@@ -70,6 +76,7 @@ def generate(
 
 
 def main():
+    """CLI: generate and write neighbor_graph.json and load_shift_matrix.csv."""
     parser = argparse.ArgumentParser(description="Generate inter-cell interference model")
     parser.add_argument("--n-cells",         type=int,   default=6)
     parser.add_argument("--neighbor-radius", type=float, default=4.0, help="km")

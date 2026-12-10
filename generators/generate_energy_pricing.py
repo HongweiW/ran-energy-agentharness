@@ -10,6 +10,10 @@ published utility profiles (e.g., UK Octopus Agile, Singapore SP Group):
 A small random noise term is added to simulate real-time pricing variation.
 
 Output: data/synthetic/energy_pricing.csv
+
+Role in the blueprint: the data behind tools/energy_pricing.py. Its tiers
+decide when the harness uses the wider peak-pricing PRB gate, and its prices
+weight the "cost" objective in experiments/reward.py.
 """
 import argparse
 import numpy as np
@@ -27,6 +31,7 @@ TARIFF = {
 
 
 def _tier(hour: int) -> str:
+    """Tariff tier for an hour of the day (boundaries in the module docstring)."""
     if 22 <= hour or hour < 7:
         return "off_peak"
     if (7 <= hour < 9) or (21 <= hour < 22):
@@ -40,6 +45,8 @@ def generate(
     noise_std: float = 0.005,
     seed: int = 42,
 ) -> pd.DataFrame:
+    """Rows (timestamp, tier, price_per_kwh) every interval from 2024-01-01.
+    Prices are the tier rate plus Gaussian noise, floored at $0.01/kWh."""
     rng = np.random.default_rng(seed)
     timestamps = pd.date_range(
         start="2024-01-01", periods=n_days * (24 * 60 // interval_minutes),
@@ -63,6 +70,7 @@ def generate(
 
 
 def main():
+    """CLI: generate and write the CSV."""
     parser = argparse.ArgumentParser(description="Generate synthetic energy pricing data")
     parser.add_argument("--n-days",    type=int,   default=7)
     parser.add_argument("--interval",  type=int,   default=15, help="Minutes per interval")

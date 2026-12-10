@@ -1,0 +1,201 @@
+"""How ocudu_rsg talks to oCUDU: the live websockets, or an offline fake.
+
+Role in the harness: the only module that touches the network. Scenario
+(scenario.py) calls the same five methods on either transport, so the whole
+closed loop runs and is tested offline with FakeTransport and unchanged
+against a running DU + CU-CP with LiveTransport.
+
+Live endpoints (both are oCUDU's remote_control websocket; JSON commands):
+  DU     OCUDU_DU_WS   (default ws://127.0.0.1:8001): test_mode_traffic_set
+         (patched DU, MWC27 scripts/tmexp), metrics_subscribe (1 s reports),
+         and cell_deactivate / cell_activate (added in ~/ocudu202612/ocudu_es:
+         the gNB-CU Configuration Update a CU-CP's cell lock sends)
+  CU-CP  OCUDU_CUCP_WS (default ws://127.0.0.1:8002): cell_lock, cell_unlock,
+         cell_status (upstream oCUDU since 2026-11)
+How cells are switched: OCUDU_LOCK_VIA=du (default) or cucp. A DU in test
+mode has its F1-C on a built-in mock CU and never connects to the CU-CP, so
+only "du" works with it; with "du" a cell is off when it is missing from the
+DU's report. "cucp" is for a DU with real F1 to the CU-CP.
+Power: the Grace hwmon meters MWC27 real/telemetry.py reads (no root needed).
+"""
+from __future__ import annotations
+
+import glob
+import json
+import os
+import time
+from pathlib import Path
+
+from ocudu_rsg.topology import Topology
+
+
+class LiveTransport:
+    """A running oCUDU DU (test mode) and CU-CP."""
+
+    def __init__(self, du_url: str | None = None, cucp_url: str | None = None) -> None:
+        self.du_url = du_url or os.getenv("OCUDU_DU_WS", "ws://127.0.0.1:8001")
+        self.cucp_url = cucp_url or os.getenv("OCUDU_CUCP_WS", "ws://127.0.0.1:8002")
+        self._power = _power_sensors()
+        self.lock_via = os.getenv("OCUDU_LOCK_VIA", "du").strip().lower()
+
+    @staticmethod
+    def _command(url: str, cmd: dict, timeout: float = 5.0) -> dict:
+        """Send one command, return its payload; raise RuntimeError on an error reply.
+
+        The server answers {"cmd", "timestamp", "result": payload} or {"error": ...};
+        the payload (e.g. cell_status's admin_state) is returned, {} when there is none."""
+        from websockets.sync.client import connect
+        with connect(url, max_size=None, open_timeout=3) as ws:
+            ws.send(json.dumps(cmd))
+            raw = ws.recv(timeout=timeout)
+        reply = json.loads(raw) if raw else {}
+        if not isinstance(reply, dict):
+            return {"reply": reply}
+        if reply.get("error"):
+            raise RuntimeError(f"{cmd.get('cmd')}: {reply['error']}")
+        result = reply.get("result")
+        return result if isinstance(result, dict) else {}
+
+    def du_command(self, cmd: dict) -> dict:
+        return self._command(self.du_url, cmd)
+
+    def cucp_command(self, cmd: dict) -> dict:
+        return self._command(self.cucp_url, cmd)
+
+    def set_cell(self, cgi: dict, on: bool) -> None:
+        """Switch one cell on (activate / unlock) or off (deactivate / lock)."""
+        if self.lock_via == "cucp":
+            self.cucp_command({"cmd": "cell_unlock" if on else "cell_lock", "cgi": cgi})
+        else:
+            self.du_command({"cmd": "cell_activate" if on else "cell_deactivate", "cgi": cgi})
+
+    def cells_off(self, topo: Topology, names: list[str]) -> set[str]:
+        """Which of these cells are off now: missing from the DU's latest report ("du"), or
+        not unlocked and enabled at the CU-CP ("cucp"; a lock in progress counts as off)."""
+        if self.lock_via == "cucp":
+            off = set()
+            for n in names:
+                st = self.cucp_command({"cmd": "cell_status", "cgi": topo.cgi(topo.by_name(n))})
+                if not (st.get("admin_state") == "unlocked" and st.get("operational_state") == "enabled"):
+                    off.add(n)
+            return off
+        reports = self.du_metrics(1.5)
+        if not reports:
+            raise RuntimeError("no DU metrics report: cannot read the cell states")
+        on_pcis = {c.get("cell_metrics", {}).get("pci") for c in reports[-1]["cells"]}
+        return {n for n in names if topo.by_name(n).pci not in on_pcis}
+
+    def du_metrics(self, seconds: float) -> list[dict]:
+        """The DU's cell reports (those with "cells") received over `seconds`."""
+        from websockets.sync.client import connect
+        out, end = [], time.monotonic() + seconds
+        with connect(self.du_url, max_size=None, open_timeout=3) as ws:
+            ws.send(json.dumps({"cmd": "metrics_subscribe"}))
+            while (left := end - time.monotonic()) > 0:
+                try:
+                    m = json.loads(ws.recv(timeout=left))
+                except TimeoutError:
+                    break
+                if isinstance(m, dict) and m.get("cells"):
+                    out.append(m)
+        return out
+
+    def power_w(self) -> dict[str, float]:
+        """Server power by meter, e.g. {"module_w": 412.3, "cpu_w": 151.0}."""
+        out = {}
+        for k, f in self._power.items():
+            try:
+                out[k + "_w"] = round(int(Path(f).read_text()) / 1e6, 1)
+            except (OSError, ValueError):
+                pass
+        return out
+
+    def wait(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+
+def _power_sensors() -> dict[str, str]:
+    """Label -> sysfs file of each Grace ACPI power meter (as MWC27 real/telemetry.py)."""
+    out = {}
+    for d in glob.glob("/sys/class/hwmon/hwmon*/device"):
+        try:
+            label = Path(d, "power1_oem_info").read_text().strip()
+        except OSError:
+            continue
+        out[label.split(" Power")[0].lower()] = str(Path(d, "power1_average"))
+    return out
+
+
+class FakeTransport:
+    """An offline stand-in with a fixed capacity per cell, for tests and dry runs.
+
+    A cell serves min(offered, capacity); its PRB use is offered / capacity,
+    capped at 100%. Power is 250 W + 12 W per active cell + 0.02 W per Mbit/s
+    (made-up numbers; they only make energy visible in a dry run).
+    """
+
+    def __init__(self, topo: Topology) -> None:
+        self.topo = topo
+        self.locked: set[int] = set()        # nci
+        self.traffic: dict | None = None
+        self.log: list[dict] = []
+
+    def du_command(self, cmd: dict) -> dict:
+        self.log.append(cmd)
+        if cmd.get("cmd") == "test_mode_traffic_set":
+            self.traffic = cmd
+        elif cmd.get("cmd") in ("cell_deactivate", "cell_activate"):
+            nci = cmd["cgi"]["nci"]
+            (self.locked.discard if cmd["cmd"] == "cell_activate" else self.locked.add)(nci)
+        return {}
+
+    def set_cell(self, cgi: dict, on: bool) -> None:
+        self.du_command({"cmd": "cell_activate" if on else "cell_deactivate", "cgi": cgi})
+
+    def cells_off(self, topo: Topology, names: list[str]) -> set[str]:
+        return {n for n in names if topo.by_name(n).nci in self.locked}
+
+    def cucp_command(self, cmd: dict) -> dict:
+        self.log.append(cmd)
+        nci = cmd.get("cgi", {}).get("nci")
+        if cmd["cmd"] == "cell_lock":
+            self.locked.add(nci)
+        elif cmd["cmd"] == "cell_unlock":
+            self.locked.discard(nci)
+        elif cmd["cmd"] == "cell_status":
+            off = nci in self.locked
+            return {"admin_state": "locked" if off else "unlocked",
+                    "operational_state": "disabled" if off else "enabled", "cell_barred": False}
+        return {}
+
+    def _cells(self) -> list[dict]:
+        t = self.topo.test_ues_per_cell
+        cells = []
+        for c in sorted(self.topo.cells, key=lambda c: c.du_index):
+            if c.nci in self.locked:
+                continue                       # a deactivated cell sends no report
+            lay = self.topo.layers[c.layer]
+            n_act = self.traffic["active_ues"][c.du_index] if self.traffic else 0
+            rates = (self.traffic["dl_mbps"][c.du_index * t: c.du_index * t + n_act]
+                     if self.traffic else [])
+            offered = sum(rates)
+            served = min(offered, lay["dl_capacity_mbps"])
+            k = served / offered if offered else 0.0
+            prb = round(min(1.0, offered / lay["dl_capacity_mbps"]) * lay["nof_prb"])
+            cells.append({
+                "cell_metrics": {"pci": c.pci,
+                                 "pdsch_prbs_used_per_tdd_slot_idx": [prb] * 6 + [0] * 4},
+                "ue_list": [{"pci": c.pci, "dl_brate": r * k * 1e6, "ul_brate": 0.0} for r in rates],
+            })
+        return cells
+
+    def du_metrics(self, seconds: float) -> list[dict]:
+        return [{"timestamp": time.time(), "cells": self._cells()}]
+
+    def power_w(self) -> dict[str, float]:
+        cells = self._cells()
+        mbps = sum(u["dl_brate"] for c in cells for u in c["ue_list"]) / 1e6
+        return {"module_w": round(250 + 12 * len(cells) + 0.02 * mbps, 1)}
+
+    def wait(self, seconds: float) -> None:
+        pass

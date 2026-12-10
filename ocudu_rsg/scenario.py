@@ -1,0 +1,285 @@
+"""oCUDU as the harness's network: a drop-in for viavi.rsg.Scenario.
+
+Role in the harness: experiments/common.connect_scenario returns this when
+RAN_BACKEND=ocudu. It has the call surface make_sim_fns uses (config,
+simulation(), start / command / run_for / query / finish) so every runner
+works unchanged, but the network behind it is real and persistent:
+
+  * sleep / wake = CU-CP cell_lock / cell_unlock (F1AP gNB-CU Configuration
+    Update deactivating or activating the cell; TS 38.473);
+  * the 24 h traffic schedule = DU test-mode traffic per cell (traffic.py),
+    which also emulates where a sleeping cell's users go;
+  * KPIs = the DU's 1 s JSON reports (PDSCH PRBs per cell, DL rate per UE),
+    plus measured server power.
+
+Sim 1 cannot be a trial on a live network: locking a cell to see what
+happens, then unlocking it, is the very disruption the Validator is meant
+to prevent. So a live Scenario carries a `twin` (TwinScenario): a
+capacity model of the same cells, refitted from every live measurement.
+make_sim_fns runs Sim 1 on the twin and observations and Sim 2 on oCUDU.
+
+Stateless SDK, stateful network: each simulation() starts as "every cell
+awake" and the caller replays the sleeping set with command(). run_for()
+reconciles the network to that set (unlock first, move traffic, then lock),
+so replaying a state the network is already in changes nothing.
+
+Layout: Scenario (config, connection) -> LiveSession (one observe or Sim 2)
+-> report parsing -> TwinScenario / TwinSession (Sim 1).
+"""
+from __future__ import annotations
+
+import logging
+import os
+import time
+
+import pandas as pd
+
+from ocudu_rsg import topology as topo_mod
+from ocudu_rsg.traffic import du_traffic_command, users_per_cell
+from ocudu_rsg.transport import FakeTransport, LiveTransport
+
+log = logging.getLogger(__name__)
+
+BASE_UES = 200          # the VIAVI scenario's UE count at ratio 1.0; make_sim_fns scales it
+
+
+def _config() -> dict:
+    """A VIAVI-shaped config: make_sim_fns scales these UE counts per profile,
+    and the ratio current / BASE_UES is the traffic level sent to the DU."""
+    return {
+        "System": {"batch_mode": True, "duration": 10},
+        "UE_Configuration": {"UE_Groups": [
+            {"distribution": [{"ues": BASE_UES}], "serviceConfig": [{"targetTput_Mbps": 8}]}]},
+    }
+
+
+def _ratio(config: dict) -> float:
+    total = sum(d.get("ues", 0) for g in config["UE_Configuration"]["UE_Groups"]
+                for d in g.get("distribution", []))
+    return max(total, 1) / BASE_UES
+
+
+# ── report parsing ──────────────────────────────────────────────────────────
+
+def parse_reports(topo, reports: list[dict], users: dict[str, float], locked: set[str]):
+    """DU reports -> (UEReports, CellReports) in VIAVI's column names.
+
+    PRB %: per cell, the mean of the PDSCH PRBs used over its DL slots (TDD
+    slot indices with any PDSCH in the window) / nof_prb. Throughput: the
+    cell's DL rate summed over its test UEs, divided by the users it stands
+    for, one UEReports row per user (so the mean is per user, as in VIAVI).
+    Cells without a report (locked, or down) read 0 PRB and 0 Mbit/s.
+    """
+    prb_rows: dict[int, list[list[float]]] = {}
+    rate: dict[int, list[float]] = {}
+    for m in reports:
+        for c in m.get("cells", []):
+            pci = c.get("cell_metrics", {}).get("pci")
+            slots = c.get("cell_metrics", {}).get("pdsch_prbs_used_per_tdd_slot_idx") or []
+            prb_rows.setdefault(pci, []).append(slots)
+            rate.setdefault(pci, []).append(sum(u.get("dl_brate", 0.0) for u in c.get("ue_list", [])))
+
+    cell_rows, ue_rows = [], []
+    for cell in topo.cells:
+        nof_prb = topo.layers[cell.layer]["nof_prb"]
+        rows = prb_rows.get(cell.pci, [])
+        prb_pct = 0.0
+        if rows:
+            width = max(len(r) for r in rows)
+            dl_idx = [i for i in range(width) if any(i < len(r) and r[i] > 0 for r in rows)]
+            if dl_idx:
+                vals = [r[i] for r in rows for i in dl_idx if i < len(r)]
+                prb_pct = round(min(100.0, 100.0 * sum(vals) / len(vals) / nof_prb), 1)
+        cell_rows.append({"Viavi.Cell.Name": cell.name, "RRU.PrbTotDl": prb_pct,
+                          "Viavi.isEnergySaving": int(cell.name in locked)})
+        u = users.get(cell.name, 0.0)
+        if u > 0 and cell.name not in locked:
+            mbps = sum(rate.get(cell.pci, [0.0])) / max(1, len(rate.get(cell.pci, []))) / 1e6
+            ue_rows += [{"DRB.UEThpDl": mbps / u, "Viavi.Cell.Name": cell.name}] * max(1, round(u))
+    return (pd.DataFrame(ue_rows, columns=["DRB.UEThpDl", "Viavi.Cell.Name"]),
+            pd.DataFrame(cell_rows))
+
+
+# ── live network ────────────────────────────────────────────────────────────
+
+class LiveSession:
+    """One observation or Sim 2 on oCUDU (what make_sim_fns calls a simulation)."""
+
+    def __init__(self, scn: "Scenario") -> None:
+        self.scn = scn
+        self.desired: set[str] = set()
+        self._ue = self._cell = None
+        self._extra: dict = {}
+
+    def start(self) -> None:
+        self.desired = set()                    # SDK semantics: a fresh run starts all awake
+
+    def command(self, cmd: str, cell: str, reason: str = "") -> None:
+        if cell not in {c.name for c in self.scn.topo.n1}:
+            raise ValueError(f"{cell} is not a sleepable N1 cell of the oCUDU topology")
+        (self.desired.add if cmd == "turn_off" else self.desired.discard)(cell)
+
+    def run_for(self, duration: str) -> None:
+        """Bring the network to the desired state, let it settle, measure."""
+        scn, t = self.scn, self.scn.transport
+        users = users_per_cell(scn.topo, _ratio(scn.config), self.desired)
+        wake = scn.locked - self.desired
+        sleep = self.desired - scn.locked
+
+        # 1. wake first, so the cells taking users back are on air
+        for name in sorted(wake):
+            t.set_cell(scn.topo.cgi(scn.topo.by_name(name)), on=True)
+        if wake:
+            t.wait(scn.unlock_s)
+        scn.locked -= wake
+        # 2. move the users (traffic) to the new layout; the cells to sleep already carry none
+        t.du_command(du_traffic_command(scn.topo, users, scn.locked | sleep))
+        # 3. lock the cells now empty
+        for name in sorted(sleep):
+            t.set_cell(scn.topo.cgi(scn.topo.by_name(name)), on=False)
+        scn.locked |= sleep
+        scn.verify(wake | sleep)
+
+        t.wait(scn.settle_s)
+        reports = t.du_metrics(scn.window_s)
+        if not reports:
+            raise RuntimeError("no DU metrics report in the window (DU down or metrics disabled?)")
+        self._ue, self._cell = parse_reports(scn.topo, reports, users, scn.locked)
+        self._extra = {"server_power": t.power_w(),
+                       "offered_users": {k: round(v, 1) for k, v in users.items()}}
+        scn.twin.learn(self._cell, users)
+
+    def query(self, table: str, start: int = 0, stop: int = 10) -> pd.DataFrame:
+        return self._ue if table == "UEReports" else self._cell
+
+    def extra_kpis(self) -> dict:
+        """Measurements _compute_kpis does not carry: server power, offered users."""
+        return self._extra
+
+    def finish(self) -> None:
+        pass
+
+
+class Scenario:
+    """oCUDU DU + CU-CP behind the viavi.rsg.Scenario call surface.
+
+    OCUDU_FAKE=1 uses FakeTransport (no network). OCUDU_SETTLE_S and
+    OCUDU_WINDOW_S set the seconds to settle after a change and to measure
+    over (defaults 5 and 5); OCUDU_UNLOCK_S the wait after a cell_unlock
+    (default 5: the DU restarts the cell's MAC and PHY); OCUDU_VERIFY_S how
+    long to wait for the CU-CP to report a changed cell's new state (20).
+    """
+
+    live = True
+
+    def __init__(self, transport=None, topology_path: str | None = None) -> None:
+        self.topo = topo_mod.load(topology_path)
+        fake = os.getenv("OCUDU_FAKE", "").strip().lower() in ("1", "true", "yes")
+        self.transport = transport or (FakeTransport(self.topo) if fake else LiveTransport())
+        self.config = _config()
+        self.settle_s = float(os.getenv("OCUDU_SETTLE_S", "5"))
+        self.window_s = float(os.getenv("OCUDU_WINDOW_S", "5"))
+        self.unlock_s = float(os.getenv("OCUDU_UNLOCK_S", "5"))
+        self.verify_s = float(os.getenv("OCUDU_VERIFY_S", "20"))
+        self.locked = self._read_locked()
+        self.twin = TwinScenario(self)
+        log.info("oCUDU scenario: %d cells (%d sleepable), %s, %d N1 locked at start",
+                 len(self.topo.cells), len(self.topo.n1), type(self.transport).__name__, len(self.locked))
+
+    def _read_locked(self) -> set[str]:
+        """N1 cells that are off now (the network outlives the run)."""
+        return self.transport.cells_off(self.topo, [c.name for c in self.topo.n1])
+
+    def verify(self, names: set[str]) -> None:
+        """Wait until every changed cell is in the state sent; raise after OCUDU_VERIFY_S.
+
+        Off: missing from the DU's report (or locked at the CU-CP). On: reporting again
+        (or unlocked and enabled). The DU stops / restarts the cell's MAC and PHY, which
+        takes about a second."""
+        if not names:
+            return
+        deadline = time.monotonic() + self.verify_s
+        while True:
+            off = self.transport.cells_off(self.topo, sorted(names))
+            wrong = {n for n in names if (n in self.locked) != (n in off)}
+            if not wrong:
+                return
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"cell state not reached in {self.verify_s:g} s: "
+                                   + ", ".join(f"{n} {'still on' if n in self.locked else 'still off'}"
+                                               for n in sorted(wrong)))
+            self.transport.wait(0.5)
+
+    def simulation(self, force_start: bool = True, adk_pace: bool = True) -> LiveSession:
+        return LiveSession(self)
+
+
+# ── twin for Sim 1 ──────────────────────────────────────────────────────────
+
+class TwinScenario:
+    """Predicts a layout's KPIs from a capacity per cell; never touches the network.
+
+    Each cell's capacity (Mbit/s at 100% PRB) starts at the topology value and
+    is refitted from every live measurement where the cell was busy enough
+    (PRB >= 5%) to be measured: capacity ~ served / PRB share. Sim 1 thus
+    predicts from what oCUDU actually delivered, the same idea as
+    mock_rsg/calibrate.py for VIAVI.
+    """
+
+    live = False
+
+    def __init__(self, live: Scenario) -> None:
+        self.live_scn = live
+        self.topo = live.topo
+        self.config = live.config               # same UE counts: make_sim_fns edits one dict
+        self.capacity = {c.name: float(self.topo.layers[c.layer]["dl_capacity_mbps"]) for c in self.topo.cells}
+
+    def learn(self, cell_df: pd.DataFrame, users: dict[str, float]) -> None:
+        rate = self.topo.user_rate_mbps
+        for _, row in cell_df.iterrows():
+            name, prb = row["Viavi.Cell.Name"], float(row["RRU.PrbTotDl"])
+            offered = users.get(name, 0.0) * rate
+            if prb >= 5.0 and prb < 99.0 and offered > 0:
+                est = offered / (prb / 100.0)
+                self.capacity[name] = round(0.7 * self.capacity[name] + 0.3 * est, 1)
+
+    def simulation(self, force_start: bool = True, adk_pace: bool = True) -> "TwinSession":
+        return TwinSession(self)
+
+
+class TwinSession:
+    def __init__(self, twin: TwinScenario) -> None:
+        self.twin = twin
+        self.sleeping: set[str] = set()
+        self._ue = self._cell = None
+
+    def start(self) -> None:
+        self.sleeping = set()
+
+    def command(self, cmd: str, cell: str, reason: str = "") -> None:
+        (self.sleeping.add if cmd == "turn_off" else self.sleeping.discard)(cell)
+
+    def run_for(self, duration: str) -> None:
+        topo, rate = self.twin.topo, self.twin.topo.user_rate_mbps
+        users = users_per_cell(topo, _ratio(self.twin.config), self.sleeping)
+        cells, ues = [], []
+        for c in topo.cells:
+            off = c.name in self.sleeping
+            offered = 0.0 if off else users[c.name] * rate
+            cap = self.twin.capacity[c.name]
+            cells.append({"Viavi.Cell.Name": c.name, "Viavi.isEnergySaving": int(off),
+                          "RRU.PrbTotDl": round(min(100.0, 100.0 * offered / cap), 1)})
+            if offered > 0:
+                ues += [{"DRB.UEThpDl": min(offered, cap) / users[c.name], "Viavi.Cell.Name": c.name}] \
+                    * max(1, round(users[c.name]))
+        self._ue = pd.DataFrame(ues, columns=["DRB.UEThpDl", "Viavi.Cell.Name"])
+        self._cell = pd.DataFrame(cells)
+
+    def query(self, table: str, start: int = 0, stop: int = 10) -> pd.DataFrame:
+        return self._ue if table == "UEReports" else self._cell
+
+    def extra_kpis(self) -> dict:
+        return {"predicted_by": "twin"}
+
+    def finish(self) -> None:
+        pass

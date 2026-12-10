@@ -12,6 +12,16 @@ Each EvalScenario has:
     answers follow the blueprint rules (agent/planner.py, CASE B). With a
     "Pre-computed Action Guidance" section, expected_sleep / expected_wake give
     the answer the guidance makes binding (CASE A).
+
+Role in the blueprint: the fixed test set behind the Planner and Validator
+evals (eval/run_evals.py, eval/benchmark.py). Each scenario is a known
+network state with a known right answer, so model and prompt changes can be
+scored without the RSG.
+
+NOTE: the KPI and Sim 1 text built here copies the format of
+experiments/common._kpi_to_text_viavi and the tool context copies
+agent/context.py; if those change, update these too or the eval stops
+measuring what the harness shows. description strings are only printed.
 """
 from __future__ import annotations
 
@@ -27,6 +37,7 @@ WAKE_N12_THRESHOLD  = 60.0   # N12_PRB > threshold → wake candidate
 
 @dataclass
 class CellState:
+    """One N1/N12 cell pair as the Planner sees it (one KPI line)."""
     cell_id:     int
     site:        str
     n1_prb:      float
@@ -36,10 +47,12 @@ class CellState:
 
     @property
     def should_sleep(self) -> bool:
+        """Blueprint sleep rule: awake and N1_PRB below 12%."""
         return not self.n1_sleeping and self.n1_prb < SLEEP_PRB_THRESHOLD
 
     @property
     def should_wake(self) -> bool:
+        """Blueprint wake rule: asleep and N12_PRB above 60%."""
         return self.n1_sleeping and self.n12_prb > WAKE_N12_THRESHOLD
 
 
@@ -47,6 +60,11 @@ class CellState:
 
 @dataclass
 class EvalScenario:
+    """One eval case: a network state, what the model is shown, and the right answer.
+
+    Planner scenarios leave validator_proposals None; validator scenarios
+    set it together with sim_result_summary and the risky/safe id lists.
+    """
     id:          str
     description: str
     cells:       list[CellState]
@@ -72,18 +90,21 @@ class EvalScenario:
 
     @property
     def ground_truth_sleep(self) -> list[int]:
+        """expected_sleep when the guidance decides, else the blueprint rule."""
         if self.expected_sleep is not None:
             return list(self.expected_sleep)
         return [c.cell_id for c in self.cells if c.should_sleep]
 
     @property
     def ground_truth_wake(self) -> list[int]:
+        """expected_wake when the guidance decides, else the blueprint rule."""
         if self.expected_wake is not None:
             return list(self.expected_wake)
         return [c.cell_id for c in self.cells if c.should_wake]
 
     @property
     def kpi_summary(self) -> str:
+        """The "Current Network KPIs" text, in the harness's format."""
         sleeping = sum(1 for c in self.cells if c.n1_sleeping)
         awake    = [c for c in self.cells if not c.n1_sleeping]
         avg_tp   = sum(c.avg_qos for c in awake) / len(awake) if awake else 0.0
@@ -101,12 +122,15 @@ class EvalScenario:
 
     @property
     def is_validator_scenario(self) -> bool:
+        """True when the scenario tests the Validator rather than the Planner."""
         return self.validator_proposals is not None
 
 
 # ── Helper: build a sim-result string for validator scenarios ─────────────────
 
 def _sim_summary(cells: list[CellState], avg_throughput_mbps: float) -> str:
+    """A Sim 1 result text for validator scenarios: the cells after the
+    proposed actions, headed by the given network throughput."""
     sleeping = sum(1 for c in cells if c.n1_sleeping)
     lines = [f"avg_throughput={avg_throughput_mbps:.2f} Mbps  sleeping={sleeping}/{len(cells)}"]
     for c in sorted(cells, key=lambda x: x.cell_id):
@@ -370,6 +394,9 @@ SCENARIOS.append(EvalScenario(
 # CASE A), so the expected answers come from it, not from the blueprint rules.
 
 def _guidance(blocked: list[int], sleep: list[int], extra: str = "", faults: str = "") -> str:
+    """A tool-context block with the guidance section, as agent/context.py
+    writes it. extra is a throughput-guard line (starts with ⚠, placed before
+    the SLEEP line) or a WAKE line (placed after it)."""
     lines = ["### Tool Context\n"]
     if faults:
         lines += ["**Active faults (DO NOT sleep these cells):**", faults, ""]

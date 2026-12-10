@@ -2,6 +2,9 @@
 Tests for the VIAVI-calibrated mock RSG (mock_rsg/calibrate.py, mock_rsg/scenario.py).
 No endpoint or VIAVI needed.
 
+Role in the blueprint: tuned policies are only as good as the mock they were
+tuned on; these tests pin the calibrated mock to VIAVI's numbers.
+
 Run from the project root:
     python -m pytest tests/        (or: python tests/test_calibration.py)
 """
@@ -24,12 +27,14 @@ PROFILE = {"tp_by_sleeping_mbps": {"0": 6.0, "10": 5.0}, "tp_drop_per_sleeping":
 
 
 def test_throughput_interpolates_inside_and_extends_outside_the_observed_counts():
+    """Sleeping counts VIAVI never ran still get a sensible throughput (interpolated or extrapolated)."""
     assert calibrated_throughput(PROFILE, 0) == 6.0
     assert abs(calibrated_throughput(PROFILE, 5) - 5.5) < 1e-9
     assert abs(calibrated_throughput(PROFILE, 12) - 4.6) < 1e-9
 
 
 def test_throughput_uses_the_logged_value_for_a_logged_set_of_sleeping_cells():
+    """A sleeping set VIAVI did run reproduces VIAVI exactly; older calibration files still work."""
     profile = {**PROFILE, "tp_by_sleeping_set_mbps": {"1,3": 5.9}}
     assert calibrated_throughput(profile, 2, "1,3") == 5.9            # logged set: exact
     assert abs(calibrated_throughput(profile, 2, "0,1") - 5.8) < 1e-9  # same count, not logged
@@ -37,12 +42,14 @@ def test_throughput_uses_the_logged_value_for_a_logged_set_of_sleeping_cells():
 
 
 def test_fit_line_reports_a_non_negative_drop():
+    """Noise can never make the mock claim that sleeping more cells raises throughput."""
     tp0, drop = _fit_line([(0, 7.0), (10, 6.0), (20, 5.0)])
     assert abs(tp0 - 7.0) < 1e-9 and abs(drop - 0.1) < 1e-9
     assert _fit_line([(4, 5.0), (4, 6.0)]) == (5.5, 0.0)
 
 
 def test_runs_from_another_viavi_setup_are_left_out():
+    """Runs from an older VIAVI setup are excluded instead of silently skewing the calibration."""
     ref = ({(1.0, "0,2"): 5.20}, {(1.0, 1): 20.0})
     assert _disagreement(({(1.0, "0,2"): 5.23}, {(1.0, 1): 22.0}), ref) is None   # same setup
     assert "throughput" in _disagreement(({(1.0, "0,2"): 5.40}, {(1.0, 1): 20.0}), ref)
@@ -51,6 +58,7 @@ def test_runs_from_another_viavi_setup_are_left_out():
 
 
 def test_calibration_can_be_switched_off():
+    """MOCK_RSG_CALIBRATION=none really gives the analytic model."""
     os.environ["MOCK_RSG_CALIBRATION"] = "none"
     try:
         assert connect_scenario().calibration is None

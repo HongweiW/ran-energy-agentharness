@@ -56,6 +56,7 @@ def _run(planner_actions, ctx, sleeping=(), wake_cands=None):
 
 
 def test_planner_sleeps_outside_the_candidates_are_rejected_and_its_subset_kept():
+    """A Planner that sleeps a cell the guidance left out is overruled in code, before any simulation."""
     ctx = {"sleep_candidates": [0, 1, 2], "wake_candidates": []}
     r, applied = _run([{"action": "sleep", "cell_id": 0}, {"action": "sleep", "cell_id": 4}], ctx)
     assert applied == [("sleep", 0)]                      # its own subset, not all candidates
@@ -64,12 +65,14 @@ def test_planner_sleeps_outside_the_candidates_are_rejected_and_its_subset_kept(
 
 
 def test_surge_wakes_the_planner_left_out_are_added():
+    """A pre-surge wake is not lost because the Planner woke only some of the cells."""
     ctx = {"sleep_candidates": [], "wake_candidates": [2, 3]}
     _, applied = _run([{"action": "wake", "cell_id": 2}], ctx, sleeping=[2, 3])
     assert applied == [("wake", 2), ("wake", 3)]
 
 
 def test_qos_wakes_are_added_only_when_the_planner_sleeps_nothing():
+    """Reactive QoS wakes never get mixed with sleeps in one step."""
     ctx = {"sleep_candidates": [0], "wake_candidates": []}
     _, applied = _run([{"action": "wake", "cell_id": 5}], ctx, sleeping=[3, 5], wake_cands=[3, 5])
     assert applied == [("wake", 3), ("wake", 5)]
@@ -78,6 +81,7 @@ def test_qos_wakes_are_added_only_when_the_planner_sleeps_nothing():
 
 
 def test_an_empty_or_fully_rejected_answer_falls_back_as_before():
+    """An empty or fully overruled Planner answer still acts on the harness's candidates."""
     ctx = {"sleep_candidates": [0, 1], "wake_candidates": []}
     for answer in ([], [{"action": "sleep", "cell_id": 5}]):
         r, applied = _run(answer, ctx)

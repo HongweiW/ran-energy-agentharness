@@ -17,6 +17,17 @@ Two radio models:
         Morning (1.0× → 200 UEs, 21 N1 cells awake): tp ≈ 5.8 Mbps/UE
         Evening (2.0× → 400 UEs, 17 cells awake):    tp ≈ 4.1 Mbps/UE
 MOCK_RSG_CALIBRATION=<path> uses another calibration file.
+
+Role in the blueprint: the digital twin for everything that cannot afford a
+VIAVI run. Tuned policies (policies/tuned*.yaml) are searched on this model
+and only then confirmed on VIAVI, so the calibrated model's fidelity
+directly decides whether a tuned policy transfers.
+
+Layout: network layout → analytic radio model → VIAVI calibration lookup →
+MockSimulation (one Sim 1 or Sim 2) → Scenario (factory, as in the SDK).
+
+NOTE: the log.info lines copy the wording of the VIAVI SDK's own messages,
+so job logs read the same on mock and real runs.
 """
 from __future__ import annotations
 
@@ -71,7 +82,6 @@ _CELL_LOAD_FACTORS = [
 assert len(_CELL_LOAD_FACTORS) == len(_N1_NAMES)
 
 # Per-UE throughput noise (±σ fraction of mean)
-# Per-UE throughput noise (±σ fraction of mean)
 _TP_NOISE_FRAC = 0.06
 
 # Simulation-level load jitter: models stochastic UE arrival variation within
@@ -97,12 +107,16 @@ def _tp_per_ue(n_ues: int, n_awake_n1: int) -> float:
 
 
 def _n1_prb(n_ues: int, n_awake_n1: int) -> float:
+    """Network-average N1 PRB % per awake cell (100% at _PRB_SAT_UES UEs/cell),
+    before the per-cell load factor. This is what the PRB sleep gate sees."""
     if n_awake_n1 == 0 or n_ues == 0:
         return 0.0
     return round(min(100.0, (n_ues / n_awake_n1) / _PRB_SAT_UES * 100.0), 1)
 
 
 def _n12_prb(n_ues: int, n_awake_n1: int) -> float:
+    """N12 PRB %, the same for every N12 cell. It rises as N1 cells sleep;
+    it is the N12_PRB > 60% value that triggers wakes in the Planner prompt."""
     n1_total  = len(_N1_NAMES)   # 21
     n12_total = len(_N12_NAMES)  # 21
     if n12_total == 0 or n_ues == 0:
@@ -121,6 +135,11 @@ _CALIBRATION_PATH = Path(__file__).with_name("viavi_calibration.json")
 
 
 def load_calibration() -> dict | None:
+    """The calibration dict from calibrate.py, or None for the analytic model.
+
+    MOCK_RSG_CALIBRATION: unset → mock_rsg/viavi_calibration.json if present;
+    none/off/0/false → analytic; a path → that file (must exist).
+    """
     env = os.getenv("MOCK_RSG_CALIBRATION", "").strip()
     if env.lower() in ("none", "off", "0", "false"):
         return None
@@ -166,6 +185,9 @@ class MockSimulation:
     """Single simulation session — one-shot: start → commands → run_for → query → finish."""
 
     def __init__(self, sim_id: str, n_ues: int, calibrated: dict | None = None) -> None:
+        """calibrated is one traffic level of the calibration file (or None).
+        The RNG is seeded with sim_id, so a rerun of the same sequence of
+        simulations gives the same numbers."""
         self._id       = sim_id
         self._cal      = calibrated             # calibrated traffic level, or None
         self._sleeping: set[str] = set()   # N1 cell names currently off
@@ -182,6 +204,7 @@ class MockSimulation:
     # ── Lifecycle ──────────────────────────────────────────────────────────────
 
     def start(self) -> None:
+        """No-op apart from the SDK-style log lines."""
         log.info("Started simulation '%s'", self._id)
         log.info(
             "Simulation %s reached status \"PAUSED ADK Simulation ready\" after 0 seconds",
@@ -194,12 +217,15 @@ class MockSimulation:
     # ── Control ───────────────────────────────────────────────────────────────
 
     def command(self, cmd: str, cell: str, reason: str = "") -> None:
+        """Apply "turn_off" / "turn_on" to a cell name; other commands are ignored."""
         if cmd == "turn_off":
             self._sleeping.add(cell)
         elif cmd == "turn_on":
             self._sleeping.discard(cell)
 
     def run_for(self, duration: str) -> None:
+        """Advance the simulated clock by "<n>s". Only the clock moves: the
+        reports are computed on query."""
         secs = int(duration.rstrip("s"))
         self._t += secs
         self._pause_no += 1
@@ -212,6 +238,13 @@ class MockSimulation:
     # ── Query ─────────────────────────────────────────────────────────────────
 
     def query(self, table: str, start: int = 0, stop: int = 10) -> pd.DataFrame:
+        """Return a VIAVI-shaped report table for the current cell state.
+
+        Supports "UEReports" (per-UE DRB.UEThpDl) and "CellReports" (per-cell
+        RRU.PrbTotDl and Viavi.isEnergySaving), the two tables
+        experiments/common.py turns into KPIs. start/stop are accepted for
+        SDK compatibility and ignored. Unknown tables give an empty frame.
+        """
         # Reset RNG seed per query so results are deterministic per sim+time
         self._rng.seed(f"{self._id}:{self._t}:{table}")
         n_awake_n1 = len(_N1_NAMES) - sum(1 for c in self._sleeping if "/N1/" in c)
@@ -223,6 +256,8 @@ class MockSimulation:
         return pd.DataFrame()
 
     def _ue_reports(self, n_awake_n1: int) -> pd.DataFrame:
+        """One row per UE, spread round-robin over awake N1 cells. The mean
+        of DRB.UEThpDl is the network throughput compared with the intent."""
         n_ues = self._n_ues
         if n_ues == 0:
             return pd.DataFrame(columns=["DRB.UEThpDl", "Viavi.Cell.Name"])
@@ -246,6 +281,7 @@ class MockSimulation:
         return pd.DataFrame(rows)
 
     def _cell_reports(self, n_awake_n1: int) -> pd.DataFrame:
+        """21 N1 rows (PRB 0 when asleep) then 21 N12 rows (always awake)."""
         n_ues    = self._n_ues
         rows     = []
         base_prb = _n1_prb(n_ues, n_awake_n1)   # network-average PRB for awake cells
@@ -296,6 +332,8 @@ class Scenario:
     """
 
     def __init__(self, config_path: str, rsg_address: str = "mock://") -> None:
+        """Load the RSG config (ai_rsg_config/config.conf, or a built-in
+        200-UE default) and the calibration. rsg_address is only logged."""
         self._sim_counter = 0
         self.config = self._load_config(config_path)
         self._base_ues = self._total_ues()      # before any traffic profile is applied
@@ -305,6 +343,7 @@ class Scenario:
 
     @staticmethod
     def _load_config(path: str) -> dict:
+        """The scenario YAML; callers edit its UE counts to set the traffic level."""
         p = Path(path)
         if p.exists():
             with open(p) as f:
@@ -321,6 +360,7 @@ class Scenario:
         }
 
     def _total_ues(self) -> int:
+        """UEs over all groups in the (possibly edited) config, at least 1."""
         total = 0
         for grp in self.config.get("UE_Configuration", {}).get("UE_Groups", []):
             for dist in grp.get("distribution", []):
@@ -328,6 +368,13 @@ class Scenario:
         return max(1, total)
 
     def simulation(self, force_start: bool = True, adk_pace: bool = True) -> MockSimulation:
+        """Start a fresh simulation at the config's current UE count.
+
+        The traffic level is recovered as current UEs / base UEs and matched
+        to a calibrated level. Every new simulation starts with all cells
+        awake, like VIAVI; the caller replays the sleeping set with command().
+        force_start/adk_pace are accepted for SDK compatibility and ignored.
+        """
         self._sim_counter += 1
         sim_id = f"mock-{self._sim_counter:04d}"
         n_ues  = self._total_ues()

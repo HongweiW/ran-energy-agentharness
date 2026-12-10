@@ -34,6 +34,10 @@ As a CML Job: Script eval/benchmark.py; options, if any, go in the job's
 Arguments field (e.g. --suites discovery --runs 5).
 
 Output: eval/results/benchmark_<timestamp>/ (result files, summary.txt, benchmark.json)
+
+Role in the blueprint: model selection. It runs the same offline evals as
+run_evals.py and eval_discovery.py for every candidate model into one folder,
+so the README's model comparison comes from one consistent run.
 """
 from __future__ import annotations
 
@@ -87,6 +91,12 @@ def discovery_modes(drafted: Path | None) -> list[tuple[Path, bool]]:
 
 
 def main():
+    """Run the selected suites for every model, then write benchmark.json
+    and the comparison table (summary.txt).
+
+    Steps per model are closures run in order; a failure is recorded and
+    the benchmark moves on (see the module docstring).
+    """
     load_dotenv(find_dotenv(), override=True)
     from experiments.common import apply_job_arguments
     apply_job_arguments()   # a CML Job's Arguments field
@@ -152,6 +162,7 @@ def main():
         if "discovery" in args.suites:
             for catalog, no_policy in discovery_modes(drafted):
                 name = f"discovery {catalog.stem} policy={'off' if no_policy else 'on'}"
+                # default args bind this loop's catalog/mode (late binding would reuse the last)
                 steps.append((name, lambda c=catalog, n=no_policy: evaluate(
                     llm, c, n, args.runs, args.intent, out, verbose=False)))
         for k, (name, step) in enumerate(steps):

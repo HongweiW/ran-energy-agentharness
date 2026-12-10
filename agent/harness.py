@@ -15,6 +15,22 @@ Orchestrates one closed-loop iteration:
 
 The `enabled_tools` parameter controls which tools are active,
 enabling ablation experiments without changing any other code.
+
+Role in the blueprint: this is the closed loop itself. The experiment runners
+(experiments/full_harness*.py, baseline_digital_twin*.py, maintenance_scenario.py)
+build one AgentHarness, wire sim_test_fn / sim_apply_fn to the VIAVI AI RSG or
+to the mock RSG (mock_rsg/scenario.py), and call run_iteration() once per
+15-minute step. The IterationResult list it accumulates is what gets written
+to iterations.jsonl and scored by experiments/reward.py and the analysis
+notebook. Without it, the Planner and Validator are two unconnected prompts.
+
+Layout: simulation interface → IterationResult (log record) → AgentHarness.
+
+NOTE: the fallback reasons set in run_iteration ("tool analysis", "blueprint
+PRB rule: ...", "surge imminent: ...", "QoS below intent: ...") and the
+"--- Planner reply ---" marker in planner_raw are matched as text by
+eval/audit_parsing.py to tell fallback actions from the Planner's own.
+The "certified rule" prefix is counted by experiments/maintenance_scenario.py.
 """
 from __future__ import annotations
 
@@ -41,7 +57,9 @@ SimFn = Callable[[list[dict]], tuple[str, dict]]
 
 
 def _reply_note(reply: str) -> str:
-    """The Planner's own reply, appended to a fallback note so the log shows
+    """Used by run_iteration when a fallback replaces the Planner's actions.
+
+    The Planner's own reply, appended to a fallback note so the log shows
     whether it answered [] or gave an answer that could not be read."""
     return f"\n--- Planner reply ---\n{reply}" if reply else ""
 
@@ -50,6 +68,12 @@ def _reply_note(reply: str) -> str:
 
 @dataclass
 class IterationResult:
+    """Everything that happened in one decision cycle, for the run log.
+
+    Built by AgentHarness.run_iteration; to_dict() is the row the experiment
+    runners write to iterations.jsonl, which reward.py, mock_rsg/calibrate.py,
+    eval/audit_parsing.py and the analysis notebook read back.
+    """
     iteration:          int
     timestamp:          pd.Timestamp
     tools_used:         list[str]
@@ -68,6 +92,8 @@ class IterationResult:
     post_kpis:          dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
+        """JSON-safe log row. Keys are read by the analysis notebook and
+        reward.py, so renaming one breaks downstream scoring."""
         return {
             "iteration":            self.iteration,
             "timestamp":            str(self.timestamp),
@@ -93,6 +119,13 @@ class IterationResult:
 # ── Harness ───────────────────────────────────────────────────────────────────
 
 class AgentHarness:
+    """The dual-LLM closed loop for one experiment run.
+
+    One instance per run; it keeps the history of every iteration. The
+    caller (an experiment runner or a test) owns the network state and the
+    simulator: the harness only decides, tests and applies via the two
+    SimFn callbacks.
+    """
     def __init__(
         self,
         llm: ChatOpenAI,
@@ -105,6 +138,20 @@ class AgentHarness:
         policy: Policy | None = None,
         bindings: dict[str, dict] | None = None,
     ):
+        """Wire the loop together.
+
+        llm / validator_llm: Planner and Validator models (the Validator
+        reuses the Planner's model when None).
+        sim_test_fn: Sim 1, must not change network state.
+        sim_apply_fn: Sim 2, commits the approved actions.
+        operator_intent: e.g. "5 Mbps"; its first token is parsed as the
+        throughput floor used by the throughput guard.
+        enabled_tools: the ablation knob (subset of ALL_TOOLS).
+        planner_system_prompt: None uses planner.SYSTEM_PROMPT; the
+        digital-twin baseline passes BLUEPRINT_SYSTEM_PROMPT.
+        policy: thresholds from policies/*.yaml (None = defaults).
+        bindings: role-bound datasets chosen by discovery (agent/roles.py).
+        """
         self.llm                    = llm
         self.validator_llm          = validator_llm or llm
         self.sim_test_fn            = sim_test_fn
@@ -129,6 +176,20 @@ class AgentHarness:
         current_throughput_mbps:  float | None = None,
         pre_kpis:                 dict | None = None,
     ) -> IterationResult:
+        """Run one decision cycle and append its result to self.history.
+
+        kpi_summary is the per-cell text table the Planner reads;
+        current_utilization ({cell_id: N1_PRB %}) feeds the interference
+        model and the PRB gate. static_sleep/wake_candidates are the
+        blueprint PRB-rule answers, used only as fallbacks when the Planner
+        returns nothing (they matter for the digital-twin baseline, which
+        has no tool guidance). current_throughput_mbps drives the
+        throughput guard; pre_kpis is only copied into the log.
+
+        Side effects: up to two simulator calls (Sim 1, Sim 2) and up to two
+        LLM calls. Returns the IterationResult; post_kpis is the Sim 2 KPI
+        dict, or {} when nothing was approved.
+        """
         t_start = time.time()
 
         intent_mbps = float(self.operator_intent.split()[0])
@@ -304,4 +365,5 @@ class AgentHarness:
         return result
 
     def summary(self) -> list[dict]:
+        """All iterations as log rows; the runners dump this to iterations.jsonl."""
         return [r.to_dict() for r in self.history]

@@ -3,16 +3,25 @@ Tool: Historical KPI Store
 
 Answers questions about past cell behaviour — load patterns, typical
 sleep rates, baseline throughput — over a configurable lookback window.
+
+Role in the blueprint: informational context only. agent/context.py prints
+these per-cell statistics in the prompt, but they do not feed the
+pre-computed sleep/wake guidance; any effect on decisions comes through the
+Planner reading them. Data: data/synthetic/historical_kpi.csv from
+generators/generate_historical_kpi.py.
 """
 import pandas as pd
 from pathlib import Path
 from functools import lru_cache
 
-_DEFAULT_PATH = Path(__file__).parent.parent / "data" / "synthetic" / "historical_kpi.csv"
+from tools.data_dir import DATA_DIR   # data/synthetic, or HARNESS_DATA_DIR
+
+_DEFAULT_PATH = DATA_DIR / "historical_kpi.csv"
 
 
 @lru_cache(maxsize=1)
 def _load(path: str) -> pd.DataFrame:
+    """Read the CSV once per process; every decision cycle re-queries it."""
     df = pd.read_csv(path, parse_dates=["timestamp"])
     df.sort_values(["cell_id", "timestamp"], inplace=True)
     return df

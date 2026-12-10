@@ -3,6 +3,17 @@ Planner Agent.
 
 Takes current network KPIs, operator intent, and assembled tool context,
 returns a list of recommended sleep/wake actions.
+
+Role in the blueprint: step 2 of the closed loop. AgentHarness.run_iteration
+calls plan() with the context block from agent/context.py; its actions then go
+through the harness rules, Sim 1 and the Validator. The open-loop baselines
+(experiments/baseline_openloop*.py) call plan() directly and apply its
+answer with no test and no Validator. eval/eval_planner.py scores it alone on
+fixed scenarios.
+
+NOTE: SYSTEM_PROMPT and BLUEPRINT_SYSTEM_PROMPT are sent to the LLM verbatim.
+Editing them changes experiment results and the eval baselines; they also
+quote section headings produced by agent/context.py.
 """
 from __future__ import annotations
 
@@ -42,6 +53,11 @@ CASE B — there is no "### Pre-computed Action Guidance" section.
 Output the actions as a JSON array. If there are none, output [].
 """
 
+# Full-harness prompt: CASE A is the tool-guided path; CASE B applies when
+# agent/context.py builds no guidance section, i.e. a run with no tools and
+# no role bindings (e.g. --tools with an empty list, or discovery choosing
+# nothing usable).
+#
 # Blueprint-equivalent prompt: mirrors the PRB thresholds from the blueprint
 # notebook's SQL decision rules. Used for baseline_digital_twin and
 # baseline_openloop so they replicate the existing PoC's decision logic.
@@ -83,7 +99,14 @@ def plan(
     system_prompt: str | None = None,
 ) -> tuple[list[dict], str, float]:
     """
+    Ask the Planner LLM for sleep/wake actions for the current cycle.
+
     Returns (actions, raw_response, elapsed_seconds).
+
+    actions: [{"action": "sleep"|"wake", "cell_id": int, "reason": str}],
+    [] when the reply has no readable answer (the harness then falls back to
+    the candidate lists). raw_response is kept for the log and for
+    eval/audit_parsing.py. One blocking LLM call; elapsed is its latency.
     """
     # If tool analysis pre-computed sleep candidates, add them as a final
     # directive immediately before the response request so the model sees

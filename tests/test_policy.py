@@ -2,6 +2,10 @@
 Tests for the harness policy, the episode reward and the policy tuner.
 Uses the mock RSG and stand-in models; no endpoint or VIAVI needed.
 
+Role in the blueprint: guards the "Tuned" condition: the thresholds must
+behave as before by default, stay inside the safety bounds, and be scored
+the same way every time.
+
 Run from the project root:
     python -m pytest tests/        (or: python tests/test_policy.py)
 """
@@ -30,12 +34,14 @@ UTIL = {c: 10.0 + c for c in range(21)}         # cells 0–1 below 12%, more be
 
 
 def _candidates(policy, ts=TS, tp=10.0):
+    """Sleep candidates for 21 cells at UTIL under the given policy and throughput."""
     ctx, _ = assemble(ts, list(range(21)), UTIL, ALL_TOOLS, sleeping_cell_ids=[],
                       current_throughput_mbps=tp, intent_mbps=5.0, policy=policy)
     return ctx["sleep_candidates"]
 
 
 def test_default_policy_matches_the_old_constants():
+    """Loading no policy changes nothing compared with the hard-coded thresholds it replaced."""
     assert (DEFAULT_POLICY.prb_sleep_threshold, DEFAULT_POLICY.prb_sleep_threshold_peak,
             DEFAULT_POLICY.throughput_headroom, DEFAULT_POLICY.surge_ratio,
             DEFAULT_POLICY.overload_threshold_pct) == (12.0, 25.0, 1.1, 1.5, 85.0)
@@ -44,6 +50,7 @@ def test_default_policy_matches_the_old_constants():
 
 
 def test_policy_thresholds_change_the_candidates():
+    """The tuned thresholds actually reach the guidance (PRB gate, throughput guard)."""
     loose = replace(DEFAULT_POLICY, prb_sleep_threshold=20.0)
     assert set(_candidates(DEFAULT_POLICY)) < set(_candidates(loose))
     strict = replace(DEFAULT_POLICY, throughput_headroom=1.5)
@@ -51,12 +58,14 @@ def test_policy_thresholds_change_the_candidates():
 
 
 def test_surge_ratio_is_tunable():
+    """The surge threshold from the policy reaches the forecast tool."""
     afternoon = pd.Timestamp("2024-01-01 17:30")   # Afternoon 0.5× → Evening_1 2.0× (4×)
     assert forecast_query(afternoon, surge_ratio=1.5)["surge_imminent"]
     assert not forecast_query(afternoon, surge_ratio=5.0)["surge_imminent"]
 
 
 def test_load_policy_round_trip_and_bounds():
+    """A saved policy loads back; values outside the safety floors and unknown fields are refused."""
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "mine.yaml"
         save_policy(replace(DEFAULT_POLICY, prb_sleep_threshold=15.0), path, meta={"note": "x"})
@@ -74,11 +83,13 @@ def test_load_policy_round_trip_and_bounds():
 
 
 def _it(ts, sleeping, tp, actions=0):
+    """A minimal logged iteration for the reward function."""
     state = {"sleeping_cells": sleeping, "avg_throughput_mbps": tp, "per_site": {i: {} for i in range(21)}}
     return {"timestamp": ts, "pre_kpis": state, "post_kpis": state, "approved_actions": [{}] * actions}
 
 
 def test_reward_penalises_only_avoidable_violations():
+    """A violation with every cell awake costs nothing; one with cells asleep does."""
     base = [_it("2024-01-01 03:00", 21, 6.0, 1), _it("2024-01-01 12:00", 0, 4.0)]
     m = episode_metrics(base, 5.0)
     assert m["mean_sleep_fraction"] == 0.5 and m["qos_violation_rate"] == 0.5
@@ -90,6 +101,7 @@ def test_reward_penalises_only_avoidable_violations():
 
 
 def test_rule_validator_rejects_sleeps_only_below_intent():
+    """The tuner's code Validator reads the real prompt layout and vetoes sleeps only below intent."""
     def msg(tp):
         acts = [{"action": "sleep", "cell_id": 1}, {"action": "wake", "cell_id": 2}]
         return [{"role": "user", "content": f"### Proposed Actions\n```json\n{json.dumps(acts)}\n```\n\n"
@@ -101,6 +113,7 @@ def test_rule_validator_rejects_sleeps_only_below_intent():
 
 
 def test_mock_episode_scores_and_is_deterministic():
+    """Tuning trials are repeatable, and a looser PRB gate never sleeps less."""
     a = evaluate(DEFAULT_POLICY, [5.0], 12, "energy", 5.0, 0.01)
     b = evaluate(DEFAULT_POLICY, [5.0], 12, "energy", 5.0, 0.01)
     assert a == b and 0 <= a["mean_sleep_fraction"] <= 1

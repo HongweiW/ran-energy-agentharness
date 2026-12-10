@@ -5,6 +5,11 @@ Each cell has a diurnal traffic pattern (sinusoidal with a business-hours peak),
 Gaussian noise, and an independent random sleep state history.
 
 Output: data/synthetic/historical_kpi.csv
+
+Role in the blueprint: the base dataset. tools/historical_kpi.py summarises
+it for the prompt, and the fault, forecast, maintenance and catalog
+generators read its cell ids and timeline, so it is generated first. Its
+--n-cells sets how many cells every other synthetic dataset covers.
 """
 import argparse
 import numpy as np
@@ -32,6 +37,10 @@ def generate(
     fault_probability: float = 0.03,
     seed: int = 42,
 ) -> pd.DataFrame:
+    """One row per (interval, cell) from 2024-01-01: throughput, PRB
+    utilisation %, latency and a sleep flag. Cells differ by a phase offset and
+    peak scale (cycled for more than 6 cells). fault_probability is accepted
+    but not used; faults come from generate_faults.py."""
     rng = np.random.default_rng(seed)
     intervals_per_day = (24 * 60) // interval_minutes
     total_intervals = n_days * intervals_per_day
@@ -74,6 +83,7 @@ def generate(
 
 
 def main():
+    """CLI: generate and write the CSV."""
     parser = argparse.ArgumentParser(description="Generate synthetic historical KPI data")
     parser.add_argument("--n-cells",    type=int,   default=6)
     parser.add_argument("--n-days",     type=int,   default=7)

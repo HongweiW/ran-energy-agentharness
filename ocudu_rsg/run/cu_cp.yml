@@ -1,0 +1,28 @@
+# Copied from ~/MWC27/ochestrator/scripts/tmexp/cu_cp.yml; remote control added for the energy harness.
+cu_cp:
+  amf:
+    no_core: true
+    addrs: 127.0.1.100
+    bind_addrs: 127.0.0.1
+    supported_tracking_areas:
+      - tac: 7
+        plmn_list:
+          - plmn: "00101"
+            tai_slice_support_list:
+              - sst: 1
+  e1ap:
+    bind_addrs: 127.0.20.1
+  f1ap:
+    bind_addrs: 127.0.10.1
+log:
+  filename: /logs/cu_cp.log
+  all_level: warning
+expert_execution:
+  threads:
+    main_pool:
+      nof_threads: 4
+# cell_lock / cell_unlock / cell_status for the energy harness (ocudu_rsg/transport.py, OCUDU_CUCP_WS)
+remote_control:
+  enabled: true
+  bind_addr: 0.0.0.0
+  port: 8002

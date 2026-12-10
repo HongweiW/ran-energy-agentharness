@@ -11,6 +11,11 @@ in the job settings (or .env file on the CML project):
   LLM_MODEL       planner model ID
   VALIDATOR_MODEL validator model ID (full_harness only)
   RSG_HOST        VIAVI AI RSG host URL
+
+Role in the blueprint: the CML-Job way to produce the four-condition
+VTZ-cycle comparison (the Python counterpart of experiments/run_vtzcycle.sh).
+Conditions run in-process one after another; a failing condition is logged
+and the sweep continues. The work happens at import time, not in a main().
 """
 from __future__ import annotations
 

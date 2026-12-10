@@ -8,6 +8,16 @@ The data catalog runs last, since it profiles the other files.
 Usage:
     python generators/generate_all.py
     python generators/generate_all.py --n-cells 6 --n-days 14 --seed 99
+
+Role in the blueprint: the one-shot setup step (README Quickstart step 4).
+Every runtime tool in tools/, the data catalog used by discovery, and the
+eval fixtures read files from data/synthetic/, so nothing past this step runs
+on a fresh checkout until this has been run.
+
+NOTE: the default --n-cells is 6, but the RSG scenario has 21 N1 cells, and
+tests/test_discovery.py expects 21-cell data (a 21-key neighbour graph). With
+6-cell data the tools only cover cell ids 0–5 and three tests fail; generate
+with --n-cells 21 to match the scenario and the tests.
 """
 import argparse
 import subprocess
@@ -18,6 +28,7 @@ GENERATORS_DIR = Path(__file__).parent
 
 
 def run(script: str, extra_args: list[str]) -> None:
+    """Run one generator in a subprocess; exit on the first failure."""
     cmd = [sys.executable, str(GENERATORS_DIR / script)] + extra_args
     print(f"\n→ {script}")
     result = subprocess.run(cmd)
@@ -26,6 +37,7 @@ def run(script: str, extra_args: list[str]) -> None:
 
 
 def main():
+    """Run every generator in order with shared --seed so the data set is reproducible."""
     parser = argparse.ArgumentParser(description="Generate all synthetic datasets")
     parser.add_argument("--n-cells",   type=int,   default=6)
     parser.add_argument("--n-days",    type=int,   default=7)

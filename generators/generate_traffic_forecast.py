@@ -6,6 +6,12 @@ an N-step-ahead forecast per cell. Adds calibrated noise so forecasts
 are plausible but not perfect — this models real predictor uncertainty.
 
 Output: data/synthetic/traffic_forecast.csv
+
+Role in the blueprint: catalog content only. The traffic_forecast tool
+(tools/traffic_prediction.py) does not read this file; it computes surges from
+the VTZ traffic schedule. The file gives the catalog's traffic_forecast entry
+real columns to profile, so discovery can be judged on it, and it is the
+source of the hard catalog's traffic_forecast_2023 distractor.
 """
 import argparse
 import numpy as np
@@ -56,6 +62,7 @@ def generate(
 
 
 def main():
+    """CLI: generate and write the CSV."""
     parser = argparse.ArgumentParser(description="Generate synthetic traffic forecasts")
     parser.add_argument("--historical", type=Path,  default=HISTORICAL_PATH)
     parser.add_argument("--horizon",    type=int,   default=3,  help="Steps ahead to forecast")

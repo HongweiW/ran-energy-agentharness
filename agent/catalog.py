@@ -15,6 +15,12 @@ catalog:
 load_catalog() merges the two. Only a certified entry can be safety-critical
 or bound to a role reader (agent/roles.py), so a drafted description can never
 add or remove a safety rule, or change what the harness enforces, on its own.
+
+Role in the blueprint: input to the discovery variant of the harness.
+agent/discovery.py shows catalog_prompt() to the Planner LLM and maps its
+choices back through each entry's "tool" and "binding"; the generators write
+the catalog with profile_file() and write_catalog(); eval/eval_discovery.py
+scores discovery against it.
 """
 from __future__ import annotations
 
@@ -26,8 +32,9 @@ import pandas as pd
 import yaml
 
 from agent.roles import BindingError, check_binding
+from tools.data_dir import data_dir as _data_dir
 
-DATA_DIR     = Path(__file__).parent.parent / "data" / "synthetic"
+DATA_DIR     = _data_dir()                      # data/synthetic, or HARNESS_DATA_DIR
 CATALOG_PATH = DATA_DIR / "catalog.yaml"
 POLICY_PATH  = Path(__file__).parent.parent / "data" / "catalog_policy.yaml"
 
@@ -48,6 +55,8 @@ POLICY_FIELDS = ("certified", "safety_critical", "decision_use", "role", "mappin
 # ── Profiling ─────────────────────────────────────────────────────────────────
 
 def _column_profile(s: pd.Series, max_values: int) -> dict[str, Any]:
+    """Type and range of one column: bool, number (min/max), timestamp
+    (min/max) or text; low-cardinality columns also list their values."""
     if s.dtype == bool:
         return {"type": "bool"}
     if pd.api.types.is_numeric_dtype(s):
@@ -83,6 +92,8 @@ def profile_file(path: Path, max_values: int = 8) -> dict[str, Any]:
 # ── Load / write ──────────────────────────────────────────────────────────────
 
 def write_catalog(entries: dict[str, dict], path: Path, header: str) -> None:
+    """Write catalog entries as YAML with `header` as a leading # comment block
+    (used by generate_catalog.py and profile_catalog.py)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     body = yaml.safe_dump(entries, sort_keys=False, allow_unicode=True, width=100)
@@ -132,6 +143,7 @@ def load_catalog(catalog_path: Path = CATALOG_PATH, policy_path: Path | None = P
 # ── Prompt ────────────────────────────────────────────────────────────────────
 
 def _column_line(name: str, col: dict) -> str:
+    """One column as a prompt line: "  - name (type; range or values): meaning"."""
     parts = [col.get("type", "")]
     if "values" in col:
         parts.append("values " + ", ".join(str(v) for v in col["values"]))

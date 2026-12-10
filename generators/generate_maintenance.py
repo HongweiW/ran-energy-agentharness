@@ -12,6 +12,11 @@ the cell_blocker role reader (agent/roles.py). It tests whether a new kind of
 data can be used without new code.
 
 Output: data/synthetic/maintenance_windows.csv
+
+Role in the blueprint: the test data for experiments/maintenance_scenario.py.
+Its columns are mapped onto the cell_blocker "windows" shape in
+data/catalog_policy.yaml (cell, start, end, reason); renaming one breaks that
+mapping, which load_catalog checks.
 """
 from __future__ import annotations
 
@@ -29,6 +34,9 @@ WORK_TYPES = ["sw_upgrade_verification", "drive_test", "antenna_alignment"]
 
 
 def generate(historical_path: Path = HISTORICAL_PATH, n_windows: int = 5, seed: int = 42) -> pd.DataFrame:
+    """n_windows windows on distinct random cells, each starting 00:00–02:45
+    and lasting 1–2 h, on the historical data's first day (the day the
+    role reader maps every timestamp onto)."""
     rng = np.random.default_rng(seed)
     hist = pd.read_csv(historical_path, usecols=["timestamp", "cell_id"])
     day = pd.Timestamp(hist["timestamp"].min()).normalize()     # the data's reference day
@@ -49,6 +57,7 @@ def generate(historical_path: Path = HISTORICAL_PATH, n_windows: int = 5, seed: 
 
 
 def main():
+    """CLI: generate and write the CSV."""
     parser = argparse.ArgumentParser(description="Generate the planned-maintenance schedule")
     parser.add_argument("--historical", type=Path, default=HISTORICAL_PATH)
     parser.add_argument("--out",        type=Path, default=OUT_PATH)

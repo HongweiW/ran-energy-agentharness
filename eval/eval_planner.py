@@ -7,6 +7,11 @@ returns scored results per scenario.
 Usage:
     from eval.eval_planner import run_planner_eval
     results = run_planner_eval(llm, scenarios)
+
+Role in the blueprint: measures step 2 of the closed loop on its own. It calls
+the production agent.planner.plan() with each scenario's KPI text and tool
+context, exactly as the harness would, so a score change reflects the model
+or the prompt, not a test double. Called by eval/run_evals.py.
 """
 from __future__ import annotations
 
@@ -31,6 +36,10 @@ def run_planner_eval(
     Evaluate the planner on all non-validator scenarios.
 
     Returns a list of per-scenario result dicts.
+
+    One LLM call per scenario. Each dict has the scenario id/tags, ground
+    truth, proposed ids, the raw reply, latency and the score_planner
+    metrics. PASS in the verbose output means F1 >= 0.8 with a valid format.
     """
     planner_scenarios = [s for s in scenarios if not s.is_validator_scenario]
     results = []

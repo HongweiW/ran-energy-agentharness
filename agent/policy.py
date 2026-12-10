@@ -9,6 +9,12 @@ values the harness has always used, so loading no policy changes nothing.
 Deliberately NOT in the policy, and never tuned: fault blocking, the
 digital-twin test, the Validator's veto, and wake actions always being
 allowed. An optimiser rewarded on energy would otherwise learn to weaken them.
+
+Role in the blueprint: agent/context.py reads every threshold from a Policy;
+experiments/tune_policy.py searches SEARCH_SPACE on the mock RSG and writes
+policies/tuned*.yaml with save_policy; the runners load one with --policy and
+record its values in the run metadata, so a result can be tied to the exact
+thresholds that produced it.
 """
 from __future__ import annotations
 
@@ -22,6 +28,8 @@ POLICIES_DIR = Path(__file__).parent.parent / "policies"
 
 @dataclass(frozen=True)
 class Policy:
+    """The tunable thresholds used by agent/context.py. Frozen so a run can't
+    change its own policy mid-way; derive variants with dataclasses.replace."""
     name: str = "default"
     # Awake N1 cells below this PRB % are sleep candidates
     prb_sleep_threshold: float = 12.0
@@ -50,6 +58,7 @@ SEARCH_SPACE: dict[str, tuple[float, float]] = {
 
 
 def tunable_params(policy: Policy) -> dict[str, float]:
+    """Only the tuned numbers (no name), for run metadata and the tuner's trial log."""
     return {k: getattr(policy, k) for k in SEARCH_SPACE}
 
 
@@ -79,6 +88,11 @@ def load_policy(path: str | Path | None) -> Policy:
 
 
 def save_policy(policy: Policy, path: str | Path, meta: dict | None = None) -> None:
+    """Write a policy YAML (used by tune_policy.py for policies/tuned*.yaml).
+
+    meta (e.g. trial count, score, calibration source) is stored under a
+    "meta" key that load_policy accepts and ignores.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = asdict(policy)

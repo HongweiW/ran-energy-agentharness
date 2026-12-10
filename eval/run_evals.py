@@ -12,6 +12,12 @@ To run every eval (this one and discovery) on several models, see
 eval/benchmark.py.
 
 The saved JSON can be compared across models using eval/compare_models.py.
+
+Role in the blueprint: the offline quality gate for the two LLM roles. It
+needs only an LLM endpoint (no RSG), so a candidate model or prompt change can
+be checked in minutes before it is spent on a 96-iteration VIAVI run.
+eval/benchmark.py calls run_evals() once per model and repeat.
+Output: <output>/eval_<run_id>_<model>.json.
 """
 from __future__ import annotations
 
@@ -35,7 +41,8 @@ from eval.scoring import aggregate_planner_scores, aggregate_validator_scores
 
 
 def _model_metadata(llm) -> dict:
-    """Extract model metadata from a ChatOpenAI instance."""
+    """Extract model metadata from a ChatOpenAI instance (saved so a result
+    file says which model and endpoint produced it)."""
     return {
         "model_id":   getattr(llm, "model_name",      "unknown"),
         "api_base":   getattr(llm, "openai_api_base",  "unknown"),
@@ -55,6 +62,9 @@ def run_evals(
     """
     Run the full eval suite and return the result dict.
     Also writes a JSON file to output_dir.
+
+    llm=None builds the default model from .env. The result has "planner"
+    and/or "validator" sections, each with aggregates and per_scenario rows.
     """
     load_dotenv(find_dotenv(), override=True)
     llm = llm or get_llm()
@@ -114,6 +124,7 @@ def run_evals(
 
 
 def main():
+    """CLI wrapper around run_evals()."""
     parser = argparse.ArgumentParser(description="Run the RAN Energy eval suite")
     parser.add_argument("--output",   default="eval/results", help="Directory to save result JSON")
     parser.add_argument("--intent",   default="5 Mbps",       help="Operator QoS intent string")

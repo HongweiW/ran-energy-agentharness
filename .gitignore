@@ -26,6 +26,7 @@ Thumbs.db
 
 # Generated data (regenerate with generators/generate_all.py)
 data/synthetic/
+data/ocudu/
 
 # Experiment outputs
 output/

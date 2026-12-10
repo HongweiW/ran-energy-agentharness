@@ -8,6 +8,17 @@ before QoS degrades — rather than reacting after throughput has already fallen
 Key transitions detected as surges (ue_ratio ≥ 1.5 × current):
     Night  (0.1×) → Early     (1.5×)  at 08:00
     Afternoon (0.5×) → Evening_1 (2.0×) at 18:00
+
+Role in the blueprint: the proactive signal. agent/context.py blocks every
+new sleep while surge_imminent is true and lists the sleeping cells as
+wake_candidates; the harness turns those into wake actions even when the
+Planner returns nothing ("surge-wake-fallback").
+
+NOTE: this tool does not read data/synthetic/traffic_forecast.csv. It
+recomputes the forecast from _TRAFFIC_PROFILES, a copy of the VTZ schedule in
+experiments/common.py that drives the RSG traffic level. The two lists must
+stay identical, or the forecast will warn about surges the simulator never
+produces. The CSV is used only by the data catalog.
 """
 from __future__ import annotations
 
@@ -15,6 +26,8 @@ import pandas as pd
 
 _BASE_UES = 200   # 50 indoor + 150 outdoor at 1.0×, matching common.py
 
+# Daily VTZ traffic schedule: the UE count is _BASE_UES × ue_ratio.
+# Copy of experiments/common._TRAFFIC_PROFILES (see the module NOTE).
 _TRAFFIC_PROFILES = [
     {"name": "Night",      "start_hour":  0, "duration_hours": 8, "ue_ratio": 0.1},
     {"name": "Early",      "start_hour":  8, "duration_hours": 1, "ue_ratio": 1.5},
@@ -27,6 +40,7 @@ _TRAFFIC_PROFILES = [
 
 
 def _get_profile(ts: pd.Timestamp) -> dict:
+    """The schedule entry active at ts's hour (date ignored)."""
     hour = ts.hour
     for p in _TRAFFIC_PROFILES:
         if p["start_hour"] <= hour < p["start_hour"] + p["duration_hours"]:

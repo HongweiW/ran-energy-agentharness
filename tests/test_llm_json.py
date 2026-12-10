@@ -39,11 +39,13 @@ Each action: {"action":"sleep","cell_id":<int>,"reason":"<short reason>"}
 
 
 def test_the_answer_after_the_reasoning_is_read_not_the_brackets_inside_it():
+    """Nemotron's thinking text with brackets no longer hides its real answer."""
     assert _parse_actions(S02) == [] and _is_format_valid(S02)
     assert [a["cell_id"] for a in _parse_actions(SLEEPS)] == [0, 4] and _is_format_valid(SLEEPS)
 
 
 def test_without_a_think_tag_the_last_answer_of_the_right_shape_wins():
+    """Without </think>, drafts and number lists before the final answer are skipped."""
     reply = 'Maybe [3, 7]? Draft: [{"action": "sleep", "cell_id": 3}]. Final:\n' \
             '[{"action": "sleep", "cell_id": 7, "reason": "low"}]'
     assert [a["cell_id"] for a in _parse_actions(reply)] == [7]
@@ -51,6 +53,7 @@ def test_without_a_think_tag_the_last_answer_of_the_right_shape_wins():
 
 
 def test_validator_reads_the_decision_object_not_an_action_inside_it():
+    """A Validator veto is read even when the reasoning quotes single actions first."""
     reply = ('Proposal {"action": "sleep", "cell_id": 2} looks safe.\n</think>\n'
              '{"approved": [{"action": "sleep", "cell_id": 2}], '
              '"rejected": [{"action": "sleep", "cell_id": 5, "reason": "fault"}]}')
@@ -61,12 +64,14 @@ def test_validator_reads_the_decision_object_not_an_action_inside_it():
 
 
 def test_a_reply_cut_off_before_its_answer_is_still_unreadable():
+    """A reply cut off at max_tokens is not mistaken for an answer."""
     cut = 'Thinking about cells [0, 1] ... Each action: {"action":"sleep","cell_id":'
     assert _parse_actions(cut) == [] and not _is_format_valid(cut)
     assert _parse_decision(cut) == {"approved": [], "rejected": []} and not _is_validator_format_valid(cut)
 
 
 def test_discovery_selection_after_reasoning_that_quotes_json():
+    """Discovery reads its final selection, not the format example in its reasoning."""
     reply = ('Format is {"selected": [{"dataset": "<name>"}]}; maybe ["faults"].\n</think>\n'
              '{"selected": [{"dataset": "faults", "reason": "safety"}, '
              '{"dataset": "maintenance_windows", "reason": "on air"}]}')
@@ -74,6 +79,7 @@ def test_discovery_selection_after_reasoning_that_quotes_json():
 
 
 def test_audit_counts_lost_answers_and_vetoes_in_a_run_that_logs_replies():
+    """The parsing audit correctly counts what the old parser lost in a logged run."""
     import json
     import tempfile
     from eval.audit_parsing import audit_run

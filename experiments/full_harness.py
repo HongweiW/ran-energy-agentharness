@@ -18,6 +18,14 @@ Pass --discover to let the Planner choose its own data from the catalog
 
 Run:
     python experiments/full_harness.py --intent "5 Mbps" --iterations 20
+
+Role in the blueprint: the original (non-VTZ) runner for the "Proposed" and
+"Ablation" conditions in the README; run_all.py runs it.
+
+NOTE: each iteration reads its KPIs with get_current_kpis(), a fresh
+simulation that does not replay the accumulated sleep state, so the Planner
+always sees every cell awake. The *_vtzcycle.py variant reads the state via
+sim_test_fn([]) instead.
 """
 from __future__ import annotations
 
@@ -52,6 +60,11 @@ def run(
     policy: Policy | None = None,
     bindings: dict[str, dict] | None = None,
 ) -> list[dict]:
+    """Run the closed loop for n_iterations 15-minute virtual steps.
+
+    Appends each row to run_dir/iterations.jsonl as it goes (when run_dir is
+    given) and returns all rows; main() then rewrites the file with them.
+    """
     llm           = get_llm(model)
     validator_llm = get_validator_llm(validator_model)
     sim_test_fn, sim_apply_fn, _ = make_sim_fns(scenario)
@@ -103,6 +116,7 @@ def run(
 
 
 def main():
+    """CLI: pick tools (or run discovery), name the condition, run, save."""
     load_dotenv(find_dotenv(), override=True)
     apply_job_arguments()
     parser = argparse.ArgumentParser(description="Full agent harness with all tools")

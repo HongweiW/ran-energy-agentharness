@@ -7,6 +7,11 @@ Night / Morning / Evening across 96 iterations.
 
 Run:
     python experiments/baseline_openloop_vtzcycle.py --intent "3 Mbps" --iterations 96
+
+Role in the blueprint: "Baseline B" for the reported VTZ-cycle comparison
+(run_all.sh step 2, run_vtzcycle_job.py). Unlike the non-VTZ version it sees
+the accumulated sleep state, drops no-op actions itself (there is no harness
+to do it) and has a wake fallback, and it supports --resume.
 """
 from __future__ import annotations
 
@@ -32,6 +37,7 @@ from experiments.common import (
     _kpi_to_text_viavi,
 )
 
+# Same prompt and threshold as baseline_openloop.py (kept as separate copies).
 _OPENLOOP_AGGRESSIVE_PROMPT = """\
 You are a 5G RAN energy optimization controller.
 Your goal is to maximise energy savings by putting as many cells to sleep as possible.
@@ -59,6 +65,10 @@ def run(
     model_id: str = "",
     resume: Resume | None = None,
 ) -> list[dict]:
+    """Plan-and-apply over the virtual day; append each row to
+    run_dir/iterations.jsonl and return the rows. Fallbacks when the LLM
+    gives nothing usable: sleep awake cells under 40% N1 PRB, else wake
+    sleeping cells whose N12 PRB is over 60%."""
     llm = get_llm()
     sim_test_fn, sim_apply_fn, set_virtual_ts = make_sim_fns(
         scenario, replay_actions=resume.applied if resume else None)
@@ -183,6 +193,7 @@ def run(
 
 
 def main():
+    """CLI: record run_config.json (or resume) and run."""
     # Load .env first, so LLM_MODEL below is the model get_llm() will use and
     # run_config.json records it
     load_dotenv(find_dotenv(), override=True)
