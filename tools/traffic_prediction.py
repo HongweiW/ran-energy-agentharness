@@ -27,9 +27,15 @@ _BASE_UES = 200   # 50 indoor + 150 outdoor at 1.0×, matching common.py
 
 # Daily traffic schedule: the UE count is _BASE_UES × ue_ratio. The same list
 # experiments/common.py drives the simulator with (tools/traffic_profile.py).
-from tools.traffic_profile import active_profiles as _active_profiles  # noqa: E402
+# FORECAST_PROFILE (an experiment knob, unset normally) makes the forecast
+# assume another profile than the network runs: a forecast that is wrong, as a
+# real one sometimes is (experiments/ops_ab.py uses it to stress deep sleep).
+import os  # noqa: E402
 
-_TRAFFIC_PROFILES = _active_profiles()
+from tools.traffic_profile import active_profiles as _active_profiles, load as _load_profile  # noqa: E402
+
+_TRAFFIC_PROFILES = (_load_profile(os.environ["FORECAST_PROFILE"])["phases"]
+                     if os.getenv("FORECAST_PROFILE", "").strip() else _active_profiles())
 
 
 def _get_profile(ts: pd.Timestamp) -> dict:

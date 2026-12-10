@@ -1,0 +1,172 @@
+"""
+A/B study of the commercial operations layer (agent/ops.py) against the demo.
+
+Runs whole days with the LLM stand-ins (FallbackPlanner / RuleValidator, no
+GPU) through dashboard/launch_run.py, one process per case because the
+traffic profile is fixed at import, and scores every run with
+experiments/ops_report.py.
+
+Cases (each a 96-step day at 5 Mbit/s):
+  matrix   backend (mock, oCUDU fake) × profile (weekday, weekend,
+           stadium_event) × condition:
+             rules        Baseline A, threshold rules
+             full         the demo's full harness
+             full_ops     + all three ops features
+             ops_change   + change control only
+             ops_energy   + energy / sleep depth only
+             ops_verify   + verification / rollback only
+             ops_deep_anytime  full_ops with deep sleep allowed at any hour
+  stress   forecast_wrong: the network runs stadium_event, the forecast
+           expects a weekday (FORECAST_PROFILE): deep sleep meets surges it
+           did not plan for. demand_noise: on the oCUDU fake, each measurement's
+           demand varies ±25 % (1 sigma) around the schedule
+           (OCUDU_DEMAND_NOISE=0.25), which the twin cannot see: the pre-check
+           passes sleeps the network then cannot carry, three seeds.
+
+    python -m experiments.ops_ab [--jobs 16] [--only matrix|stress] [--backends mock ocudu_fake]
+
+Writes output/ops_ab/<stamp>/{runs/, results.json, results.md}.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from agent.ops import OpsConfig  # noqa: E402
+from experiments.ops_report import score  # noqa: E402
+from experiments.reward import load_iterations  # noqa: E402
+
+BACKEND_ENV = {
+    "mock": {"USE_MOCK_RSG": "1"},
+    "ocudu_fake": {"RAN_BACKEND": "ocudu", "OCUDU_FAKE": "1", "HARNESS_DATA_DIR": "data/ocudu",
+                   "OCUDU_SETTLE_S": "0", "OCUDU_WINDOW_S": "0", "OCUDU_UNLOCK_S": "0"},
+    "ocudu_live": {"RAN_BACKEND": "ocudu", "HARNESS_DATA_DIR": "data/ocudu",
+                   "OCUDU_DU_WS": "ws://127.0.0.1:18101", "OCUDU_CUCP_WS": "ws://127.0.0.1:18102"},
+}
+ABLATIONS = {
+    "full_ops":   OpsConfig(),
+    "ops_change": replace(OpsConfig(), name="change", energy_aware=False, deep_sleep=False, verification=False),
+    "ops_energy": replace(OpsConfig(), name="energy", change_control=False, verification=False),
+    "ops_verify": replace(OpsConfig(), name="verify", change_control=False, energy_aware=False,
+                          deep_sleep=False),
+    "ops_nodeep": replace(OpsConfig(), name="nodeep", deep_sleep=False),
+    "ops_deep_anytime": replace(OpsConfig(), name="deep_anytime", deep_sleep_window=(0, 24)),
+}
+CONDITIONS = ["rules", "full", "full_ops", "ops_deep_anytime", "ops_change", "ops_energy", "ops_verify"]
+PROFILES = ["weekday", "weekend", "stadium_event"]
+
+
+def cases(only: str | None, backends: list[str]) -> list[dict]:
+    out = []
+    if only in (None, "matrix"):
+        for b in backends:
+            for prof in PROFILES:
+                for c in CONDITIONS:
+                    out.append({"name": f"{b}__{prof}__{c}", "backend": b, "profile": prof, "condition": c,
+                                "group": "matrix"})
+    if only in (None, "stress"):
+        for b in backends:
+            for c in ["full", "full_ops", "ops_deep_anytime", "ops_nodeep", "ops_energy"]:
+                out.append({"name": f"{b}__forecast_wrong__{c}", "backend": b, "profile": "stadium_event",
+                            "condition": c, "group": "forecast_wrong", "env": {"FORECAST_PROFILE": "weekday"}})
+        if "ocudu_fake" in backends:
+            for seed in (1, 2, 3):
+                for c in ["full", "full_ops", "ops_deep_anytime", "ops_verify", "ops_change"]:
+                    out.append({"name": f"ocudu_fake__demand_noise_s{seed}__{c}", "backend": "ocudu_fake",
+                                "profile": "weekday", "condition": c, "group": "demand_noise",
+                                "env": {"OCUDU_DEMAND_NOISE": "0.25", "OCUDU_DEMAND_SEED": str(seed)}})
+    return out
+
+
+def run_case(case: dict, root: Path, intent: str, iterations: int, llm: str) -> dict:
+    run_dir = root / "runs" / case["name"]
+    env = {**os.environ, **BACKEND_ENV[case["backend"]], **case.get("env", {})}
+    env["TRAFFIC_PROFILE"] = case["profile"]
+    cmd = [sys.executable, str(PROJECT_ROOT / "dashboard" / "launch_run.py"), "--run-dir", str(run_dir),
+           "--intent", intent, "--iterations", str(iterations), "--llm", llm]
+    cond = case["condition"]
+    if cond in ABLATIONS:
+        cfg_path = root / "configs" / f"{cond}.yaml"
+        cmd += ["--condition", "full_ops", "--ops", str(cfg_path)]
+    else:
+        cmd += ["--condition", cond]
+        if cond == "rules":
+            cmd = [c for c in cmd if c not in ("--llm", llm)]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    with open(run_dir / "console.log", "w") as log:
+        rc = subprocess.run(cmd, cwd=PROJECT_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
+    if rc != 0:
+        return {**case, "error": f"exit {rc}, see {run_dir / 'console.log'}"}
+    rows = load_iterations(run_dir)
+    return {**case, **score(rows, float(intent.split()[0]))}
+
+
+COLUMNS = ["kwh_per_day", "eur_per_day", "sleep_fraction", "qos_viol_mean", "avoidable_viol", "hidden_cov_steps",
+           "hidden_qos_steps", "switches", "max_switch_step", "pingpong", "rollbacks", "precheck_rejected",
+           "late_wakes", "deep_cell_h", "reward"]
+
+
+def to_markdown(results: list[dict]) -> str:
+    lines = []
+    for group in dict.fromkeys(r["group"] for r in results):
+        lines.append(f"\n### {group}\n")
+        lines.append("| case | " + " | ".join(COLUMNS) + " |")
+        lines.append("|---|" + "---|" * len(COLUMNS))
+        for r in results:
+            if r["group"] != group:
+                continue
+            if "error" in r:
+                lines.append(f"| {r['name']} | {r['error']} |")
+                continue
+            lines.append(f"| {r['name']} | " + " | ".join(str(r[c]) for c in COLUMNS) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    p.add_argument("--jobs", type=int, default=16)
+    p.add_argument("--only", choices=["matrix", "stress"], default=None)
+    p.add_argument("--backends", nargs="+", default=["mock", "ocudu_fake"], choices=list(BACKEND_ENV))
+    p.add_argument("--conditions", nargs="+", default=None, help="limit the matrix to these conditions")
+    p.add_argument("--profiles", nargs="+", default=None)
+    p.add_argument("--intent", default="5 Mbps")
+    p.add_argument("--iterations", type=int, default=96)
+    p.add_argument("--llm", default="standin", choices=["standin", "env"],
+                   help="env: the LLM in .env / LLM_MODEL (e.g. local vLLM) instead of the stand-ins")
+    p.add_argument("--out", default=None)
+    a = p.parse_args()
+
+    root = Path(a.out) if a.out else PROJECT_ROOT / "output" / "ops_ab" / datetime.now().strftime("%Y%m%d_%H%M%S")
+    (root / "configs").mkdir(parents=True, exist_ok=True)
+    for name, cfg in ABLATIONS.items():
+        (root / "configs" / f"{name}.yaml").write_text(yaml.safe_dump(asdict(cfg), sort_keys=False))
+    todo = cases(a.only, a.backends)
+    if a.conditions:
+        todo = [c for c in todo if c["condition"] in a.conditions]
+    if a.profiles:
+        todo = [c for c in todo if c["profile"] in a.profiles or c["group"] != "matrix"]
+    print(f"{len(todo)} cases -> {root}", flush=True)
+    with ThreadPoolExecutor(a.jobs) as pool:
+        results = list(pool.map(lambda c: run_case(c, root, a.intent, a.iterations, a.llm), todo))
+    for r in results:
+        print(r["name"], r.get("error") or {k: r[k] for k in ("kwh_per_day", "hidden_cov_steps", "max_switch_step",
+                                                               "pingpong", "qos_viol_mean")}, flush=True)
+    (root / "results.json").write_text(json.dumps(results, indent=2))
+    (root / "results.md").write_text(to_markdown(results))
+    print(f"wrote {root / 'results.md'}")
+
+
+if __name__ == "__main__":
+    main()

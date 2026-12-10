@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import time
 
 import pandas as pd
@@ -122,7 +123,7 @@ class LiveSession:
     def run_for(self, duration: str) -> None:
         """Bring the network to the desired state, let it settle, measure."""
         scn, t = self.scn, self.scn.transport
-        users = users_per_cell(scn.topo, _ratio(scn.config), self.desired)
+        users = users_per_cell(scn.topo, _ratio(scn.config) * scn.demand_factor(), self.desired)
         wake = scn.locked - self.desired
         sleep = self.desired - scn.locked
 
@@ -183,8 +184,21 @@ class Scenario:
         self.verify_s = float(os.getenv("OCUDU_VERIFY_S", "20"))
         self.locked = self._read_locked()
         self.twin = TwinScenario(self)
+        # OCUDU_DEMAND_NOISE (an experiment knob, default 0): the demand each
+        # measurement sees is the schedule's × a factor drawn around 1 with this
+        # standard deviation (OCUDU_DEMAND_SEED), as real traffic varies within a
+        # step. The twin predicts from the schedule alone, so a sleep it passes
+        # can still breach (experiments/ops_ab.py uses this to test verification).
+        self.demand_noise = float(os.getenv("OCUDU_DEMAND_NOISE", "0") or 0)
+        self._rng = random.Random(int(os.getenv("OCUDU_DEMAND_SEED", "1")))
         log.info("oCUDU scenario: %d cells (%d sleepable), %s, %d N1 locked at start",
                  len(self.topo.cells), len(self.topo.n1), type(self.transport).__name__, len(self.locked))
+
+    def demand_factor(self) -> float:
+        """This measurement's demand relative to the schedule (1 without noise)."""
+        if self.demand_noise <= 0:
+            return 1.0
+        return min(2.0, max(0.5, self._rng.gauss(1.0, self.demand_noise)))
 
     def _read_locked(self) -> set[str]:
         """N1 cells that are off now (the network outlives the run)."""

@@ -25,6 +25,8 @@ p_deep_w: 20.0                    # ASSUMPTION: RU powered down; use the vendor'
 light_switch_kwh: 0.002           # ASSUMPTION
 deep_switch_kwh: 0.011            # ASSUMPTION: RU boot ~5 min at idle power
 deep_wake_lead_steps: 1           # ASSUMPTION: a deep cell is on air 15 min after its wake
+deep_sleep_window: [22, 7]        # deep sleep only 22:00-07:00, when traffic is predictable;
+                                  # deep cells still asleep at 07:00 drop to light sleep
 
 # 3. Verification and rollback
 verification: true

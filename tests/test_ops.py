@@ -199,3 +199,38 @@ def test_without_ops_the_log_is_unchanged(mock_scenario):
 
     rows = run(mock_scenario, "5 Mbps", 4, llm=FallbackPlanner(), validator_llm=RuleValidator(), verbose=False)
     assert all("ops" not in r for r in rows)
+
+
+# ── regressions found in the A/B study ────────────────────────────────────────
+
+def test_deep_sleep_only_in_its_window():
+    ops = _layer(sleep_entry_steps=1)
+    noon = pd.Timestamp("2026-01-01 13:00")      # Afternoon, 5 h to the evening surge
+    assert _shape(ops, 1, noon, [0]).depth == {0: "light"}
+    ops2 = _layer()
+    ops2.depth = {3: "deep"}
+    _shape(ops2, 1, pd.Timestamp("2026-01-01 07:00"), [], sleeping=[3])
+    assert ops2.depth[3] == "light"              # window over: radio back to standby
+
+
+def test_slow_rise_wakes_against_the_load_at_sleep(monkeypatch):
+    """Each step is < 1.5x the one before, so the harness never sees a surge; the
+    cell asleep since load 0.2 must still be woken before the load passes 0.3."""
+    import tools.traffic_prediction as tp
+    monkeypatch.setattr(tp, "_TRAFFIC_PROFILES", [
+        {"name": "a", "start_hour": 0, "duration_hours": 6, "ue_ratio": 0.2},
+        {"name": "b", "start_hour": 6, "duration_hours": 6, "ue_ratio": 0.28},
+        {"name": "c", "start_hour": 12, "duration_hours": 6, "ue_ratio": 0.39},
+        {"name": "d", "start_hour": 18, "duration_hours": 6, "ue_ratio": 0.55}])
+    ops = _layer()
+    ops.depth, ops.sleep_ratio = {2: "light"}, {2: 0.2}
+    s = _shape(ops, 1, pd.Timestamp("2026-01-01 11:45"), [], sleeping=[2], raw_wake=[])
+    assert s.wake == [2]
+
+
+def test_ramp_with_every_sleeper_forced_does_not_fail():
+    ops = _layer()
+    ops.depth = {0: "light", 1: "light"}
+    s = _shape(ops, 1, pd.Timestamp("2026-01-01 07:30"), [], sleeping=[0, 1], raw_wake=[0, 1],
+               kpis=_kpis(asleep=[0, 1], n12={0: 99.0, 1: 99.0}))
+    assert set(s.forced_wake) == {0, 1} and s.wake == []

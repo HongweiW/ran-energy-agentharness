@@ -49,6 +49,8 @@ def main() -> None:
     p.add_argument("--iterations", type=int, default=96)
     p.add_argument("--llm", default="env", choices=["env", "standin"],
                    help="standin: rule stand-ins for both LLMs (full / full_tuned only)")
+    p.add_argument("--ops", default=None,
+                   help="ops config for full_ops (default policies/ops_commercial.yaml)")
     p.add_argument("--pace", type=float, default=0.0,
                    help="seconds to wait after each logged step, so a fast run can be watched live")
     a = p.parse_args()
@@ -105,7 +107,8 @@ def main() -> None:
             from experiments.tune_policy import FallbackPlanner, RuleValidator
             kwargs = {"llm": FallbackPlanner(), "validator_llm": RuleValidator()}
             config.update(planner="FallbackPlanner", validator="RuleValidator")
-        ops = load_ops(PROJECT_ROOT / "policies" / "ops_commercial.yaml") if a.condition == "full_ops" else None
+        ops = load_ops(a.ops or PROJECT_ROOT / "policies" / "ops_commercial.yaml") \
+            if a.condition == "full_ops" else None
         save_run_config(run_dir, {**config, "policy": policy_path or "default",
                                   **({"ops": config_dict(ops)} if ops else {})})
         run(scenario, a.intent, a.iterations, condition_name=a.condition, run_dir=run_dir,

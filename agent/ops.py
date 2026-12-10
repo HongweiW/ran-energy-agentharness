@@ -83,6 +83,9 @@ class OpsConfig:
     light_switch_kwh: float = 0.002
     deep_switch_kwh: float = 0.011
     deep_wake_lead_steps: int = 1
+    # deep sleep only in this window of hours [start, end), e.g. 22 → 7; the
+    # deep cells still asleep at its end drop to light sleep. [0, 24] = any time
+    deep_sleep_window: tuple = (22, 7)
     # 3. verification and rollback
     verification: bool = True
     coverage_prb_max: float = 85.0        # a sleeping cell's own-sector coverage (N12) cell
@@ -109,6 +112,7 @@ def load_ops(path: str | Path | None) -> OpsConfig | None:
     values = {k: v for k, v in data.items() if k in known}
     values.setdefault("name", Path(path).stem)
     cfg = replace(OpsConfig(), **values)
+    cfg = replace(cfg, deep_sleep_window=tuple(cfg.deep_sleep_window))
     if cfg.coverage_prb_max > 100 or cfg.sector_qos_floor <= 0 or cfg.max_sleep_share_per_step <= 0:
         raise ValueError(f"{path}: coverage_prb_max ≤ 100, sector_qos_floor > 0 and "
                          "max_sleep_share_per_step > 0 are required")
@@ -172,6 +176,8 @@ class OpsLayer:
     shaped: Shaped | None = None
     _record: dict = field(default_factory=dict)
     _late: set = field(default_factory=set)
+    sleep_ratio: dict[int, float] = field(default_factory=dict)   # load ratio when each cell went to sleep
+    _ratio_now: float = 1.0
 
     def __post_init__(self) -> None:
         self.model = self.cfg.power_model()
@@ -212,6 +218,13 @@ class OpsLayer:
         for c in asleep - set(self.depth):
             self.depth[c] = "light"          # asleep before this run, or put to sleep by someone else
         self.warming = {c: s for c, s in self.warming.items() if c in asleep}
+        self.sleep_ratio = {c: r for c, r in self.sleep_ratio.items() if c in asleep}
+        if not self._in_deep_window(self.timestamp):
+            to_light = sorted(c for c, d in self.depth.items() if d == "deep" and c not in self.warming)
+            for c in to_light:          # radio back to standby: on air within a step again
+                self.depth[c] = "light"
+            if to_light:
+                self._record["deep_to_light"] = to_light
         self.quarantine = {c: q for c, q in self.quarantine.items() if q[0] > self.step}
 
         if not (self.cfg.verification and per_site):
@@ -226,16 +239,35 @@ class OpsLayer:
                                         f"{self.step} ({why})")
 
     # ── 2. guidance: change control, depth, stagger ──────────────────────────
-    def _surge_step(self, surge_ratio: float) -> int | None:
-        """Steps until the next surge in the day-long forecast (the harness's own
-        forecast looks 3 steps ahead, too short to ramp wakes up gently)."""
+    def _ratios(self) -> tuple[float, list[float]]:
+        """The forecast load ratio now and at each of the next forecast_horizon_steps
+        steps (the harness's own forecast looks only 3 steps ahead)."""
         from tools.traffic_prediction import query as forecast
-        return forecast(timestamp=self.timestamp, horizon=self.cfg.forecast_horizon_steps,
-                        surge_ratio=surge_ratio)["surge_step"]
+        f = forecast(timestamp=self.timestamp, horizon=self.cfg.forecast_horizon_steps)
+        return f["current"]["ue_ratio"], [s["ue_ratio"] for s in f["forecast"]]
+
+    @staticmethod
+    def _sleep_end(ratios: list[float], base: float, surge_ratio: float) -> int:
+        """Steps from now until the load reaches surge_ratio × base, the load
+        at which a cell put to sleep at `base` must be awake again.
+
+        Measured from the load when the cell went to sleep, not from the
+        current step: the harness's surge test compares neighbouring steps,
+        so a slow rise (weekend: 0.6, 0.8, 1.0...) never counts as a surge
+        and the cells stay asleep until QoS breaks and all wake at once."""
+        for k, r in enumerate(ratios, start=1):
+            if r >= surge_ratio * base:
+                return k
+        return len(ratios) + 1
 
     def _cap(self, n_cells: int) -> int:
         """Most sleeps, or planned wakes, in one step."""
         return max(1, math.ceil(self.cfg.max_sleep_share_per_step * n_cells))
+
+    def _in_deep_window(self, ts: pd.Timestamp) -> bool:
+        start, end = self.cfg.deep_sleep_window
+        h = ts.hour + ts.minute / 60
+        return start <= h < end if start <= end else (h >= start or h < end)
 
     def _lead(self, c: int) -> int:
         return self.model.deep_wake_lead_steps if self.depth.get(c) == "deep" else 0
@@ -248,6 +280,7 @@ class OpsLayer:
         raw = set(raw_sleep)
         for c in cell_ids:
             self.streak[c] = self.streak.get(c, 0) + 1 if c in raw else 0
+        cap = self._cap(len(cell_ids))
 
         held: dict[int, str] = {}
         ok: list[int] = []
@@ -261,27 +294,56 @@ class OpsLayer:
             else:
                 ok.append(c)
 
-        surge = self._surge_step(surge_ratio) if (cfg.energy_aware or cfg.change_control) else None
-        # A wake ramp is due when the cells asleep need all the steps left before
-        # the surge at the planned-wake cap (deep cells their warm-up earlier)
-        asleep = sorted(sleeping - set(self.warming))
-        ramp = False
-        if cfg.change_control and cfg.stagger_surge_wakes and surge and asleep:
-            last = max(surge - 1 - self._lead(c) for c in asleep)
-            ramp = last + 1 <= math.ceil(len(asleep) / self._cap(len(cell_ids)))
-        if cfg.change_control and surge and ok:
-            short = surge - 1 < cfg.min_dwell_steps
-            for c in list(ok):
-                if ramp or short:
-                    held[c] = ("pre-surge wake ramp under way" if ramp else
-                               f"sleep would end within the {cfg.min_dwell_steps}-step dwell (surge in {surge} steps)")
-                    ok.remove(c)
+        now_ratio, ratios = self._ratios()
+        self._ratio_now = now_ratio
+        end_now = self._sleep_end(ratios, now_ratio, surge_ratio)     # a sleep started now ends here
+
+        # Forced wakes: rollbacks, and deep cells whose warm-up is over
+        forced = dict(self.rollback)
+        for c, ready in self.warming.items():
+            if ready <= self.step:
+                forced[c] = "deep warm-up done: back on air"
+
+        # Planned wakes. Each sleeping cell has a deadline: the last step its
+        # wake can be issued to be on air before the load passes surge_ratio ×
+        # its load at sleep (deep cells their warm-up earlier). With change
+        # control, wakes are issued earliest-deadline first, at most `cap` per
+        # step except what can no longer wait (cells due now always go).
+        asleep = [c for c in sorted(sleeping) if c not in self.warming and c not in forced]
+        wake = [c for c in raw_wake if c not in self.warming and c not in forced]
+        deferred: list[int] = []
+        need = 0
+        if cfg.change_control and cfg.stagger_surge_wakes and asleep:
+            dl = {c: self._sleep_end(ratios, self.sleep_ratio.get(c, now_ratio), surge_ratio) - 1 - self._lead(c)
+                  for c in asleep}
+            for d in sorted(set(dl.values())):
+                need = max(need, sum(1 for v in dl.values() if v <= d) - cap * max(d, 0))
+            order = sorted(asleep, key=lambda c: (dl[c], -(n12_prb or {}).get(c, 0.0), c))
+            now = order[:need]
+            self._late = {c for c in now if dl[c] < 0}     # due before its warm-up could end
+            deferred = sorted(c for c in order[need:] if dl[c] < self.cfg.forecast_horizon_steps)  \
+                if need else []
+            wake = sorted(now)
+
+        # Hold new sleeps while a wake ramp runs, or when they would end inside the dwell
+        if cfg.change_control and ok:
+            short = end_now - 1 < cfg.min_dwell_steps
+            if need or short:
+                for c in ok:
+                    held[c] = ("wake ramp under way: no new sleeps" if need else
+                               f"sleep would end within the {cfg.min_dwell_steps}-step dwell "
+                               f"(load × {surge_ratio:g} in {end_now} steps)")
+                ok = []
 
         depth: dict[int, str] = {}
         expected = None
         if cfg.energy_aware and ok:
-            expected = surge - 1 if surge else cfg.forecast_horizon_steps
-            d, savings = choose_depth(self.model, expected, cfg.min_net_saving_kwh)
+            expected = end_now - 1
+            if self._in_deep_window(self.timestamp):
+                d, savings = choose_depth(self.model, expected, cfg.min_net_saving_kwh)
+            else:                       # no deep sleep outside the window: rule its warm-up out
+                d, savings = choose_depth(replace(self.model, deep_wake_lead_steps=10 ** 6), expected,
+                                          cfg.min_net_saving_kwh)
             if d is None:
                 for c in ok:
                     held[c] = f"not worth it: asleep ~{expected * STEP_MINUTES} min saves {max(savings.values()):.3f} kWh"
@@ -290,7 +352,6 @@ class OpsLayer:
                 depth = {c: d for c in ok}
 
         if cfg.change_control and ok:
-            cap = self._cap(len(cell_ids))
             per_site: dict[str, int] = {}
             chosen = []
             for c in sorted(ok, key=lambda c: (utilization.get(c, 0.0), c)):   # coldest first
@@ -304,34 +365,6 @@ class OpsLayer:
                     per_site[site] = per_site.get(site, 0) + 1
             ok = sorted(chosen)
             depth = {c: depth[c] for c in ok if c in depth}
-
-        # Forced wakes: rollbacks, and deep cells whose warm-up is over
-        forced = dict(self.rollback)
-        for c, ready in self.warming.items():
-            if ready <= self.step:
-                forced[c] = "deep warm-up done: back on air"
-
-        # Surge wakes. Without change control: the harness's list, all at once.
-        # With it: a ramp of at most the cap per step, from the day-long
-        # forecast, so each cell is on air before the surge (deep cells their
-        # warm-up earlier); cells whose deadline is now are always included.
-        wake = [c for c in raw_wake if c not in self.warming and c not in forced]
-        deferred: list[int] = []
-        if cfg.change_control and cfg.stagger_surge_wakes and surge and asleep:
-            todo = [c for c in asleep if c not in forced]
-            def deadline(c: int) -> int:
-                return surge - 1 - self._lead(c)
-            order = sorted(todo, key=lambda c: (deadline(c), -(n12_prb or {}).get(c, 0.0), c))
-            must = [c for c in order if deadline(c) <= 0]
-            self._late = {c for c in must if deadline(c) < 0}   # detected too late for the warm-up
-            n_now = len(must)
-            if ramp or wake:
-                last = max(deadline(c) for c in order)
-                n_now = max(n_now, math.ceil(len(order) / (max(last, 0) + 1)),
-                            min(self._cap(len(cell_ids)), len(order)) if ramp else 0)
-            now = must + [c for c in order if c not in must][:max(0, n_now - len(must))]
-            deferred = sorted(set(order) - set(now)) if (ramp or wake) else []
-            wake = sorted(now)
 
         self.shaped = Shaped(sleep=sorted(ok), wake=wake, forced_wake=forced, held=held,
                              wake_deferred=deferred, depth=depth, expected_steps=expected)
@@ -403,10 +436,12 @@ class OpsLayer:
             if a["action"] == "sleep":
                 d = plan.get(c, "light")
                 self.depth[c] = d
+                self.sleep_ratio[c] = self._ratio_now
                 switches[d] = switches.get(d, 0) + 1
             else:
                 self.depth.pop(c, None)
                 self.warming.pop(c, None)
+                self.sleep_ratio.pop(c, None)
         per_site = (state_kpis or {}).get("per_site") or {}
         keys = sorted(per_site)
         asleep_now = {i for i, k in enumerate(keys) if per_site[k].get("n1_sleeping")}
