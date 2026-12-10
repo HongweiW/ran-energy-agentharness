@@ -111,8 +111,12 @@ def _cells(state: dict) -> dict:
             for k, v in (state.get("per_site") or {}).items()}
 
 
-def _power(cells: dict) -> dict:
-    """Modelled RAN power of a step (W): actual and all-awake reference."""
+def _power(cells: dict, ops_energy: dict | None = None, p_deep_w: float = 20.0) -> dict:
+    """Modelled RAN power of a step (W): actual and all-awake reference.
+
+    ops_energy: the step's ops record (agent/ops.py) of a run with the
+    operations layer: its deep sleeping cells draw p_deep_w instead of the
+    light P_SLEEP_W, and cells warming up from deep sleep draw idle power."""
     actual = 0.0
     n_sleep = 0
     for c in cells.values():
@@ -122,7 +126,11 @@ def _power(cells: dict) -> dict:
         else:
             actual += P0_W + LOAD_SLOPE_W * c["n1_prb"] / 100
         actual += P0_W + LOAD_SLOPE_W * c["n12_prb"] / 100
-    return {"ran_w": round(actual, 1), "ran_allon_w": round(actual + n_sleep * (P0_W - P_SLEEP_W), 1)}
+    allon = actual + n_sleep * (P0_W - P_SLEEP_W)
+    if ops_energy:
+        actual -= ops_energy.get("asleep_deep", 0) * (P_SLEEP_W - p_deep_w)
+        actual += ops_energy.get("warming", 0) * (P0_W - P_SLEEP_W)
+    return {"ran_w": round(actual, 1), "ran_allon_w": round(allon, 1)}
 
 
 def _actions(acts: list[dict], keys: list[str]) -> list[dict]:
@@ -189,7 +197,8 @@ def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dic
             "sleepable": len(cells) or 21,
             "cells": cells,
             "pre_cells": _cells(pre) if pre else None,
-            **_power(cells),
+            **_power(cells, (r.get("ops") or {}).get("energy"), (cfg.get("ops") or {}).get("p_deep_w", 20.0)),
+            "ops": r.get("ops"),
             "cpu_w": (extra.get("server_power") or {}).get("cpu_w"),
             "offered_users": extra.get("offered_users"),
             "twin_error": extra.get("twin_error"),

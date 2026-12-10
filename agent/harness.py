@@ -346,7 +346,7 @@ class AgentHarness:
                          for cid, why in sorted(forced.items()) if cid not in have_wake]
             harness_wakes = (set(forced) | set(tool_ctx.get("wake_candidates") or [])
                              | set(static_wake_candidates or []) | set(tool_ctx.get("required_wake") or []))
-            proposed, _ = self.ops.gate_wakes(proposed, harness_wakes)
+            proposed, _ = self.ops.gate_wakes(proposed, harness_wakes, set(static_wake_candidates or []))
 
         # Step 3 — simulate proposed actions (Sim 1)
         sim1_kpis: dict = {}

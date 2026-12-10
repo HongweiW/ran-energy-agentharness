@@ -113,7 +113,7 @@ def test_deep_wake_takes_its_warm_up():
     assert s.depth == {0: "deep"}
     ops.end_step([{"action": "sleep", "cell_id": 0}], _kpis(asleep=[0]), 0.1)
     _shape(ops, 2, NIGHT, [], sleeping=[0])
-    kept, held = ops.gate_wakes([{"action": "wake", "cell_id": 0, "reason": "QoS below intent"}], {0})
+    kept, held = ops.gate_wakes([{"action": "wake", "cell_id": 0, "reason": "QoS below intent"}], {0}, {0})
     assert kept == [] and "warm-up started" in held[0]["reason"]
     rec = ops.end_step([], _kpis(asleep=[0]), 0.1)
     assert rec["late_wakes"] == [0] and rec["energy"]["warming"] == 1 and rec["energy"]["asleep_deep"] == 0

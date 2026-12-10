@@ -371,14 +371,16 @@ class OpsLayer:
         return self.shaped
 
     # ── 3. before Sim 1: wakes take their warm-up; dwell on the Planner's wakes
-    def gate_wakes(self, proposed: list[dict], harness_wakes: set[int]) -> tuple[list[dict], list[dict]]:
+    def gate_wakes(self, proposed: list[dict], harness_wakes: set[int],
+                   urgent: set[int] | None = None) -> tuple[list[dict], list[dict]]:
         """Returns (actions to test and apply now, wakes held back with the reason).
 
         A wake of a deep sleeping cell starts its warm-up instead: the cell
         is woken in the network deep_wake_lead_steps later (as a forced
         wake). A wake the Planner added on its own is held during the dwell
         after the cell's sleep; the harness's wakes (surge, QoS, rollback,
-        must be on air) never are."""
+        must be on air) never are. urgent: cells needed on air now (QoS wake,
+        rollback): a deep one among them is logged as a late wake."""
         kept, held = [], []
         ready = {c for c, s in self.warming.items() if s <= self.step}
         for a in proposed:
@@ -391,7 +393,7 @@ class OpsLayer:
             elif self.depth.get(c) == "deep" and c not in ready and self.model.deep_wake_lead_steps > 0:
                 self.warming[c] = self.step + self.model.deep_wake_lead_steps
                 self._record.setdefault("deep_wakes_started", []).append(c)
-                if c in self._late or not a.get("reason", "").startswith("surge imminent"):
+                if c in self._late or c in (urgent or set()) or c in self.rollback:
                     self._record.setdefault("late_wakes", []).append(c)   # needed now, on air later
                 held.append({**a, "reason": f"deep warm-up started, on air at step {self.warming[c]}"})
             elif c not in harness_wakes and (left := self._dwell_left(c, "sleep")) \
