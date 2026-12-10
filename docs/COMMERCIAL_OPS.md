@@ -110,7 +110,15 @@ The LLM's decision matched the stand-in's in 71–83 of 96 steps; ~7–8 s of LL
 | full | 5.31 | 0.75 | 0/0 | 30 | 6 | 1 | 0 |
 | full_ops | **6.89** | **0.80** | 0/0 | 28 | **2** | 0 | 3 |
 
-LIVE_LLM
+**Live oCUDU with Nemotron (weekday, one sample each):**
+
+| condition | kWh/day | €/day | hidden cov./QoS | switches | max/step | ping-pong | pre-check rejects |
+|---|---|---|---|---|---|---|---|
+| full | 4.68 | 0.62 | 0/0 | 84 | 6 | **53** | 0 |
+| full_ops | **6.85** | **0.79** | 0/0 | 34 | **2** | **0** | 3 |
+
+The same picture as on the mock: with the real LLM on the real stack the demo flaps (53 ping-pongs), the ops layer
+removes it and saves 46 % more energy.
 
 Full tables: `output/ops_ab/{standin_v3,llm_nemotron_ops2,live_standin,live_nemotron}/results.md`.
 
