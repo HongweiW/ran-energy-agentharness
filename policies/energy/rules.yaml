@@ -90,6 +90,21 @@ carrier_sleep:
       when: net.surge_imminent
       label: surge forecast
       doc: No new sleep anywhere when the forecast expects a surge in the next 3 steps.
+    # Per-cell forecast and policy (group per_cell; plan step 6)
+    - id: blk.cell_surge
+      when: cell.surge_imminent
+      group: per_cell
+      label: surge forecast for this cell
+      doc: >-
+        The cell's own forecast expects a surge in the next 3 steps: an event next to its sector, or the
+        network's surge. A local event holds only its own sectors.
+    - id: blk.slow_sector
+      when: cell.throughput_mbps < tp_floor
+      group: per_cell
+      label: sector users under the floor
+      doc: >-
+        The sector's users are already under intent × $throughput_headroom: the network guard, for one
+        sector. Its capacity cell stays on air while the rest of the network may sleep.
     - id: blk.load_shift
       when: not cell.load_shift_safe
       label: load shift
@@ -136,13 +151,15 @@ carrier_sleep:
   # Network guards: when one holds, no cell is a sleep candidate this step.
   guards:
     - id: guard.throughput
-      when: net.throughput_mbps < tp_floor
+      when: net.throughput_mbps < tp_floor and (not $per_cell or net.sector_median_mbps < tp_floor)
       say: >-
         ⚠ THROUGHPUT GUARD: current tp={net.throughput_mbps:.2f} Mbps < intent×{$throughput_headroom:g}
         ({tp_floor:.2f} Mbps) — all sleep candidates suppressed; focus on waking cells or holding state.
       doc: >-
         Users are near or below intent. Low-PRB cells then are an artefact of users shedding to
-        neighbours, and sleeping them makes the congestion worse.
+        neighbours, and sleeping them makes the congestion worse. With $per_cell, only when the shortfall
+        is not local: the median sector is under the floor too. A local one holds its own sectors
+        (blk.slow_sector).
 
   # The candidates as a set: each passed the load-shift check alone, but the
   # load of several sleeping cells onto one neighbour adds up. Kept lowest
@@ -161,6 +178,11 @@ carrier_sleep:
       when: cell.asleep and net.surge_imminent
       as: planned
       say: "Sleeping, surge in t+{net.surge_step}"
+    - id: wake.cell_surge
+      when: cell.asleep and cell.surge_imminent
+      as: planned
+      group: per_cell
+      say: Sleeping, surge forecast for this cell
     - id: wake.certified
       when: cell.asleep and cell.must_be_on_air
       as: required

@@ -101,6 +101,51 @@ def user_metrics(rows: list[dict], intent: float, service_path: str | Path | Non
     return out
 
 
+# The rules that hold or wake a cell for a surge or a throughput shortfall (rule_hits ids)
+SCOPE_RULES = ("blk.surge", "blk.cell_surge", "blk.slow_sector", "wake.surge", "wake.cell_surge",
+               "cc.wake_ramp", "cc.short_sleep")
+
+
+def event_window(profile: dict) -> tuple[list[int], list[int]]:
+    """(cells, steps) of a profile's local schedules (tools/traffic_profile.py): the steps of the hours
+    where a local schedule differs from the network's; ([], []) without."""
+    from tools.traffic_profile import local_multipliers
+    hours = [h for h in range(24) if local_multipliers(h, profile)]
+    if not hours:
+        return [], []
+    cells = sorted({c for lo in profile.get("local") or [] for c in lo["cells"]})
+    return cells, sorted(s for h in hours for s in range(h * 4, h * 4 + 4))
+
+
+def local_event(rows: list[dict], cells: list[int], steps: list[int], intent: float, lead_steps: int = 4) -> dict:
+    """What a local event did over its steps (plan step 6): the cells a surge or throughput rule held
+    or woke, or that were woken at all, in the event or the lead_steps before it (event_cells), those
+    outside the event's own (event_others), the steps the network guard held every cell, sector-steps
+    of the event's cells under intent and asleep."""
+    touched: set[int] = set()
+    guard = viol = asleep = 0
+    for i in range(max(0, steps[0] - lead_steps), steps[0]) if steps else ():    # the wakes ahead of it
+        if i < len(rows):
+            touched |= {a["cell_id"] for a in rows[i].get("approved_actions", []) if a["action"] == "wake"}
+    for i in steps:
+        if i >= len(rows):
+            break
+        r = rows[i]
+        hits = (r.get("tool_blocks") or {}).get("rule_hits") or {}
+        guard += bool(hits.get("guard.throughput"))
+        for rid in SCOPE_RULES:
+            touched |= set(hits.get(rid) or [])
+        touched |= {a["cell_id"] for a in r.get("approved_actions", []) if a["action"] == "wake"}
+        per_site = (r.get("pre_kpis") or {}).get("per_site") or {}
+        keys = sorted(per_site)
+        for c in cells:
+            k = per_site[keys[c]] if c < len(keys) else {}
+            asleep += bool(k.get("n1_sleeping"))
+            viol += bool(k.get("ue_reports")) and k.get("avg_qos", intent) < intent
+    return {"event_cells": sorted(touched), "event_others": sorted(touched - set(cells)),
+            "event_guard_steps": guard, "event_sector_viol": viol, "event_cells_asleep": asleep}
+
+
 def score(rows: list[dict], intent: float, service_path: str | Path | None = None) -> dict:
     """The commercial metrics of one run's iterations."""
     m = episode_metrics(rows, intent)

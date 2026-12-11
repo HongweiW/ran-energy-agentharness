@@ -1,0 +1,2 @@
+# The per-cell forecast and policy (plan step 6): --policy policies/per_cell.yaml
+per_cell: true

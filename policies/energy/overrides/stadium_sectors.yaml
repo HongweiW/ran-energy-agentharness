@@ -1,0 +1,15 @@
+# Per-sector overrides (plan step 6): parameter values for some sectors only.
+# Off as shipped (enabled: false). Turn it on to treat the sectors next to the
+# stadium as volatile: on every day, not only on match days, so it costs energy
+# there; the calendar (profiles/*.yaml `local`) already wakes them for a match.
+name: stadium sectors
+doc: >-
+  The two sectors facing the stadium (profiles/stadium_local.yaml): crowds arrive faster than the
+  network's schedule says. A smaller rise counts as a surge, and the capacity cell sleeps only when
+  nearly empty.
+sectors: [gNB02/C2, gNB02/C3, S2/C2, S2/C3]     # mock / VIAVI names, then oCUDU's; others are ignored
+params:
+  surge_ratio: 1.2
+  prb_sleep_threshold: 5.0
+group: per_cell
+enabled: false

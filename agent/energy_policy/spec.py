@@ -121,6 +121,18 @@ class Stage:
     rules: tuple                 # ((id, doc), ...)
 
 
+@dataclass(frozen=True)
+class Override:
+    """One file of overrides/ (plan step 6): parameter values for some sectors."""
+    name: str
+    sectors: tuple
+    params: dict
+    group: str | None
+    enabled: bool
+    doc: str
+    source: str
+
+
 @dataclass
 class Spec:
     """The policy folder, loaded and checked."""
@@ -144,6 +156,8 @@ class Spec:
     cl_allow: list = field(default_factory=list)
     cl_block: list = field(default_factory=list)
     cl_restore: list = field(default_factory=list)
+    # overrides/ (plan step 6): per-sector parameter values, in file order
+    overrides: list = field(default_factory=list)
 
     # ── values ──────────────────────────────────────────────────────────────
     def defaults(self) -> dict[str, Any]:
@@ -162,6 +176,17 @@ class Spec:
         return replace(self, enter=on(self.enter), block=on(self.block), guards=on(self.guards),
                        exits=on(self.exits), cl_allow=on(self.cl_allow), cl_block=on(self.cl_block),
                        cl_restore=on(self.cl_restore))
+
+    def cell_params(self, values: dict[str, Any], sector: str | None) -> dict[str, Any] | None:
+        """The parameter values for one sector (its per_site key, e.g. gNB02/C2): `values` with every
+        enabled override naming it applied in file order, an override with a group only while its
+        switch is on; None when none applies (the network's values hold)."""
+        out = None
+        for o in self.overrides:
+            if (sector in o.sectors and o.enabled
+                    and (o.group is None or values.get(o.group, self.params[o.group].value))):
+                out = {**(out or values), **o.params}
+        return out
 
     def all_rules(self) -> tuple:
         """Every condition rule: carrier_sleep's, then capacity_levers'."""
@@ -533,13 +558,66 @@ def load_spec(folder: str | Path | None = None) -> Spec:
             not isinstance(v, (int, float)) or v < 0 for v in pen.values()):
         errors.append("objective.yaml: penalties must be qos_weight and switch_weight, both ≥ 0")
 
+    overrides = _overrides(folder, params, errors)
+    raw["overrides"] = {o.source: {"sectors": list(o.sectors), "params": o.params, "group": o.group,
+                                   "enabled": o.enabled} for o in overrides}
+
     if errors:
         raise PolicyError("\n".join(errors))
     spec = Spec(folder, raw, params, constraints, inputs, derived, sections["enter"], sections["block"],
                 sections["guards"], together, sections["exit"], stages, guardrails, levers, obj, ids,
-                cl_allow=cl["allow"], cl_block=cl["block"], cl_restore=cl["restore"])
+                cl_allow=cl["allow"], cl_block=cl["block"], cl_restore=cl["restore"], overrides=overrides)
     spec.check_values(spec.defaults(), "parameters.yaml")
+    for o in overrides:
+        spec.check_values({**spec.defaults(), **o.params}, f"overrides/{o.source}")
     return spec
+
+
+# Parameters an override may set: numbers the cell rules or the per-cell forecast read. A switch
+# (bool) or a window cannot differ per sector: the rules a switch turns on are the network's.
+def _overrides(folder: Path, params: dict, errors: list[str]) -> list[Override]:
+    """overrides/*.yaml, in name order. Each file:
+        name: stadium sectors
+        doc: why
+        sectors: [gNB02/C2, gNB02/C3]     # per_site keys; one the backend does not have is ignored
+        params: {prb_sleep_threshold: 5.0, surge_ratio: 1.2}
+        group: per_cell                    # optional: only while this switch is on
+        enabled: true                      # optional, default true
+    """
+    out = []
+    for path in sorted((folder / "overrides").glob("*.yaml")):
+        where = f"overrides/{path.name}"
+        try:
+            d = yaml.safe_load(path.read_text()) or {}
+        except yaml.YAMLError as e:
+            errors.append(f"{where}: not valid YAML: {e}")
+            continue
+        unknown = set(d) - {"name", "doc", "sectors", "params", "group", "enabled"}
+        if unknown:
+            errors.append(f"{where}: unknown keys {sorted(unknown)}")
+        sectors = d.get("sectors") or []
+        if not isinstance(sectors, list) or not sectors or not all(isinstance(x, str) for x in sectors):
+            errors.append(f"{where}: sectors must be a list of sector names (per_site keys, e.g. gNB02/C2)")
+        vals = d.get("params") or {}
+        if not isinstance(vals, dict) or not vals:
+            errors.append(f"{where}: params must map parameter names to values")
+            vals = {}
+        for n, v in vals.items():
+            if n not in params:
+                errors.append(f"{where}: unknown parameter {n}")
+            elif params[n].kind in ("bool", "window"):
+                errors.append(f"{where}: {n} is a {params[n].kind}: it cannot differ per sector")
+            else:
+                errors += _bound_errors(params[n], v, where)
+        group = d.get("group")
+        if group is not None and (group not in params or params[group].kind != "bool"):
+            errors.append(f"{where}: group {group!r} must name a true/false parameter in parameters.yaml")
+        if not isinstance(d.get("enabled", True), bool):
+            errors.append(f"{where}: enabled must be true or false")
+        out.append(Override(str(d.get("name") or path.stem), tuple(sectors if isinstance(sectors, list) else ()),
+                            dict(vals), group, bool(d.get("enabled", True)), " ".join(str(d.get("doc", "")).split()),
+                            path.name))
+    return out
 
 
 @lru_cache(maxsize=1)

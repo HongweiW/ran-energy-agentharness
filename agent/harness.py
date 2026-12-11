@@ -176,6 +176,24 @@ class IterationResult:
 
 # ── Harness ───────────────────────────────────────────────────────────────────
 
+def scope_qos_wakes(cands: list[int] | None, kpi_cells: dict[int, dict] | None,
+                    intent_mbps: float) -> list[int] | None:
+    """The reactive QoS wake candidates ($per_cell, plan step 6): all of them when the shortfall is
+    network-wide (the median sector's users under intent) or the backend reports no users per sector;
+    else only the cells whose own sector's users are under intent."""
+    if not cands or not kpi_cells:
+        return cands
+    measured = {c: float(k["avg_qos"]) for c, k in kpi_cells.items() if k and k.get("ue_reports")}
+    if not measured:
+        return cands
+    vals = sorted(measured.values())
+    mid = len(vals) // 2
+    median = vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2
+    if median < intent_mbps:
+        return cands
+    return [c for c in cands if measured.get(c, intent_mbps) < intent_mbps]
+
+
 class AgentHarness:
     """The dual-LLM closed loop for one experiment run.
 
@@ -233,6 +251,13 @@ class AgentHarness:
         # system prompts rendered with them (agent/prompts)
         self.spec                   = default_spec()
         self.params                 = params_for(self.policy, ops, self.spec)
+        # The per-cell forecast ($per_cell, plan step 6): one per run, it tracks its own error
+        self.cell_forecaster = None
+        if self.params.get("per_cell"):
+            from tools.traffic_prediction import CellForecaster
+            self.cell_forecaster = CellForecaster(band=float(self.params["forecast_band"]),
+                                                  tol=float(self.params["forecast_tol"]),
+                                                  window=int(self.params["forecast_window"]))
         # With the capacity levers on ($multi_lever), the lever prompts (planner.v3, validator.v2)
         levers_on = bool(self.params.get("multi_lever"))
         if planner_system_prompt is None:
@@ -283,12 +308,18 @@ class AgentHarness:
         # Ops layer: verify the new measurement (rollbacks) before deciding
         if self.ops:
             self.ops.begin_step(iteration, timestamp, pre_kpis, sleeping_cell_ids or [])
-        n12 = kpi_cells = None
+        n12 = kpi_cells = names = None
         if pre_kpis and pre_kpis.get("per_site"):
             kpi_cells = {j: v for j, (_, v) in enumerate(sorted(pre_kpis["per_site"].items()))}
+            names = dict(enumerate(sorted(pre_kpis["per_site"])))     # sector names, for the overrides
             n12 = {j: v["n12_prb"] for j, v in kpi_cells.items()}
             # a cell a capacity lever cut: its load as a share of the full carrier (inputs.yaml n1.prb)
             current_utilization = full_carrier_load(current_utilization, kpi_cells)
+        if self.cell_forecaster is not None:
+            self.cell_forecaster.observe(timestamp, (pre_kpis or {}).get("ue_reports"))
+            # The reactive QoS wakes, scoped ($per_cell): when the shortfall is local (the median
+            # sector meets the intent), only the sleeping cells of the slow sectors
+            static_wake_candidates = scope_qos_wakes(static_wake_candidates, kpi_cells, intent_mbps)
 
         # Step 1 — assemble tool context
         tool_ctx, tool_block = assemble(
@@ -304,6 +335,8 @@ class AgentHarness:
             ops=self.ops,
             n12_prb=n12,
             kpi_cells=kpi_cells,
+            forecaster=self.cell_forecaster,
+            names=names,
         )
 
         # Step 2 — planner proposes actions (unless the circuit breaker is open)

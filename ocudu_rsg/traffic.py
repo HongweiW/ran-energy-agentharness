@@ -20,8 +20,12 @@ import math
 from ocudu_rsg.topology import Topology
 
 
-def users_per_cell(topo: Topology, ratio: float, sleeping: set[str]) -> dict[str, float]:
+def users_per_cell(topo: Topology, ratio: float, sleeping: set[str],
+                   sector_mult: dict[int, float] | None = None) -> dict[str, float]:
     """Users each cell serves at this traffic ratio with these N1 cells asleep.
+
+    sector_mult: {sector index: its load / the network's} for the sectors of a
+    local schedule (tools/traffic_profile.py, plan step 6).
 
     A sector's users split n1_share / (1 - n1_share) between its N1 and N12
     cell. A sleeping N1 cell's users follow topology.shift(): to the listed N1
@@ -33,7 +37,7 @@ def users_per_cell(topo: Topology, ratio: float, sleeping: set[str]) -> dict[str
     n1 = {c.sector_idx: c for c in topo.n1}
     n12 = {c.sector_idx: c for c in topo.n12}
     for s, w in enumerate(topo.sector_weights):
-        users = topo.users_per_sector * (w / mean_w) * ratio
+        users = topo.users_per_sector * (w / mean_w) * ratio * (sector_mult or {}).get(s, 1.0)
         out[n12[s].name] += users * (1 - topo.n1_share)
         cap_users = users * topo.n1_share
         if n1[s].name not in sleeping:

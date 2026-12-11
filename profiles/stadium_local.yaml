@@ -1,0 +1,27 @@
+name: Stadium (local)
+description: >-
+  A weekday with an afternoon match at a stadium next to cells 4 and 5: their load rises to 5x the network's
+  (2.5x the morning peak) from 14:00 to 16:00, while the rest of the network follows the weekday schedule.
+  Plan step 6: a per-cell forecast and policy should wake and hold only the cells around the stadium.
+phases:
+  - {name: Night,      start_hour: 0,  duration_hours: 8, ue_ratio: 0.1}
+  - {name: Early,      start_hour: 8,  duration_hours: 1, ue_ratio: 1.5}
+  - {name: Morning,    start_hour: 9,  duration_hours: 4, ue_ratio: 1.0}
+  - {name: Afternoon,  start_hour: 13, duration_hours: 5, ue_ratio: 0.5}
+  - {name: Evening_1,  start_hour: 18, duration_hours: 2, ue_ratio: 2.0}
+  - {name: Evening_2,  start_hour: 20, duration_hours: 2, ue_ratio: 1.0}
+  - {name: Late Night, start_hour: 22, duration_hours: 2, ue_ratio: 0.1}
+local:
+  - name: Stadium
+    cells: [4, 5]
+    phases:
+      - {name: Night,      start_hour: 0,  duration_hours: 8, ue_ratio: 0.1}
+      - {name: Early,      start_hour: 8,  duration_hours: 1, ue_ratio: 1.5}
+      - {name: Morning,    start_hour: 9,  duration_hours: 4, ue_ratio: 1.0}
+      - {name: Arrivals,   start_hour: 13, duration_hours: 1, ue_ratio: 1.5}
+      - {name: Match,      start_hour: 14, duration_hours: 2, ue_ratio: 2.5}
+      - {name: Departures, start_hour: 16, duration_hours: 1, ue_ratio: 1.5}
+      - {name: Afternoon,  start_hour: 17, duration_hours: 1, ue_ratio: 0.5}
+      - {name: Evening_1,  start_hour: 18, duration_hours: 2, ue_ratio: 2.0}
+      - {name: Evening_2,  start_hour: 20, duration_hours: 2, ue_ratio: 1.0}
+      - {name: Late Night, start_hour: 22, duration_hours: 2, ue_ratio: 0.1}

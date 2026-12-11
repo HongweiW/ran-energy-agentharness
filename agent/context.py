@@ -76,6 +76,8 @@ def assemble(
     n12_prb: dict[int, float] | None = None,
     spec: Spec | None = None,
     kpi_cells: dict[int, dict] | None = None,
+    forecaster=None,
+    names: dict[int, str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """
     Build the tool context for one cycle.
@@ -96,6 +98,11 @@ def assemble(
     measurement per cell ({cell_id: per_site entry of the KPIs}), for the
     users / uplink / weakest-user inputs; while $user_aware is on, the service
     mix (tools/service_mix.py) is read too and logged as ctx["service_mix"].
+    forecaster (a tools/traffic_prediction.CellForecaster, the harness's) gives
+    each cell its own forecast while $per_cell is on and the forecast tool is:
+    ctx["cell_forecast"] for the rules, and the ops layer's sleep lengths and
+    depths per cell (plan step 6). names ({cell_id: sector name, the per_site
+    key}) selects each cell's overrides (policies/energy/overrides/).
 
     ops (an agent/ops.OpsLayer, optional) shapes the guidance: it holds back
     sleep candidates (hysteresis, dwell, quarantine, rate limit, energy),
@@ -224,6 +231,27 @@ def assemble(
     if enabled_tools or bindings:
         spec = spec or default_spec()
         params = params_for(policy, spec=spec)
+        if params.get("per_cell") and forecaster is not None and "traffic_forecast" in enabled_tools:
+            own = {c: spec.cell_params(params, (names or {}).get(c)) for c in cell_ids} if spec.overrides else {}
+            by_cell = {c: float(p["surge_ratio"]) for c, p in own.items() if p and "surge_ratio" in p}
+            ctx["cell_forecast"] = forecaster.query(timestamp, cell_ids, horizon=3, surge_ratio=policy.surge_ratio,
+                                                    surge_ratio_by_cell=by_cell)
+            local = {c: f for c, f in ctx["cell_forecast"].items() if f["local"]}
+            if local:
+                lines.append("**Local forecast (cells on their own schedule):**")
+                for c, f in sorted(local.items()):
+                    path = " → ".join(f"{r}×" for r in f["p50"])
+                    surge = f"  ⚠ SURGE in {f['surge_step']} step(s)" if f["surge_step"] else ""
+                    lines.append(f"  Cell {c} ({f['profile']}): now {f['now']}× → {path}{surge}")
+                lines.append("")
+            if ops is not None:
+                h = ops.cfg.forecast_horizon_steps
+                ops.forecast_cells = {c: (f["now"], f["p50"], f["p90"], f["confident"],
+                                          by_cell.get(c, policy.surge_ratio)) for c, f in
+                                      forecaster.query(timestamp, cell_ids, horizon=h, surge_ratio=policy.surge_ratio,
+                                                       surge_ratio_by_cell=by_cell).items()}
+        elif ops is not None:
+            ops.forecast_cells = None
         service = None
         if params.get("user_aware"):
             service = service_mix_query(timestamp)
@@ -232,7 +260,7 @@ def assemble(
                             sleeping=sleeping_cell_ids, n12_prb=n12_prb, enabled_tools=enabled_tools,
                             tool_data=ctx, role_blocked=role_blocked if bindings else None,
                             throughput_mbps=current_throughput_mbps, intent_mbps=intent_mbps,
-                            kpi_cells=kpi_cells, service=service)
+                            kpi_cells=kpi_cells, service=service, names=names)
         out = evaluate(spec, state, params)
         sleep_candidates, wake_candidates = out.candidates, out.planned_wake
         ctx["sleep_candidates"] = sleep_candidates
@@ -296,6 +324,11 @@ def assemble(
         ctx["tool_blocks"] = {
             "fault_blocked":        out.blocked.get("blk.fault", []),
             "forecast_blocked":     out.blocked.get("blk.surge", []),
+            **({"cell_surge": {str(c): f["surge_step"] for c, f in sorted(ctx["cell_forecast"].items())
+                               if f["surge_step"] is not None},
+                "forecast_confident": next(iter(ctx["cell_forecast"].values()), {}).get("confident"),
+                "forecast_error": next(iter(ctx["cell_forecast"].values()), {}).get("error")}
+               if ctx.get("cell_forecast") else {}),
             "interference_blocked": out.blocked.get("blk.load_shift", []),
             "interference_joint_blocked": sorted(out.together.get("set.load_shift", {})),
             "throughput_blocked":   "guard.throughput" in out.guards,

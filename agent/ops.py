@@ -198,6 +198,11 @@ class OpsLayer:
     # failed the pre-check (no new cut until the step given)
     lever_change: dict[int, int] = field(default_factory=dict)
     lever_hold: dict[int, tuple[int, str]] = field(default_factory=dict)
+    # per-cell forecast (plan step 6, $per_cell): {cell: (ratio now, p50 ratios, p90 ratios, confident,
+    # surge ratio: the network's or its sector's override)}
+    # for the next forecast_horizon_steps, set by agent/context.assemble each step; None = network-wide
+    forecast_cells: dict | None = None
+    _ratio_cell: dict[int, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.model = self.cfg.power_model()
@@ -333,6 +338,18 @@ class OpsLayer:
         now_ratio, ratios = self._ratios()
         self._ratio_now = now_ratio
         end_now = self._sleep_end(ratios, now_ratio, surge_ratio)     # a sleep started now ends here
+        # Per cell ($per_cell): each cell's own forecast; a cell on the network's schedule gets the same
+        fc = self.forecast_cells
+
+        def path(c: int) -> tuple[float, list[float]]:
+            return (fc[c][0], fc[c][1]) if fc and c in fc else (now_ratio, ratios)
+
+        def sr(c: int) -> float:
+            return fc[c][4] if fc and c in fc else surge_ratio
+
+        def end_of(c: int) -> int:
+            return self._sleep_end(path(c)[1], path(c)[0], sr(c))
+        self._ratio_cell = {c: path(c)[0] for c in cell_ids} if fc else {}
 
         # Forced wakes: rollbacks, and deep cells whose warm-up is over
         forced = dict(self.rollback)
@@ -351,8 +368,8 @@ class OpsLayer:
         deferred: list[int] = []
         need = 0
         if cfg.change_control and cfg.stagger_surge_wakes and asleep:
-            dl = {c: self._sleep_end(ratios, self.sleep_ratio.get(c, now_ratio), surge_ratio) - 1 - self._lead(c)
-                  for c in asleep}
+            dl = {c: self._sleep_end(path(c)[1], self.sleep_ratio.get(c, path(c)[0]), sr(c)) - 1
+                  - self._lead(c) for c in asleep}
             for d in sorted(set(dl.values())):
                 need = max(need, sum(1 for v in dl.values() if v <= d) - cap * max(d, 0))
             order = sorted(asleep, key=lambda c: (dl[c], -(n12_prb or {}).get(c, 0.0), c))
@@ -362,8 +379,21 @@ class OpsLayer:
                 if need else []
             wake = sorted(now)
 
-        # Hold new sleeps while a wake ramp runs, or when they would end inside the dwell
-        if cfg.change_control and ok:
+        # Hold new sleeps while a wake ramp runs, or when they would end inside the dwell. Per cell:
+        # the ramp holds the sites it wakes cells at, and each cell's own sleep end counts
+        if cfg.change_control and ok and fc:
+            ramp_sites = {self._site(c) for c in wake + deferred} if need else set()
+            keep = []
+            for c in ok:
+                if self._site(c) in ramp_sites:
+                    hold(c, "cc.wake_ramp", f"wake ramp under way at {self._site(c)}: no new sleeps there")
+                elif end_of(c) - 1 < cfg.min_dwell_steps:
+                    hold(c, "cc.short_sleep", f"sleep would end within the {cfg.min_dwell_steps}-step dwell "
+                                              f"(this cell's load × {sr(c):g} in {end_of(c)} steps)")
+                else:
+                    keep.append(c)
+            ok = keep
+        elif cfg.change_control and ok:
             short = end_now - 1 < cfg.min_dwell_steps
             if need or short:
                 for c in ok:
@@ -376,7 +406,28 @@ class OpsLayer:
 
         depth: dict[int, str] = {}
         expected = None
-        if cfg.energy_aware and ok:
+        if cfg.energy_aware and ok and fc:
+            expected = end_now - 1
+            light_only = replace(self.model, deep_wake_lead_steps=10 ** 6)
+            for c in list(ok):
+                exp_c = end_of(c) - 1
+                d = None
+                # deep only in the window, while the forecast is confident, and if it pays off even
+                # when the load follows the forecast's p90 (the sleep may end sooner)
+                if self._in_deep_window(self.timestamp) and (c not in fc or fc[c][3]):
+                    p90 = fc[c][2] if c in fc else ratios
+                    d, _ = choose_depth(self.model, self._sleep_end(p90, path(c)[0], sr(c)) - 1,
+                                        cfg.min_net_saving_kwh)
+                    d = d if d == "deep" else None
+                if d is None:
+                    d, savings = choose_depth(light_only, exp_c, cfg.min_net_saving_kwh)
+                if d is None:
+                    hold(c, "depth.not_worth",
+                         f"not worth it: asleep ~{exp_c * STEP_MINUTES} min saves {max(savings.values()):.3f} kWh")
+                    ok.remove(c)
+                else:
+                    depth[c] = d
+        elif cfg.energy_aware and ok:
             expected = end_now - 1
             if self._in_deep_window(self.timestamp):
                 d, savings = choose_depth(self.model, expected, cfg.min_net_saving_kwh)
@@ -518,7 +569,7 @@ class OpsLayer:
             if a["action"] == "sleep":
                 d = plan.get(c, "light")
                 self.depth[c] = d
-                self.sleep_ratio[c] = self._ratio_now
+                self.sleep_ratio[c] = self._ratio_cell.get(c, self._ratio_now)
                 switches[d] = switches.get(d, 0) + 1
             else:
                 self.depth.pop(c, None)

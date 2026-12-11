@@ -164,6 +164,34 @@ parameters:
     bounds: [0.0, 60.0]
     doc: The solver changes a cell's option only for at least this many watts more saving.
 
+  # ── Per-cell forecast and policy (plan step 6) ────────────────────────────
+  per_cell:
+    value: false
+    doc: >-
+      Switches on the per-cell forecast (tools/traffic_prediction.CellForecaster) and what reads it: the
+      rules of group per_cell (a surge forecast for one cell blocks and wakes that cell only; a sector whose
+      users are under the floor keeps its capacity cell), the throughput guard scoped to a shortfall that is
+      not local, the reactive QoS wakes scoped to the slow sectors, and in the ops layer each cell's own
+      forecast for its sleep length, wake deadline and depth, with deep sleep only while the forecast is
+      confident. Off: one network-wide forecast, as before step 6. For one run: --policy policies/per_cell.yaml.
+  forecast_band:
+    value: 0.2
+    unit: "× p50"
+    bounds: [0.0, 1.0]
+    doc: The per-cell forecast's p10 / p90 lie this far below / above its p50, before the tracking error widens them.
+  forecast_tol:
+    value: 0.25
+    unit: "× change"
+    bounds: [0.05, 2.0]
+    doc: >-
+      The forecast is confident while every step's measured change in users stayed within a factor
+      (1 + this) of the forecast's change, over the last $forecast_window steps. Deep sleep needs it.
+  forecast_window:
+    value: 8
+    unit: steps
+    bounds: [2, 32]
+    doc: How many past steps the forecast's confidence looks at.
+
   # ── Change control (agent/ops.py, stage change_control) ───────────────────
   sleep_entry_steps:
     value: 2

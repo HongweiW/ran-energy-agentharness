@@ -119,6 +119,15 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
    # apart (off by default; mock and oCUDU only): policies/energy/README.md "Capacity levers"
    USE_MOCK_RSG=1 python experiments/full_harness_vtzcycle.py --intent "5 Mbps" --policy policies/multi_lever.yaml
    python -m experiments.ops_ab --conditions full_ops multi_lever
+
+   # Per-cell forecast and policy: a surge or a slow sector holds and wakes its
+   # own cells, not the network; deep sleep needs a confident forecast; per-sector
+   # overrides in policies/energy/overrides/ (off by default): policies/energy/README.md
+   # "Per-cell forecast and policy". stadium_local: a match next to two sectors only
+   TRAFFIC_PROFILE=stadium_local USE_MOCK_RSG=1 python experiments/full_harness_vtzcycle.py \
+       --intent "5 Mbps" --policy policies/per_cell.yaml
+   python -m experiments.ops_ab --conditions full_ops per_cell --profiles stadium_local
+   python -m agent.energy_policy learn output/<run>        # propose overrides for troubled sectors
    ```
 
 ### Local

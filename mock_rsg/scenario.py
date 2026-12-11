@@ -212,7 +212,8 @@ def calibrated_throughput(profile: dict, n_sleeping: int, sleeping_key: str | No
 class MockSimulation:
     """Single simulation session — one-shot: start → commands → run_for → query → finish."""
 
-    def __init__(self, sim_id: str, n_ues: int, calibrated: dict | None = None) -> None:
+    def __init__(self, sim_id: str, n_ues: int, calibrated: dict | None = None,
+                 multipliers: dict[int, float] | None = None, calibration: dict | None = None) -> None:
         """calibrated is one traffic level of the calibration file (or None).
         The RNG is seeded with sim_id, so a rerun of the same sequence of
         simulations gives the same numbers."""
@@ -220,6 +221,9 @@ class MockSimulation:
         self._cal      = calibrated             # calibrated traffic level, or None
         self._sleeping: set[str] = set()   # N1 cell names currently off
         self._caps: dict[str, float] = {}  # capacity levers: N1 cell name -> share of the carrier (< 1)
+        # local schedules (plan step 6): N1 index -> its load / the network's (tools/traffic_profile.py)
+        self._mult: dict[int, float] = dict(multipliers or {})
+        self._calibration = calibration         # all levels, for the local schedules' levels
         self._t        = 0                  # simulated seconds elapsed
         self._pause_no = 0
         self._rng      = random.Random(sim_id)
@@ -257,6 +261,17 @@ class MockSimulation:
                 self._caps.pop(cell, None)
             else:
                 self._caps[cell] = float(capacity)
+
+    def _n1_base_prb(self, i: int, base_prb: float) -> float:
+        """Cell i's N1 PRB % without local schedules: logged (calibrated) or modelled."""
+        if self._cal and self._cal["n1_prb"][i] is not None:
+            return self._cal["n1_prb"][i]
+        return base_prb * _CELL_LOAD_FACTORS[i]
+
+    def _offered_prb(self, i: int, base_prb: float) -> float:
+        """Cell i's N1 PRB % before the 100 % cap: its load times its local multiplier, on its
+        carrier (a capacity lever's cut raises it)."""
+        return self._n1_base_prb(i, base_prb) * self._mult.get(i, 1.0) / self._caps.get(_N1_NAMES[i], 1.0)
 
     def _cut(self) -> float:
         """The capacity the levers took from awake N1 cells, in cells (sum of 1 - share)."""
@@ -318,6 +333,8 @@ class MockSimulation:
             tp_mean = _tp_per_ue(n_ues, n_awake_n1, cut)
         noise_frac = 0.0 if self._cal else _TP_NOISE_FRAC
         awake_n1 = [c for c in _N1_NAMES if c not in self._sleeping] or _N1_NAMES[:1]
+        if self._mult:
+            return self._ue_reports_local(n_ues, n_awake_n1, tp_mean, noise_frac, awake_n1)
 
         rows = []
         for i in range(n_ues):
@@ -328,6 +345,46 @@ class MockSimulation:
                 "Viavi.Cell.Name": cell,
             })
         return pd.DataFrame(rows)
+
+    def _level_tp(self, ratio: float, n_sleeping: int) -> float:
+        """Per-UE throughput of a network at this traffic ratio with this many N1 cells asleep:
+        calibrated (VIAVI) where there is a calibration, else the analytic model."""
+        if self._calibration:
+            return calibrated_throughput(_calibrated_profile(self._calibration, ratio), n_sleeping)
+        return _tp_per_ue(int(round(_BASE_UES * ratio)), len(_N1_NAMES) - n_sleeping)
+
+    def _ue_reports_local(self, n_ues: int, n_awake_n1: int, tp_mean: float, noise_frac: float,
+                          awake_n1: list[str]) -> pd.DataFrame:
+        """UE rows with local schedules (plan step 6).
+
+        A cell with a multiplier m keeps its own users, m × its share of the
+        network's: on the cell if it is awake, else on its sector's N12 cell.
+        They get the throughput the calibration gives a whole network at the
+        sector's own traffic level (network ratio × m), with every N1 cell
+        awake, or every N1 cell asleep when its own is (the sector on its
+        coverage cell alone), relative to the network's level. The other users
+        spread over the other awake N1 cells as without local schedules: a
+        sleep elsewhere does not move users onto the event's cells. An
+        approximation: VIAVI ran whole-network levels only."""
+        r_net = n_ues / _BASE_UES
+        ref = self._level_tp(r_net, 0)
+        share = n_ues / len(_N1_NAMES)
+        local = {_N1_NAMES[i]: m for i, m in self._mult.items()}
+
+        def row(cell: str, mean: float) -> dict:
+            noise = self._rng.gauss(0, mean * noise_frac) if noise_frac else 0.0
+            return {"DRB.UEThpDl": max(0.1, mean + noise), "Viavi.Cell.Name": cell}
+
+        rows = []
+        for i, m in sorted(self._mult.items()):
+            asleep = _N1_NAMES[i] in self._sleeping
+            cell = _N12_NAMES[i] if asleep else _N1_NAMES[i]
+            mean = tp_mean * self._level_tp(r_net * m, len(_N1_NAMES) if asleep else 0) / ref
+            rows += [row(cell, mean) for _ in range(round(share * m))]
+        others = [c for c in awake_n1 if c not in local] or awake_n1
+        rest = max(0, n_ues - round(share * len(local)))
+        rows += [row(others[i % len(others)], tp_mean) for i in range(rest)]
+        return pd.DataFrame(rows, columns=["DRB.UEThpDl", "Viavi.Cell.Name"])
 
     def _cell_reports(self, n_awake_n1: int) -> pd.DataFrame:
         """21 N1 rows (PRB 0 when asleep) then 21 N12 rows (always awake).
@@ -352,7 +409,10 @@ class MockSimulation:
                 # Per-cell PRB scaled by cell load factor — creates spatial variation
                 # so only a subset of cells qualify for sleep at any given time.
                 prb = round(min(100.0, base_prb * _CELL_LOAD_FACTORS[i]), 1)
-            light = _LIGHT_USERS[i] * level
+            m = self._mult.get(i, 1.0)
+            if m != 1.0:                        # a local schedule: its load × m, PRB capped at 100 %
+                prb = round(min(100.0, prb * m), 1)
+            light = _LIGHT_USERS[i] * level * m
             users = round(prb / 100.0 * _PRB_SAT_UES + light, 1)
             ul = round(min(100.0, prb * _UL_RATIO[i] + light * _LIGHT_UL_PRB), 1)
             if sleeping:
@@ -372,12 +432,15 @@ class MockSimulation:
         own = n12_prb / 100.0 * _N12_PRB_SAT_UES
         for i, name in enumerate(_N12_NAMES):
             users, ul = moved.get(i, (0.0, 0.0))
+            dl = n12_prb
+            if i in moved and self._mult.get(i, 1.0) > 1:     # a local event under a sleeping N1 cell
+                dl = round(min(100.0, n12_prb + self._n1_base_prb(i, base_prb) * (self._mult[i] - 1)), 1)
             rows.append({
                 "Viavi.Cell.Name":      name,
-                "RRU.PrbTotDl":         n12_prb,
+                "RRU.PrbTotDl":         dl,
                 "Viavi.isEnergySaving": 0,
                 "RRC.ConnMean":         round(own + users, 1),
-                "RRU.PrbTotUl":         round(min(100.0, n12_prb * 0.4 + ul), 1),
+                "RRU.PrbTotUl":         round(min(100.0, dl * 0.4 + ul), 1),
             })
 
         return pd.DataFrame(rows)
@@ -403,6 +466,8 @@ class Scenario:
     """
 
     capacity_levers = True
+    local_schedules = True
+    cell_multipliers: dict = {}   # local schedules: N1 index -> load factor (make_sim_fns sets it per step)
 
     def __init__(self, config_path: str, rsg_address: str = "mock://") -> None:
         """Load the RSG config (ai_rsg_config/config.conf, or a built-in
@@ -456,4 +521,4 @@ class Scenario:
         )
         cal = (_calibrated_profile(self.calibration, n_ues / self._base_ues)
                if self.calibration else None)
-        return MockSimulation(sim_id, n_ues, cal)
+        return MockSimulation(sim_id, n_ues, cal, self.cell_multipliers, self.calibration)

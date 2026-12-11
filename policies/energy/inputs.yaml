@@ -66,6 +66,19 @@ inputs:
     source: tool:traffic_forecast
     missing: null
     doc: How many steps ahead the surge is; null when there is none or the forecast is off.
+  cell.surge_imminent:
+    type: bool
+    source: tool:traffic_forecast
+    doc: >-
+      The cell's own forecast (plan step 6, $per_cell) has a step within the next 3 with load ≥ $surge_ratio ×
+      the cell's load now: its sector's local schedule (an event next to it), or the network's. Unavailable
+      while $per_cell is off.
+  cell.surge_step:
+    type: int
+    unit: steps
+    source: tool:traffic_forecast
+    missing: null
+    doc: How many steps ahead the cell's own surge is; null when there is none.
   net.pricing_tier:
     type: str
     source: tool:energy_pricing
@@ -81,6 +94,14 @@ inputs:
     unit: Mbit/s
     source: kpi
     doc: The network's mean user throughput now.
+  net.sector_median_mbps:
+    type: float
+    unit: Mbit/s
+    source: kpi
+    doc: >-
+      The median over the sectors of their users' mean throughput (sectors with users measured); the
+      network mean when the backend does not report users per sector. Below the floor while the mean is
+      too, the shortfall is not local to a few sectors.
   net.intent_mbps:
     type: float
     unit: Mbit/s
@@ -115,6 +136,13 @@ inputs:
     unit: "% PRB"
     source: kpi
     doc: The N12 coverage cell's uplink PRB load.
+  cell.throughput_mbps:
+    type: float
+    unit: Mbit/s
+    source: kpi
+    doc: >-
+      The mean throughput of the sector's users (N1 and N12) now; unavailable when no user of the sector
+      was measured (on the mock, a sleeping sector's users are counted on other cells).
   cell.p5_mbps:
     type: float
     unit: Mbit/s

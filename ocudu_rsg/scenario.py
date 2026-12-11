@@ -137,7 +137,8 @@ class LiveSession:
     def run_for(self, duration: str) -> None:
         """Bring the network to the desired state, let it settle, measure."""
         scn, t = self.scn, self.scn.transport
-        users = users_per_cell(scn.topo, _ratio(scn.config) * scn.demand_factor(), self.desired)
+        users = users_per_cell(scn.topo, _ratio(scn.config) * scn.demand_factor(), self.desired,
+                               scn.sector_mult())
         wake = scn.locked - self.desired
         sleep = self.desired - scn.locked
 
@@ -192,6 +193,8 @@ class Scenario:
 
     live = True
     capacity_levers = True        # set_capacity: a DL PRB cap per cell (DU cell_limits_set)
+    local_schedules = True        # cell_multipliers: per-sector demand (plan step 6)
+    cell_multipliers: dict = {}   # harness cell id -> load factor; experiments/common.py sets it each step
 
     def __init__(self, transport=None, topology_path: str | None = None) -> None:
         self.topo = topo_mod.load(topology_path)
@@ -214,6 +217,12 @@ class Scenario:
         self._rng = random.Random(int(os.getenv("OCUDU_DEMAND_SEED", "1")))
         log.info("oCUDU scenario: %d cells (%d sleepable), %s, %d N1 locked at start",
                  len(self.topo.cells), len(self.topo.n1), type(self.transport).__name__, len(self.locked))
+
+    def sector_mult(self) -> dict[int, float]:
+        """{sector index: load factor} of the local schedules (cell_multipliers is keyed by the
+        harness's cell id, the N1 cells in name order)."""
+        n1 = sorted(self.topo.n1, key=lambda c: c.name)
+        return {n1[i].sector_idx: m for i, m in self.cell_multipliers.items() if i < len(n1)}
 
     def demand_factor(self) -> float:
         """This measurement's demand relative to the schedule (1 without noise)."""
@@ -296,6 +305,7 @@ class TwinScenario:
 
     live = False
     capacity_levers = True
+    local_schedules = True        # demand from the live scenario's cell_multipliers
 
     def __init__(self, live: Scenario) -> None:
         self.live_scn = live
@@ -337,7 +347,7 @@ class TwinSession:
 
     def run_for(self, duration: str) -> None:
         topo, rate = self.twin.topo, self.twin.topo.user_rate_mbps
-        users = users_per_cell(topo, _ratio(self.twin.config), self.sleeping)
+        users = users_per_cell(topo, _ratio(self.twin.config), self.sleeping, self.twin.live_scn.sector_mult())
         cells, ues = [], []
         for c in topo.cells:
             off = c.name in self.sleeping

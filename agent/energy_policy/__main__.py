@@ -14,6 +14,14 @@ python -m agent.energy_policy replay  RUN [RUN ...] [--policy FILE] [--set name=
     What the rules would have decided at each step of recorded runs
     (agent/energy_policy/replay.py). Without --policy/--set/--ops: the run's
     own policy, and every step should match.
+
+python -m agent.energy_policy learn   RUN [RUN ...] [--min-events N] [--out FILE]
+    Propose per-sector overrides (policies/energy/overrides/, plan step 6)
+    from recorded runs: a sector that was rolled back, woken late or had a
+    sleep rejected by the pre-check at least N times (default 2) gets a
+    stricter PRB entry (half the default). A step where most sectors had such
+    an event is the network's problem and counts for none. Written with enabled: false, with the
+    evidence in its doc: a person reviews it, then moves it into the folder.
 """
 from __future__ import annotations
 
@@ -160,6 +168,14 @@ def show(spec: Spec) -> str:
     out += ["", "## Objective (objective.yaml)", "",
             f"`{spec.objective['objective']}` − {pen['qos_weight']} × avoidable QoS violation rate "
             f"− {pen['switch_weight']} × switches per step", ""]
+    if spec.overrides:
+        out += ["## Overrides (overrides/)", "", "| File | Sectors | Values | Applies |", "|---|---|---|---|"]
+        for o in spec.overrides:
+            when = ("off (enabled: false)" if not o.enabled else
+                    f"while ${o.group} is on" if o.group else "always")
+            vals = ", ".join(f"`{k}` {v}" for k, v in o.params.items())
+            out.append(f"| `{o.source}` ({o.name}) | {', '.join(o.sectors)} | {vals} | {when} |")
+        out.append("")
     return "\n".join(out)
 
 
@@ -236,6 +252,40 @@ def _replay(args) -> int:
     return 1 if bad else 0
 
 
+def learn(runs: list[str], min_events: int = 2) -> dict | None:
+    """The override `learn` proposes for these runs, or None when no sector qualifies."""
+    from agent.policy import DEFAULT_POLICY
+    events: dict[str, dict[str, int]] = {}
+    for run in runs:
+        rows = [json.loads(line) for line in (Path(run) / "iterations.jsonl").read_text().splitlines() if line]
+        for r in rows:
+            names = sorted(((r.get("pre_kpis") or {}).get("per_site") or {}))
+            o = r.get("ops") or {}
+            found = [("rollback", c) for c in (o.get("rollback") or {})]
+            found += [("late_wake", c) for c in o.get("late_wakes") or []]
+            found += [("precheck", a.get("cell_id")) for a in o.get("precheck_rejected") or []]
+            if len({int(c) for _, c in found}) > len(names) / 2:
+                continue                    # most of the network at once: the network's problem, not a sector's
+            for kind, c in found:
+                c = int(c)
+                if c < len(names):
+                    events.setdefault(names[c], {}).setdefault(kind, 0)
+                    events[names[c]][kind] += 1
+    picked = {k: v for k, v in sorted(events.items()) if sum(v.values()) >= min_events}
+    if not picked:
+        return None
+    lo = load_spec().params["prb_sleep_threshold"].bounds[0]
+    evidence = "; ".join(f"{k}: " + ", ".join(f"{n} {kind}" for kind, n in sorted(v.items()))
+                         for k, v in picked.items())
+    return {"name": "learned: troubled sectors",
+            "doc": f"Proposed by `python -m agent.energy_policy learn` from {len(runs)} run(s) "
+                   f"({', '.join(Path(r).name for r in runs)}). Evidence: {evidence}. "
+                   "Review, then set enabled: true.",
+            "sectors": list(picked),
+            "params": {"prb_sleep_threshold": max(lo, round(DEFAULT_POLICY.prb_sleep_threshold / 2, 1))},
+            "enabled": False}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m agent.energy_policy", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -249,7 +299,25 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--set", action="append", help="name=value: override one parameter (repeatable)")
     r.add_argument("--ops", default="recorded", help="recorded (default), none, or an ops file")
     r.add_argument("--json", default=None, help="write the reports to this file")
+    lr = sub.add_parser("learn", help="propose per-sector overrides from recorded runs")
+    lr.add_argument("runs", nargs="+")
+    lr.add_argument("--min-events", type=int, default=2)
+    lr.add_argument("--out", default=None, help="write the proposal here (default: print it)")
     args = ap.parse_args(argv)
+
+    if args.cmd == "learn":
+        proposal = learn(args.runs, args.min_events)
+        if proposal is None:
+            print(f"no sector had {args.min_events} or more rollbacks, late wakes or pre-check rejections")
+            return 0
+        text = "# Proposed by python -m agent.energy_policy learn; review before enabling\n" + \
+            yaml.safe_dump(proposal, sort_keys=False, allow_unicode=True)
+        if args.out:
+            Path(args.out).write_text(text)
+            print(f"wrote {args.out}")
+        else:
+            print(text)
+        return 0
 
     if args.cmd == "check":
         problems = check(args.dir)

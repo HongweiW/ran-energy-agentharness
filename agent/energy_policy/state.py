@@ -34,6 +34,8 @@ COMPUTED = frozenset({
     # capacity levers (plan step 5): the cell's capacity now, from the measurement; the option being
     # checked, filled in per option by rules.evaluate_levers
     "n1.capacity", "opt.capacity", "opt.saving_w",
+    # per-cell forecast and policy (plan step 6): the cell's own forecast, the sector's users' throughput
+    "cell.surge_imminent", "cell.surge_step", "cell.throughput_mbps", "net.sector_median_mbps",
 })
 
 # per_site KPI key (experiments/common._compute_kpis) -> input
@@ -59,6 +61,8 @@ class State:
     load_shift_on: bool = False
     # each cell's capacity-lever states now ({cell: {lever: state}}; a lever not named is at full)
     levers: dict[int, dict[str, str]] = field(default_factory=dict)
+    # each cell's sector name (per_site key), for the overrides (plan step 6); {} when unknown
+    names: dict[int, str] = field(default_factory=dict)
 
     def get(self, cell: int | None, name: str) -> Any:
         src = self.net if name.startswith("net.") else self.cells.get(cell, {})
@@ -79,6 +83,7 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
                 n12_prb: dict[int, float] | None, enabled_tools, tool_data: dict[str, Any],
                 role_blocked: dict[str, list[int]] | None, throughput_mbps: float | None,
                 intent_mbps: float | None, kpi_cells: dict[int, dict] | None = None,
+                names: dict[int, str] | None = None,
                 service: dict[int, dict] | None = None) -> State:
     """The step's inputs. tool_data holds the answers of the enabled tools under
     their names (alarm_fault, interference, traffic_forecast, energy_pricing),
@@ -98,6 +103,7 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
             d[name] = missing[name]
 
     faults = tool_data.get("alarm_fault") or {}
+    cell_fc = (tool_data.get("cell_forecast") or {}) if "traffic_forecast" in on else {}
     shift = tool_data.get("interference") or {}
     must = {c for cells in (role_blocked or {}).values() for c in cells}
     cells: dict[int, dict[str, Any]] = {}
@@ -112,6 +118,10 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
         k = (kpi_cells or {}).get(c) or {}
         for key, name in KPI_INPUTS.items():
             put(d, name, k.get(key), k.get(key) is not None)
+        put(d, "cell.throughput_mbps", k.get("avg_qos"), bool(k.get("ue_reports")))
+        cf = cell_fc.get(c)
+        put(d, "cell.surge_imminent", bool(cf and cf.get("surge_step") is not None), cf is not None)
+        put(d, "cell.surge_step", (cf or {}).get("surge_step"), cf is not None)
         row = (service or {}).get(c)
         for key, name in SERVICE_COUNTS.items():
             v = None if row is None else int(row[key])
@@ -131,6 +141,11 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
     put(net, "net.peak_pricing", pr.get("current_tier", "") == "peak", "energy_pricing" in on)
     put(net, "net.throughput_mbps", throughput_mbps, throughput_mbps is not None)
     put(net, "net.intent_mbps", intent_mbps, intent_mbps is not None)
+    sectors = sorted(float(k["avg_qos"]) for k in (kpi_cells or {}).values() if k and k.get("ue_reports"))
+    median = (sectors[len(sectors) // 2] if len(sectors) % 2 else
+              (sectors[len(sectors) // 2 - 1] + sectors[len(sectors) // 2]) / 2) if sectors else throughput_mbps
+    put(net, "net.sector_median_mbps", median, median is not None)
     levers = {c: dict(k["n1_levers"]) for c, k in (kpi_cells or {}).items() if k and k.get("n1_levers")}
     return State(list(cell_ids), cells, net, dict(utilization), asleep, n12_prb,
-                 {k: list(v) for k, v in (role_blocked or {}).items()}, "interference" in on, levers)
+                 {k: list(v) for k, v in (role_blocked or {}).items()}, "interference" in on, levers,
+                 dict(names or {}))

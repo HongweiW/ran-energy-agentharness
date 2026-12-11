@@ -138,14 +138,19 @@ are skipped with a logged reason, never silently passed.
 
 ## Per-cell forecast and policy
 
-- `tools/traffic_prediction.py` gains a per-cell forecast: a seasonal profile from that cell's history plus a quantile
-  band (e.g. p90). The schedule-based forecast stays as the `oracle` option for the old conditions.
-- A surge and the throughput guard apply to the cells whose own forecast or sector breaches, and to their neighbours,
-  not to the whole network.
-- Overrides per cell or cluster (thresholds, allowed levers, deep-sleep permission) live in `policies/energy/overrides/`.
-  First hand-set (the stadium sectors), then learned from history (roadmap #9).
-- Deep sleep is allowed by forecast confidence per cell rather than a fixed 22:00–07:00 window (`COMMERCIAL_OPS.md` §4
-  item 5).
+*Built in step 6 (see its result below); what is left is marked.*
+
+- `tools/traffic_prediction.py` has a per-cell forecast (`CellForecaster`): each cell's schedule, a profile's local
+  schedules included, with a p10/p90 band and a confidence from the tracking error. *Left:* a seasonal profile learned
+  from each cell's history; the schedule-based forecast would stay as the `oracle` option.
+- A surge and the throughput guard apply to the cells whose own forecast or sector breaches, not to the whole network
+  (`blk.cell_surge`, `wake.cell_surge`, `blk.slow_sector`, the scoped `guard.throughput`). Neighbours are protected by
+  the existing load-shift checks.
+- Overrides per sector (parameter values) live in `policies/energy/overrides/`. The stadium sectors' file ships
+  switched off, and `learn` proposes overrides from recorded runs (roadmap #9, lite). *Left:* clusters, allowed levers,
+  deep-sleep permission per sector.
+- Deep sleep needs forecast confidence per cell, inside the fixed window. The stress test shows confidence alone cannot
+  replace the window (`COMMERCIAL_OPS.md` §4 item 5).
 
 ## Where more tools and sub-agents would help
 
@@ -606,18 +611,127 @@ Live oCUDU (`run.sh up`, the busiest N1 cell, 39.6 users offering 317 Mbit/s, PR
 - A paired live stand-in day (`full_ops` against `multi_lever`) was started, then stopped after a few steps to free
   the stack. It is still to run.
 
-Real-LLM day (Nemotron, mock, `--policy policies/multi_lever.yaml`): still running at commit time
-(`output/run_20261211_172436_*`). In its first 30 steps:
-- The Planner took the solver's cut (cell 15 to 1T) in the lever form.
-- Every reply was schema-enforced.
-- One sleep of a non-candidate was stopped in code (`gr.only_candidates`).
+Real-LLM day (Nemotron on local vLLM, mock weekday, `--policy policies/multi_lever.yaml`,
+`output/run_20261211_172436_*`), against the step 4 default LLM day:
 
-Results to be added with step 6.
+| | Nemotron, multi-lever | Stand-in, `multi_lever` | Nemotron, step 4 default |
+|---|---|---|---|
+| kWh saved per day | 23.94 | 25.12 | 22.3 |
+| of which carrier sleep / RF / bandwidth | 23.07 / 0.87 / 0.00 | 22.86 / 2.27 / 0.00 | |
+| Lever changes | 13 | 31 | |
+| Switches | 105 | 123 | 122 |
+| Ping-pong, hidden QoS breaches | 0, 0 | 0, 0 | |
+| QoS violations | 12.5 % | 12.5 % | 12.5 % |
+
+- The Planner took fewer of the solver's cuts than the stand-in, which takes them all: the levers added 0.87 kWh
+  instead of 2.27.
+- All 96 replies were schema-enforced. The menu stopped one sleep of a cell that was not a candidate
+  (`gr.only_candidates`) before Sim 1.
 
 **Step 6 — Per-cell forecast and policy (finding 3).**
 - Per-cell quantile forecaster; scoped surge and guard; overrides folder; confidence-based deep window.
 - Done when: on the stadium day, only the affected sectors' cells are woken or held; the forecast-wrong stress test
   shows no more late wakes than today.
+
+*Step 6 result (2026-12-11).* What was built, all behind the switch `per_cell` (off by default;
+`--policy policies/per_cell.yaml`):
+- **A stadium day that is local.** The existing `stadium_event` raises the whole network to 2.5×, so every cell has
+  to wake; it cannot test scoping. Profiles now take `local:` schedules (`tools/traffic_profile.py`), the calendar of
+  known local events. `profiles/stadium_local.yaml` is a weekday with a match next to cells 4 and 5 (mock gNB02/C2–C3,
+  oCUDU S2/C2–C3): their load goes to 3× the network's at 13:00 and 5× (2.5× the morning peak) from 14:00 to 16:00.
+  - **mock:** the event's users stay on their own cell, or on its N12 cell when it sleeps. They get the calibrated
+    throughput of a whole network at the sector's own level: 2.8 Mbit/s at the match, 2.0 if the cell sleeps, against
+    6.9 elsewhere. It is an approximation, because VIAVI only ran whole-network levels.
+  - **oCUDU twin, fake and live:** users per sector × the multiplier (`users_per_cell(sector_mult=)`).
+  - **VIAVI** refuses a profile with local schedules.
+- **Per-cell quantile forecaster** (`tools/traffic_prediction.CellForecaster`, one per run):
+  - p50 is the cell's own schedule. p10 / p90 lie ±`$forecast_band` (20 %) around it, widened by the tracking error.
+  - Its surge test is the network forecast's, on the cell's own path: a cell on the network's schedule gets exactly the
+    network's surge.
+  - It is *confident* while every step's measured change in the network's users (`ue_reports`, now logged) stays
+    within 1 + `$forecast_tol` (25 %) of the forecast's change, over the last `$forecast_window` (8) steps.
+  - Per-sector user counts were tried and rejected: they move with sleeps, and on the mock with VIAVI's per-cell PRB,
+    so they read as forecast errors where there are none.
+  - It does not yet learn a seasonal profile from each cell's history. The p50 is the calendar.
+- **Scoped surge and guard** (`rules.yaml`, group `per_cell`):
+  - `blk.cell_surge` and `wake.cell_surge` act on the cell's own forecast.
+  - `blk.slow_sector` keeps a sector's capacity cell on air while its users are under intent × 1.1.
+  - `guard.throughput` holds every cell only when the median sector is under the floor too
+    (`net.sector_median_mbps`).
+  - The reactive QoS wakes go only to the slow sectors when the median sector meets the intent.
+- **Ops per cell** (`agent/ops.py`):
+  - Each cell's sleep length, wake deadline and short-sleep hold come from its own forecast.
+  - A wake ramp holds new sleeps only at the sites where it wakes cells.
+  - **Confidence-based deep window:** deep sleep only inside `$deep_sleep_window`, while the forecast is confident,
+    and only if it pays off when the load follows p90.
+- **Overrides** (`policies/energy/overrides/*.yaml`):
+  - Parameter values for named sectors (per_site keys), optionally under a switch. They apply to the cell rules
+    (with the derived values they read) and to the forecast's surge test.
+  - A switch or window cannot be overridden, and `check` holds the values to their bounds.
+  - `stadium_sectors.yaml` ships switched off.
+  - `python -m agent.energy_policy learn RUN ...` proposes one (a stricter PRB entry) for sectors that were rolled
+    back, woken late or refused by the pre-check at least twice. It ignores steps where most of the network had such
+    an event, and writes the proposal with `enabled: false` for review.
+- **Replay** follows the forecaster step by step and compares `cell_surge` too.
+- **Scoring** (`experiments/ops_report.local_event`) covers the event's hours:
+  - the cells a surge or throughput rule held or woke, or that were woken at all (including the 4 steps before);
+  - those outside the event's own cells;
+  - the steps the network guard held every cell;
+  - stadium sector-steps under intent and asleep.
+
+Checks:
+- With `per_cell` off, the stand-in matrix matches step 5 in all 54 runs, at every step's approved and rejected
+  actions and saved kWh (`output/ops_ab/step6` against `step5`).
+- With it on and no local schedule, every day is identical to `full_ops` (weekday, weekend and stadium_event, mock and
+  oCUDU fake).
+- Per-cell days replay step for step.
+- 200 tests pass: 178 from step 5, one updated (`ue_reports` in the KPI keys) and 22 new (`tests/test_per_cell.py`),
+  one of them a whole stadium-local day with replay.
+
+Stadium-local day, stand-ins, ops on (`output/ops_ab/step6`), match hours 13:00–17:00:
+
+| Backend, condition | kWh/day | Guard held every cell | Other cells held or woken | Stadium cells asleep | Stadium sector-steps under intent | QoS viol. | Switches |
+|---|---|---|---|---|---|---|---|
+| mock, `full` (no ops) | 14.46 | 8 steps | 13 (QoS wakes at 14:00) | 5 | 32 | 12.5 % | 116 |
+| mock, `full_ops` | 22.59 | 8 steps | 0 | 1 | 32 | 12.5 % | 90 |
+| mock, `per_cell` | 22.62 | 0 | 0 | 0 | 32 | 12.5 % | 90 |
+| oCUDU fake, `full_ops` | 6.74 | 0 | 0 | 0 | 0 | 0 | 24 |
+| oCUDU fake, `per_cell` | 6.74 | 0 | 0 | 0 | 0 | 0 | 24 |
+
+- **Done: only the stadium's cells are woken or held.** With `per_cell`, cells 4 and 5 are held from 12:15 (their
+  surge is 3 steps ahead) and the asleep one is woken before 13:00. On both backends no other cell is held or woken
+  for the event.
+  - Under `full_ops` on the mock, the stadium drags the network mean to 5.45 Mbit/s, under the 5.5 floor, and the
+    guard holds all 21 cells for the 8 match steps. A stadium cell was still asleep when the arrivals began.
+  - Without ops, the QoS wakes woke 13 cells elsewhere.
+- **It saves no energy here, and costs none.** The guard's network-wide hold cost almost nothing on this day: in the
+  afternoon few cells were new sleep candidates. The gain is in what does not happen: no network-wide hold, no
+  unrelated wakes.
+- **The stadium sectors' users stay under intent at the match** (32 sector-steps in both). At 2.5× the morning peak
+  the calibrated network cannot give 5 Mbit/s even with every cell awake. Keeping the cells awake is all a sleep
+  policy can do; a capacity problem needs more capacity. The oCUDU fake has room: no violations.
+
+Stress tests (`output/ops_ab/step6_stress`):
+
+| Case | Condition | mock kWh/day | mock late wakes | oCUDU fake kWh/day | oCUDU late wakes |
+|---|---|---|---|---|---|
+| forecast_wrong (stadium_event, forecast expects a weekday) | `full_ops` | 21.94 | 0 | 6.88 | 0 |
+| | `per_cell` | 20.58 | 0 | 6.50 | 0 |
+| | `ops_deep_anytime` | 26.86 | 16 | 8.68 | 3 |
+| | `per_cell_anytime` (any hour while confident) | 25.50 | 16 | 8.30 | 3 |
+| local_unforeseen (stadium_local, not in the calendar) | `full_ops` | 22.59 | 0 | 6.74 | 0 |
+| | `per_cell` | 22.64 | 0 | 6.74 | 0 |
+
+- **Done: no more late wakes than today** (0 and 0). The confidence gate costs 6 % of the mock's saving on this
+  day: after the misses at 17:00–22:00 it refuses deep sleep until midnight.
+- **Confidence cannot replace the fixed window.** Deep sleep at any hour while confident still has 16 late wakes on
+  the mock, as many as deep-anytime. The first surprise comes while the forecast has been right all afternoon; only
+  the sleeps after it are spared. The window stays, and confidence narrows it.
+- **An event the calendar does not know** gets no early wake: the stadium cell is asleep at the start, as under
+  `full_ops`. The scoped guard still keeps the rest of the network free (0 guard steps against 8).
+
+No real-LLM day this step: the local Nemotron run needs the endpoint's key setting, which was not available to the
+session. The rules and guidance it would read are the same as the stand-in's.
 
 **Step 7 — The agentic layer (roadmap #4, #6).**
 - Solver decides normal steps; the Planner with tools is called on exception triggers.
@@ -637,8 +751,8 @@ Results to be added with step 6.
 | 2 | policy in one place (no behaviour change), prompts as files | M | done 2026-12-11 | b046808 |
 | 3 | structured actions with lever and state, enforced replies, menu guardrail | M | done 2026-12-11 | f0d3c1f |
 | 4 | richer cell state, Huawei-style rules | L | done 2026-12-11 | 1ddc92c |
-| 5 | RF channel switching, bandwidth adaptation, symbol shutdown | L | done 2026-12-11 | |
-| 6 | per-cell forecast and policy | M | todo | |
+| 5 | RF channel switching, bandwidth adaptation, symbol shutdown | L | done 2026-12-11 | cb0affc |
+| 6 | per-cell forecast and policy | M | done 2026-12-11 | |
 | 7 | solver + exception agent, sub-agents, tracing, eval gate | L | todo | |
 | 8+ | intent, governance, live data, memory, scale | XL | todo | |
 

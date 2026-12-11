@@ -142,6 +142,9 @@ kWh reward now ranks `full_ops` above `full` in every case (mock weekday 0.43 vs
 4. **Get the vendor's deep-sleep numbers** (power, wake time, switching energy). Half of the kWh gain depends on them.
 5. **Make the deep window confidence-based** rather than 22:00–07:00 fixed: allow deep sleep when the forecast has
    been right for the last N hours. That is the natural next job for the LLM (explaining the risk), not choosing cells.
+   *Tried in plan step 6 (`per_cell`):* confidence narrows the window without adding late wakes, but cannot replace
+   it. Deep sleep at any hour while confident still met the first unforeseen surge (16 late wakes on the mock's
+   forecast-wrong day, as many as deep-anytime).
 6. **Teach the twin at saturation.** The oCUDU twin can't learn capacity from a cell at PRB ≥ 99 %, exactly the cells
    the pre-check needs. Today verification after the fact (rollback) covers for it.
 7. **Be honest about what the LLM adds.** In these runs the Planner mostly copies the pre-computed list (matched in
@@ -158,7 +161,9 @@ kWh reward now ranks `full_ops` above `full` in every case (mock weekday 0.43 vs
 * The mock (calibrated on VIAVI) has no per-sector coverage effect, so verification never fires there; the oCUDU twin and
   fake carry it. Live oCUDU runs are single samples; the stand-in matrix is deterministic, the demand-noise stress has 3 seeds.
 * The forecast is still the schedule. `FORECAST_PROFILE` (forecast assumes another day) and `OCUDU_DEMAND_NOISE`
-  (±25 % demand per measurement, unseen by the twin) are experiment knobs to stress it, off by default.
+  (±25 % demand per measurement, unseen by the twin) are experiment knobs to stress it, off by default. Since plan
+  step 6, `per_cell` adds a per-cell forecast (each cell's own schedule, local events included, a p90 band and a
+  confidence from the tracking error); its p50 is still the schedule.
 * Found on the way: the oCUDU twin does not learn from a saturated cell (PRB ≥ 99 %), the very cells that matter;
   `tests/test_twin_learns_capacity` had been failing since the N12 carrier went to 300 Mbit/s (fixed to test an
   unsaturated cell).

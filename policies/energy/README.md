@@ -11,6 +11,7 @@ checked when the policy loads.
 | `inputs.yaml` | What a rule can read about a cell (`cell.*`, `n1.*`, `n12.*`) or the network (`net.*`), and where each value comes from: the measurement, a tool, a certified dataset, a synthetic dataset or the intent. |
 | `levers.yaml` | The ways to save energy and what each state costs: power, capacity, switching energy, time to come back. Only `carrier_sleep` (light and deep) for now. |
 | `objective.yaml` | What a run is scored on (kWh by default) and the penalty weights. |
+| `overrides/` | Parameter values for some sectors only (plan step 6), one file each; `stadium_sectors.yaml` ships switched off. |
 
 ## Read it
 
@@ -55,6 +56,8 @@ not in the file. A safety rule (`fixed: true`) cannot be in a group.
   `$prb_sleep_threshold_peak` while the electricity price is at its peak.
 - `multi_lever` (off by default) switches the whole `capacity_levers` section of `rules.yaml` (plan step 5), and with
   it the lever prompts `planner.v3` / `validator.v2`. See "Capacity levers" below.
+- `per_cell` (off by default) switches the per-cell forecast and what reads it (plan step 6). See "Per-cell forecast
+  and policy" below.
 
 Users, uplink PRB and the sector's 5th-percentile user throughput come from the measurement (mock: modelled;
 oCUDU: the users the traffic emulation places on each cell, uplink modelled). The service mix (voice, priority and
@@ -100,6 +103,50 @@ oCUDU (the twin scales its capacity; live, a DL PRB cap per cell, `cell_limits_s
 the PRB use and the users' throughput react for real). VIAVI can only switch cells: a lever action there fails.
 A cell put to sleep comes back at full capacity.
 
+## Per-cell forecast and policy
+
+With `per_cell` on (`--policy policies/per_cell.yaml`), each cell has its own forecast
+(`tools/traffic_prediction.CellForecaster`):
+- **p50** is the cell's schedule: the traffic profile's phases, or those of a local schedule the cell is in. A
+  profile's `local:` list is the calendar of known local events, such as a match next to two sectors
+  (`profiles/stadium_local.yaml`).
+- **p10 / p90** lie `$forecast_band` (20 %) below and above p50, widened by the recent tracking error.
+- **Confident** means every step's measured change in the network's users stayed within (1 + `$forecast_tol`) of the
+  forecast's change, over the last `$forecast_window` steps (8).
+
+What reads it:
+- `blk.cell_surge` and `wake.cell_surge` (group `per_cell`): a surge in the cell's own forecast blocks and wakes that
+  cell only. A cell on the network's schedule gets the network forecast's surge, so on a day without local schedules
+  nothing changes.
+- `blk.slow_sector`: a sector whose users are under intent × `$throughput_headroom` keeps its capacity cell on air.
+  This is the throughput guard for one sector.
+- `guard.throughput` holds every cell only when the shortfall is not local, that is when the median sector is under
+  the floor too (`net.sector_median_mbps`).
+- The reactive QoS wakes (all sleeping cells when the network is under intent) go only to the slow sectors when the
+  median sector meets the intent (`agent/harness.scope_qos_wakes`).
+- The ops layer gives each cell its own sleep length and wake deadline. A wake ramp holds new sleeps only at the sites
+  it wakes cells at.
+- Deep sleep is chosen only inside `$deep_sleep_window`, while the forecast is confident, and only if it pays off when
+  the load follows p90.
+
+**Overrides** (`overrides/*.yaml`) give some sectors their own parameter values:
+
+```yaml
+name: stadium sectors
+sectors: [gNB02/C2, gNB02/C3]      # per_site keys; a name the backend does not have is ignored
+params: {surge_ratio: 1.2, prb_sleep_threshold: 5.0}
+group: per_cell                     # optional: only while this switch is on
+enabled: true                       # optional, default true
+```
+
+- The cell rules (and the derived values they read) and the per-cell forecast's surge test use the sector's values.
+  Network guards and ops limits keep the network's.
+- A switch or a window cannot be overridden. `check` refuses an unknown parameter or a value outside its bounds.
+- `python -m agent.energy_policy learn output/<run> ...` proposes one from recorded runs: sectors rolled back, woken
+  late or refused by the pre-check at least twice get half the default PRB entry. The proposal is written with
+  `enabled: false` and the evidence in its doc, for a person to review. Steps where most sectors had such an event
+  count for none: that is the network's problem.
+
 ## In the log
 
 Every step in `iterations.jsonl` carries:
@@ -120,6 +167,8 @@ Every step in `iterations.jsonl` carries:
   cells reduced now); per sector `n1_levers` and `n1_capacity` in `pre_kpis` / `post_kpis`; lever actions with
   `action: set`, their `lever`, `state` and `reduce`; `ops.energy.by_lever` (kWh by lever, carrier sleep net of its
   switching), `lever_switch_kwh` and `symbol_kwh`. Every ops run has `by_lever` and `symbol_kwh`.
+- with the per-cell forecast: `tool_blocks.cell_surge` (`{cell: steps to its surge}`), `forecast_confident` and
+  `forecast_error`; `ue_reports` (users measured) for the network and per sector in `pre_kpis` / `post_kpis`.
 
 To answer "why did cell 3 sleep at 01:15?", read the action's `rule_ids`. For "why did it not sleep?", look up that
 step's `rule_hits` and `rejected_actions` for cell 3.
@@ -135,6 +184,6 @@ With `multi_lever` on, a capacity-lever action is `action: set` with its lever a
 
 ## Not yet here
 
-Per-cell overrides (finding 3, plan step 6); capacity levers on the N12 coverage cells (they absorb the sleeping
-cells' users, so a cut there needs the load-shift check to know it); power back-off and cell DTX/DRX. See
-`docs/ENERGY_SAVING_PLAN.md`.
+Capacity levers on the N12 coverage cells (they absorb the sleeping cells' users, so a cut there needs the load-shift
+check to know it); power back-off and cell DTX/DRX; a per-cell forecast learned from each cell's own history (the p50
+is the calendar for now); overrides for clusters of sectors and for levers. See `docs/ENERGY_SAVING_PLAN.md`.

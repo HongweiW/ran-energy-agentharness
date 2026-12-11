@@ -20,9 +20,16 @@ Cases (each a 96-step day at 5 Mbit/s):
                           (policies/user_aware.yaml, plan step 4)
              multi_lever  full_ops + the capacity levers: RF channels, bandwidth
                           (policies/multi_lever.yaml, plan step 5)
+             per_cell     full_ops + the per-cell forecast and policy
+                          (policies/per_cell.yaml, plan step 6)
+           and the profile stadium_local: a match next to two sectors only
+           (profiles/stadium_local.yaml, plan step 6).
   stress   forecast_wrong: the network runs stadium_event, the forecast
            expects a weekday (FORECAST_PROFILE): deep sleep meets surges it
-           did not plan for. demand_noise: on the oCUDU fake, each measurement's
+           did not plan for; per_cell and per_cell_anytime (per_cell with deep
+           sleep at any hour while the forecast is confident) included.
+           local_unforeseen: stadium_local while the forecast expects a
+           weekday (the match is not in the calendar). demand_noise: on the oCUDU fake, each measurement's
            demand varies ±25 % (1 sigma) around the schedule
            (OCUDU_DEMAND_NOISE=0.25), which the twin cannot see: the pre-check
            passes sleeps the network then cannot carry, three seeds.
@@ -50,7 +57,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from agent.ops import OpsConfig  # noqa: E402
-from experiments.ops_report import score  # noqa: E402
+from experiments.ops_report import event_window, local_event, score  # noqa: E402
+from tools.traffic_profile import load as load_profile  # noqa: E402
 from experiments.reward import load_iterations  # noqa: E402
 
 BACKEND_ENV = {
@@ -70,10 +78,13 @@ ABLATIONS = {
     "ops_deep_anytime": replace(OpsConfig(), name="deep_anytime", deep_sleep_window=(0, 24)),
 }
 # conditions that are full_ops under another policy file
-POLICY_CONDITIONS = {"ops_users": "policies/user_aware.yaml", "multi_lever": "policies/multi_lever.yaml"}
+# conditions that are full_ops under another policy file, and optionally an ablation's ops config
+POLICY_CONDITIONS = {"ops_users": "policies/user_aware.yaml", "multi_lever": "policies/multi_lever.yaml",
+                     "per_cell": "policies/per_cell.yaml", "per_cell_anytime": "policies/per_cell.yaml"}
+POLICY_OPS = {"per_cell_anytime": "ops_deep_anytime"}
 CONDITIONS = ["rules", "full", "full_ops", "ops_deep_anytime", "ops_change", "ops_energy", "ops_verify",
-              "ops_users", "multi_lever"]
-PROFILES = ["weekday", "weekend", "stadium_event"]
+              "ops_users", "multi_lever", "per_cell"]
+PROFILES = ["weekday", "weekend", "stadium_event", "stadium_local"]
 
 
 def cases(only: str | None, backends: list[str]) -> list[dict]:
@@ -86,9 +97,13 @@ def cases(only: str | None, backends: list[str]) -> list[dict]:
                                 "group": "matrix"})
     if only in (None, "stress"):
         for b in backends:
-            for c in ["full", "full_ops", "ops_deep_anytime", "ops_nodeep", "ops_energy"]:
+            for c in ["full", "full_ops", "ops_deep_anytime", "ops_nodeep", "ops_energy", "per_cell",
+                      "per_cell_anytime"]:
                 out.append({"name": f"{b}__forecast_wrong__{c}", "backend": b, "profile": "stadium_event",
                             "condition": c, "group": "forecast_wrong", "env": {"FORECAST_PROFILE": "weekday"}})
+            for c in ["full_ops", "per_cell"]:
+                out.append({"name": f"{b}__local_unforeseen__{c}", "backend": b, "profile": "stadium_local",
+                            "condition": c, "group": "local_unforeseen", "env": {"FORECAST_PROFILE": "weekday"}})
         if "ocudu_fake" in backends:
             for seed in (1, 2, 3):
                 for c in ["full", "full_ops", "ops_deep_anytime", "ops_verify", "ops_change"]:
@@ -107,6 +122,8 @@ def run_case(case: dict, root: Path, intent: str, iterations: int, llm: str, pol
     cond = case["condition"]
     if cond in POLICY_CONDITIONS:
         cmd += ["--condition", "full_ops", "--policy", POLICY_CONDITIONS[cond]]
+        if cond in POLICY_OPS:
+            cmd += ["--ops", str(root / "configs" / f"{POLICY_OPS[cond]}.yaml")]
     elif cond in ABLATIONS:
         cfg_path = root / "configs" / f"{cond}.yaml"
         cmd += ["--condition", "full_ops", "--ops", str(cfg_path)]
@@ -123,13 +140,18 @@ def run_case(case: dict, root: Path, intent: str, iterations: int, llm: str, pol
         return {**case, "error": f"exit {rc}, see {run_dir / 'console.log'}"}
     rows = load_iterations(run_dir)
     service = PROJECT_ROOT / env.get("HARNESS_DATA_DIR", "data/synthetic") / "service_mix.csv"
-    return {**case, **score(rows, float(intent.split()[0]), service if service.exists() else None)}
+    out = {**case, **score(rows, float(intent.split()[0]), service if service.exists() else None)}
+    cells, steps = event_window(load_profile(case["profile"]))
+    if cells:                       # a profile with a local schedule (plan step 6)
+        out.update(local_event(rows, cells, steps, float(intent.split()[0])))
+    return out
 
 
 COLUMNS = ["kwh_per_day", "eur_per_day", "sleep_fraction", "qos_viol_mean", "avoidable_viol", "hidden_cov_steps",
            "hidden_qos_steps", "switches", "max_switch_step", "pingpong", "rollbacks", "precheck_rejected",
            "late_wakes", "deep_cell_h", "reward", "users_per_sleep", "sleeps_with_users", "protected_sleeps",
-           "p5_mbps", "p5_below_intent", "lever_changes", "kwh_by_lever", "symbol_kwh_per_day"]
+           "p5_mbps", "p5_below_intent", "lever_changes", "kwh_by_lever", "symbol_kwh_per_day",
+           "event_cells", "event_others", "event_guard_steps", "event_sector_viol", "event_cells_asleep"]
 
 
 def to_markdown(results: list[dict]) -> str:

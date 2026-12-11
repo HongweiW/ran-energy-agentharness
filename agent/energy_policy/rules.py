@@ -81,6 +81,13 @@ def env_for(spec: Spec, state: State, params: dict[str, Any], cell: int | None =
     return Env(input=lambda n: state.get(cell, n), param=lambda n: params[n], derived=derived)
 
 
+def cell_env(spec: Spec, state: State, params: dict[str, Any], cell: int, cache: dict) -> Env:
+    """env_for one cell, with its sector's overrides (spec.cell_params): such a cell gets its own
+    derived values, computed with its own parameters."""
+    own = spec.cell_params(params, state.names.get(cell)) if spec.overrides else None
+    return env_for(spec, state, params, cell, cache) if own is None else env_for(spec, state, own, cell, {})
+
+
 def _holds(rule: Rule, env: Env) -> bool | None:
     """True / False, or None when the rule reads an unavailable input."""
     return _check(rule, env)[0]
@@ -106,7 +113,7 @@ def evaluate(spec: Spec, state: State, params: dict[str, Any]) -> Outcome:
             skipped.setdefault(rule.id, []).append(-1 if cell is None else cell)
         return h
 
-    envs = {c: env_for(spec, state, params, c, cache) for c in state.cell_ids}
+    envs = {c: cell_env(spec, state, params, c, cache) for c in state.cell_ids}
     net_env = env_for(spec, state, params, None, cache)
 
     not_met = {r.id: [] for r in spec.enter}
@@ -199,7 +206,7 @@ def evaluate_levers(spec: Spec, state: State, params: dict[str, Any]) -> LeverOu
     blocked = {r.id: [] for r in spec.cl_block}
     restore = {r.id: [] for r in spec.cl_restore}
     for c in state.cell_ids:
-        env = env_for(spec, state, params, c, cache)
+        env = cell_env(spec, state, params, c, cache)
         for r in spec.cl_block:
             if holds(r, env, c):
                 blocked[r.id].append(c)

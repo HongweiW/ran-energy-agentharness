@@ -14,6 +14,11 @@ new sleep while surge_imminent is true and lists the sleeping cells as
 wake_candidates; the harness turns those into wake actions even when the
 Planner returns nothing ("surge-wake-fallback").
 
+CellForecaster (below, plan step 6) is the per-cell forecast: each cell's own
+schedule (a profile's local schedules included), a p10/p90 band and a
+confidence from the recent tracking error. agent/harness.py keeps one per run
+while the policy's per_cell switch is on.
+
 NOTE: this tool does not read data/synthetic/traffic_forecast.csv. It
 recomputes the forecast from _TRAFFIC_PROFILES, the schedule that also drives
 the RSG traffic level (tools/traffic_profile.py; TRAFFIC_PROFILE selects it).
@@ -103,3 +108,91 @@ def query(
         "surge_imminent": surge_step is not None,
         "surge_step":     surge_step,
     }
+
+
+# ── Per-cell quantile forecast (plan step 6) ──────────────────────────────────
+
+class CellForecaster:
+    """A forecast per cell, with a band and a confidence.
+
+    p50   each cell's own schedule: the profile's phases, or the phases of the
+          local schedule the cell is in (tools/traffic_profile.py: the calendar
+          of known events, e.g. a match at the stadium next to two sectors).
+          FORECAST_PROFILE makes it assume another day, as query() does.
+    p10 / p90  p50 × (1 ∓ band), band = `band` widened by the recent tracking
+          error (a forecast that was wrong lately is less sure of itself).
+    surge the same test as query(), on the cell's own p50: a step whose ratio
+          is ≥ surge_ratio × the cell's ratio now. A cell on the network's
+          schedule gets exactly the network forecast's surge.
+    confident  the forecast tracked the measured load over the last `window`
+          steps: every step's measured change (users reported, network-wide)
+          within a factor (1 + tol) of the forecast's change. A forecast that
+          missed a surge is not trusted with a deep sleep for `window` steps.
+
+    The tracking is network-wide: per-sector user counts move with sleeps and,
+    on the VIAVI-calibrated mock, with VIAVI's per-cell PRB, so they would read
+    as forecast errors where there are none. One instance per run
+    (agent/harness.py); observe() once per step, before query().
+    """
+
+    def __init__(self, band: float = 0.2, tol: float = 0.25, window: int = 8,
+                 profile: dict | None = None) -> None:
+        from tools.traffic_profile import active_name, load
+        name = os.getenv("FORECAST_PROFILE", "").strip() or active_name()
+        self.profile = profile or load(name)
+        self.band, self.tol, self.window = band, tol, window
+        self._obs: list[tuple[float, float]] = []     # (forecast network ratio, users measured)
+        self.errors: list[float] = []                 # |log measured change - log forecast change|
+
+    def _ratio(self, ts: pd.Timestamp, cell: int | None = None) -> tuple[str, float]:
+        from tools.traffic_profile import cell_phases
+        phases = self.profile["phases"] if cell is None else cell_phases(self.profile, cell)
+        hour = ts.hour
+        for p in phases:
+            if p["start_hour"] <= hour < p["start_hour"] + p["duration_hours"]:
+                return p["name"], p["ue_ratio"]
+        return phases[0]["name"], phases[0]["ue_ratio"]
+
+    def observe(self, timestamp, users: float | None) -> None:
+        """This step's measured network users (KPI ue_reports); None or 0 is skipped."""
+        if not users:
+            return
+        import math
+        _, f = self._ratio(pd.Timestamp(timestamp))
+        if self._obs:
+            f0, u0 = self._obs[-1]
+            self.errors.append(abs(math.log(users / u0) - math.log(f / f0)))
+            self.errors = self.errors[-self.window:]
+        self._obs = (self._obs + [(f, float(users))])[-2:]
+
+    @property
+    def error(self) -> float:
+        """The largest tracking error of the last `window` steps, as a factor - 1 (0 = exact)."""
+        import math
+        return round(math.exp(max(self.errors, default=0.0)) - 1.0, 3)
+
+    @property
+    def confident(self) -> bool:
+        return self.error <= self.tol
+
+    def query(self, timestamp, cells: list[int], horizon: int = 3, step_minutes: int = 15,
+              surge_ratio: float = 1.5, surge_ratio_by_cell: dict[int, float] | None = None) -> dict[int, dict]:
+        """{cell: {"profile", "now", "p10", "p50", "p90" (ratios for steps 1..horizon),
+        "surge_step" (first surge step or None), "local" (on a local schedule now or within the
+        horizon), "confident", "error"}}. surge_ratio_by_cell: a sector's own surge ratio (an
+        override, policies/energy/overrides/)."""
+        ts = pd.Timestamp(timestamp)
+        band = self.band + self.error
+        out = {}
+        for c in cells:
+            name, now = self._ratio(ts, c)
+            p50 = [self._ratio(ts + pd.Timedelta(minutes=step_minutes * k), c)[1] for k in range(1, horizon + 1)]
+            net = [self._ratio(ts + pd.Timedelta(minutes=step_minutes * k))[1] for k in range(0, horizon + 1)]
+            ratio = (surge_ratio_by_cell or {}).get(c, surge_ratio)
+            surge = next((k for k, r in enumerate(p50, start=1) if r >= now * ratio), None)
+            out[c] = {"profile": name, "now": now, "p50": p50,
+                      "p10": [round(r * max(0.0, 1 - band), 4) for r in p50],
+                      "p90": [round(r * (1 + band), 4) for r in p50],
+                      "surge_step": surge, "local": [now] + p50 != net,
+                      "confident": self.confident, "error": self.error}
+        return out

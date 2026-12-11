@@ -182,8 +182,16 @@ def connect_scenario(rsg_host: str = "", scenario_conf: str | None = None):
 # mock_rsg/calibrate.py keys its fit on the weekday ratios.
 
 from tools.traffic_profile import active_profiles as _active_profiles  # noqa: E402
+from tools.traffic_profile import active_name as _active_name, load as _load_profile  # noqa: E402
+from tools.traffic_profile import local_multipliers as _profile_local_multipliers  # noqa: E402
 
 _TRAFFIC_PROFILES = _active_profiles()   # TRAFFIC_PROFILE selects it; weekday by default
+_ACTIVE_PROFILE = _load_profile(_active_name())
+
+
+def _local_multipliers(hour: int) -> dict[int, float]:
+    """{cell id: its load / the network's} of the active profile's local schedules at this hour."""
+    return _profile_local_multipliers(hour, _ACTIVE_PROFILE)
 
 DEFAULT_THROUGHPUT_MBPS = 8.0
 SIM_DURATION            = 10   # seconds per simulation run
@@ -262,7 +270,9 @@ def _compute_kpis(sim_ue: pd.DataFrame, sim_cell: pd.DataFrame) -> dict:
     Where the backend reports them (mock, oCUDU; plan step 4), each entry also
     has n1_ues / n12_ues (RRC.ConnMean), n1_ul_prb / n12_ul_prb (RRU.PrbTotUl)
     and p5_qos, the 5th-percentile user throughput of the sector; the dict has
-    p5_throughput_mbps for the whole network. The decision inputs
+    p5_throughput_mbps for the whole network. ue_reports counts the UE rows,
+    per sector (where avg_qos was measured) and for the network (plan step 6:
+    the per-cell forecast tracks the network's users). The decision inputs
     (policies/energy/inputs.yaml) read them; a backend without them leaves the
     keys out and the rules that need them are skipped.
     """
@@ -296,12 +306,14 @@ def _compute_kpis(sim_ue: pd.DataFrame, sim_cell: pd.DataFrame) -> dict:
         if "_qos" in s:
             qos = s.pop("_qos")
             s["avg_qos"] = sum(qos) / len(qos)
+            s["ue_reports"] = len(qos)
             if extra:
                 s["p5_qos"] = round(float(pd.Series(qos).quantile(0.05)), 3)
 
     sleeping = sum(1 for s in per_site.values() if s["n1_sleeping"])
     out = {
         "avg_throughput_mbps": round(avg_thp, 3),
+        "ue_reports":          len(sim_ue),       # users measured: the per-cell forecaster tracks it
         "sleeping_cells":      sleeping,
         "total_cells":         len(per_site) * 2,
         "per_site":            per_site,
@@ -420,6 +432,13 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
         ts = current_vts[0] if current_vts[0] is not None else pd.Timestamp.now()
         profile = _get_profile(ts)
         _apply_profile(profile)
+        # local schedules (plan step 6): the cells of a stadium sector follow their own phases
+        mult = _local_multipliers(ts.hour)
+        if mult and not getattr(scenario, "local_schedules", False):
+            raise RuntimeError(f"TRAFFIC_PROFILE {os.getenv('TRAFFIC_PROFILE')!r} has local schedules: they need "
+                               f"the mock or oCUDU backend ({type(scenario).__name__} has none)")
+        if getattr(scenario, "local_schedules", False):
+            scenario.cell_multipliers = mult
 
         scenario.config["System"]["batch_mode"] = True
         scenario.config["System"]["duration"]   = SIM_DURATION

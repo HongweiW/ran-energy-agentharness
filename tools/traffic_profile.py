@@ -18,6 +18,20 @@ profiles/<name>.yaml; a path loads that file. A file is
 
 Phases must cover hours 0-24 without gaps. mock_rsg/calibrate.py fits the
 mock on the weekday ratios and reads only runs that used them.
+
+A profile may add local schedules (plan step 6): cells that follow their own
+phases, e.g. the sectors around a stadium, while the rest of the network
+follows `phases`:
+
+    local:
+      - name: Stadium
+        cells: [4, 5]                 # the harness's cell ids (N1 index)
+        phases: [...]                 # the same form as phases
+
+The simulators scale those cells' load by local_multipliers() (their ratio /
+the network's); the network-wide forecast does not see them (one forecast
+for the whole network, as before), the per-cell one does
+(tools/traffic_prediction.query_cells).
 """
 from __future__ import annotations
 
@@ -59,7 +73,7 @@ def load(name_or_path: str | None = None) -> dict:
     key = (name_or_path or "").strip()
     if not key or key == DEFAULT_NAME:
         return {"name": DEFAULT_NAME, "description": "Weekday VTZ cycle (the published schedule)",
-                "phases": [dict(p) for p in WEEKDAY]}
+                "phases": [dict(p) for p in WEEKDAY], "local": []}
     path = Path(key)
     if not path.suffix:
         path = PROFILES_DIR / f"{key}.yaml"
@@ -68,11 +82,15 @@ def load(name_or_path: str | None = None) -> dict:
     import yaml
     with open(path) as f:
         doc = yaml.safe_load(f)
-    phases = [{"name": str(p["name"]), "start_hour": int(p["start_hour"]),
-               "duration_hours": int(p["duration_hours"]), "ue_ratio": float(p["ue_ratio"])}
-              for p in doc["phases"]]
+    def read(items: list, where: str) -> list[dict]:
+        return _check([{"name": str(p["name"]), "start_hour": int(p["start_hour"]),
+                        "duration_hours": int(p["duration_hours"]), "ue_ratio": float(p["ue_ratio"])}
+                       for p in items], where)
+    local = [{"name": str(lo.get("name", f"local {i}")), "cells": [int(c) for c in lo["cells"]],
+              "phases": read(lo["phases"], f"{path} local {lo.get('name', i)}")}
+             for i, lo in enumerate(doc.get("local") or [])]
     return {"name": doc.get("name", path.stem), "description": doc.get("description", ""),
-            "phases": _check(phases, str(path))}
+            "phases": read(doc["phases"], str(path)), "local": local}
 
 
 def active_name() -> str:
@@ -83,6 +101,36 @@ def active_name() -> str:
 def active_profiles() -> list[dict]:
     """The phases of the profile TRAFFIC_PROFILE selects (read at call time)."""
     return load(active_name())["phases"]
+
+
+def ratio_at(phases: list[dict], hour: int) -> float:
+    """The ue_ratio of the phase active at this hour."""
+    for p in phases:
+        if p["start_hour"] <= hour < p["start_hour"] + p["duration_hours"]:
+            return p["ue_ratio"]
+    return phases[0]["ue_ratio"]
+
+
+def cell_phases(profile: dict, cell: int) -> list[dict]:
+    """The phases a cell follows: its local schedule's, else the network's."""
+    for lo in profile.get("local") or []:
+        if cell in lo["cells"]:
+            return lo["phases"]
+    return profile["phases"]
+
+
+def local_multipliers(hour: int, profile: dict | None = None) -> dict[int, float]:
+    """{cell: its load / the network's load} at this hour, for the cells of a local schedule whose
+    ratio differs from the network's; {} for a profile without local schedules (the active one when
+    profile is None)."""
+    profile = profile or load(active_name())
+    net = ratio_at(profile["phases"], hour)
+    out = {}
+    for lo in profile.get("local") or []:
+        r = ratio_at(lo["phases"], hour)
+        if r != net:
+            out.update({c: r / net for c in lo["cells"]})
+    return out
 
 
 def available() -> list[dict]:

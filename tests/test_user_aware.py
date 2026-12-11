@@ -208,7 +208,8 @@ def test_a_backend_without_the_columns_gives_no_new_kpis():
     cell = pd.DataFrame([{"Viavi.Cell.Name": "A/N1/C1", "RRU.PrbTotDl": 5.0, "Viavi.isEnergySaving": 0},
                          {"Viavi.Cell.Name": "A/N12/C1", "RRU.PrbTotDl": 9.0, "Viavi.isEnergySaving": 0}])
     k = _compute_kpis(ue, cell)
-    assert set(k["per_site"]["A/C1"]) == {"n1_prb", "n12_prb", "avg_qos", "n1_sleeping"}
+    # ue_reports counts the UE rows, which every backend has (the per-cell forecast's tracking, step 6)
+    assert set(k["per_site"]["A/C1"]) == {"n1_prb", "n12_prb", "avg_qos", "n1_sleeping", "ue_reports"}
     assert "p5_throughput_mbps" not in k
 
 

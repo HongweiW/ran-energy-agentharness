@@ -37,7 +37,8 @@ from typing import Any
 import pandas as pd
 
 FIELDS = ("sleep_candidates", "wake_candidates", "required_wake", "ops_forced_wake", "ops_held",
-          "ops_wake_deferred", "lever_plan", "lever_reduced")     # the last two: plan step 5, $multi_lever
+          "ops_wake_deferred", "lever_plan", "lever_reduced",     # these two: plan step 5, $multi_lever
+          "cell_surge")                                           # plan step 6, $per_cell
 
 
 def env_for_run(cfg: dict) -> dict[str, str]:
@@ -105,6 +106,10 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
     spec = spec or default_spec()
     intent = float(str(cfg.get("intent", "5")).split()[0])
     layer = OpsLayer(ops_cfg, intent) if ops_cfg else None
+    forecaster = None                    # the per-cell forecast ($per_cell, plan step 6), as the harness keeps it
+    if policy.per_cell:
+        from tools.traffic_prediction import CellForecaster
+        forecaster = CellForecaster(band=policy.forecast_band, tol=policy.forecast_tol, window=policy.forecast_window)
 
     diffs: dict[str, int] = {k: 0 for k in (*FIELDS, "guidance_text")}
     totals = {k: [0, 0] for k in ("sleep_candidates", "wake_candidates", "ops_held")}   # logged, replayed
@@ -125,11 +130,13 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
         ts = pd.Timestamp(r["timestamp"])
         if layer:
             layer.begin_step(r["iteration"], ts, pre, sleeping)
+        if forecaster:
+            forecaster.observe(ts, pre.get("ue_reports"))
         ctx, text = assemble(timestamp=ts, cell_ids=cell_ids, current_utilization=util,
                              enabled_tools=frozenset(r.get("tools_used") or []), sleeping_cell_ids=sleeping,
                              current_throughput_mbps=pre.get("avg_throughput_mbps"), intent_mbps=intent,
                              policy=policy, bindings=None, ops=layer, n12_prb=n12, spec=spec,
-                             kpi_cells=kpi_cells)
+                             kpi_cells=kpi_cells, forecaster=forecaster, names=dict(enumerate(keys)))
         tb_log, tb_new = r.get("tool_blocks") or {}, ctx.get("tool_blocks") or {}
         if tb_log.get("role_blocked"):
             skipped += 1                 # certified datasets: not in the log, not replayed

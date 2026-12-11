@@ -67,6 +67,11 @@ class Policy:
     lever_load_max: float = _P["lever_load_max"]
     lever_restore_prb: float = _P["lever_restore_prb"]
     lever_min_gain_w: float = _P["lever_min_gain_w"]
+    # the per-cell forecast and policy (rules.yaml group per_cell, the scoped guard, ops per cell), off by default
+    per_cell: bool = _P["per_cell"]
+    forecast_band: float = _P["forecast_band"]
+    forecast_tol: float = _P["forecast_tol"]
+    forecast_window: int = _P["forecast_window"]
 
 
 DEFAULT_POLICY = Policy()
