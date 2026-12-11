@@ -113,6 +113,12 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
    # policies/energy/README.md "Switches and rule groups"
    python experiments/full_harness_vtzcycle.py --intent "5 Mbps" --policy policies/user_aware.yaml
    python -m experiments.ops_ab --conditions full_ops ops_users      # the A/B on mock and the oCUDU fake
+
+   # Capacity levers: RF channel switching (4T/2T/1T) and bandwidth adaptation
+   # (100/60/40 MHz) next to carrier sleep, kWh by lever, symbol shutdown counted
+   # apart (off by default; mock and oCUDU only): policies/energy/README.md "Capacity levers"
+   USE_MOCK_RSG=1 python experiments/full_harness_vtzcycle.py --intent "5 Mbps" --policy policies/multi_lever.yaml
+   python -m experiments.ops_ab --conditions full_ops multi_lever
    ```
 
 ### Local

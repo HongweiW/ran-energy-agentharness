@@ -130,7 +130,9 @@ class FakeTransport:
     """An offline stand-in with a fixed capacity per cell, for tests and dry runs.
 
     A cell serves min(offered, capacity); its PRB use is offered / capacity,
-    capped at 100%. Power is 250 W + 12 W per active cell + 0.02 W per Mbit/s
+    capped at 100%. A cell with a DL PRB cap (cell_limits_set dl_max_rbs, as
+    the DU's scheduler limits) has capacity × cap / nof_prb and uses at most
+    the cap. Power is 250 W + 12 W per active cell + 0.02 W per Mbit/s
     (made-up numbers; they only make energy visible in a dry run).
     """
 
@@ -138,6 +140,7 @@ class FakeTransport:
         self.topo = topo
         self.locked: set[int] = set()        # nci
         self.traffic: dict | None = None
+        self.limits: dict[int, int] = {}     # du_index -> dl_max_rbs (absent or 0: no cap)
         self.log: list[dict] = []
 
     def du_command(self, cmd: dict) -> dict:
@@ -147,6 +150,13 @@ class FakeTransport:
         elif cmd.get("cmd") in ("cell_deactivate", "cell_activate"):
             nci = cmd["cgi"]["nci"]
             (self.locked.discard if cmd["cmd"] == "cell_activate" else self.locked.add)(nci)
+        elif cmd.get("cmd") == "cell_limits_set":
+            for c in cmd["cells"]:
+                self.limits[int(c["cell"])] = int(c.get("dl_max_rbs") or 0)
+        elif cmd.get("cmd") == "cell_limits_get":
+            n = int(cmd.get("nof_cells", 12))
+            return {"cells": [{"cell": i, "dl_max_rbs": self.limits.get(i, 0), "ul_max_rbs": 0,
+                               "max_ue_grants": 0} for i in range(n)], "period_s": 0.0}
         return {}
 
     def set_cell(self, cgi: dict, on: bool) -> None:
@@ -179,9 +189,11 @@ class FakeTransport:
             rates = (self.traffic["dl_mbps"][c.du_index * t: c.du_index * t + n_act]
                      if self.traffic else [])
             offered = sum(rates)
-            served = min(offered, lay["dl_capacity_mbps"])
+            rbs = self.limits.get(c.du_index) or lay["nof_prb"]
+            cap = lay["dl_capacity_mbps"] * rbs / lay["nof_prb"]
+            served = min(offered, cap)
             k = served / offered if offered else 0.0
-            prb = round(min(1.0, offered / lay["dl_capacity_mbps"]) * lay["nof_prb"])
+            prb = round(min(1.0, offered / cap) * rbs)
             cells.append({
                 "cell_metrics": {"pci": c.pci,
                                  "pdsch_prbs_used_per_tdd_slot_idx": [prb] * 6 + [0] * 4},

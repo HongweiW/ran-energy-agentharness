@@ -185,6 +185,52 @@ carrier_sleep:
       group: user_aware
       say: "Sleeping, coverage cell users > {$pair_ue_max + $ue_exit_offset:g}"
 
+# Capacity levers (plan step 5; levers.yaml rf_channels, bandwidth): which
+# reduced options each awake cell may take, and when it goes back to full.
+# The whole section is the group multi_lever (off by default). An option is
+# one state per lever; its capacity and saving are opt.capacity and
+# opt.saving_w. Full capacity is always allowed. The solver
+# (agent/energy_policy/solver.py) picks the allowed option that saves most.
+capacity_levers:
+  group: multi_lever
+
+  # A reduced option is allowed when every allow rule holds for it ...
+  allow:
+    - id: cl.awake
+      when: not cell.asleep
+      doc: A sleeping carrier has no capacity to reduce.
+    - id: cl.headroom
+      when: n1.prb / opt.capacity < $lever_load_max
+      say: "N1 load at the option's capacity < {$lever_load_max:g}%"
+      doc: The cell's users still fit, with headroom, in the capacity the option leaves.
+
+  # ... and no block rule holds for the cell.
+  block:
+    - id: cl.fault
+      when: cell.fault_active
+      label: fault
+    - id: cl.surge
+      when: net.surge_imminent
+      label: surge forecast
+      doc: No cut ahead of a forecast surge.
+    - id: cl.throughput
+      when: net.throughput_mbps < tp_floor
+      label: throughput guard
+      doc: No cut while users are near or below intent.
+
+  # A cell with reduced capacity goes back to full when a restore rule holds,
+  # now, whatever change control says (a restore only adds capacity).
+  restore:
+    - id: cl.restore_load
+      when: n1.capacity < 1 and n1.prb / n1.capacity >= $lever_restore_prb
+      say: "N1 load ≥ {$lever_restore_prb:g}%"
+    - id: cl.restore_surge
+      when: n1.capacity < 1 and net.surge_imminent
+      say: surge forecast
+    - id: cl.restore_qos
+      when: n1.capacity < 1 and net.throughput_mbps < net.intent_mbps
+      say: throughput below intent
+
 # The operations layer (agent/ops.py), after the rules, in this order. Off
 # for a run with --ops none. A stage can be switched off here or with --ops,
 # not moved: the order is fixed in code, and `check` refuses another order.

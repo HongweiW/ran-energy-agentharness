@@ -67,7 +67,8 @@ class FallbackPlanner:
 
 class RuleValidator:
     """Validator stand-in: the prompt's primary check as code. Rejects every
-    sleep action when the Sim 1 throughput is below the intent.
+    sleep action, and every capacity cut (a lever action that reduces
+    capacity, plan step 5), when the Sim 1 throughput is below the intent.
 
     A code validator: agent/validator.validate calls decide() with the data
     (agent/validator.ValidatorInput), not with the prompt, so a change to the
@@ -75,12 +76,12 @@ class RuleValidator:
     model_name = "rule-validator"
 
     def decide(self, inp) -> dict:
-        """The decision on inp: every sleep rejected when the Sim 1 throughput,
-        to the 2 decimals the Validator's prompt shows, is below the intent."""
+        """The decision on inp: every sleep and capacity cut rejected when the Sim 1
+        throughput, to the 2 decimals the Validator's prompt shows, is below the intent."""
         tp = float(f"{inp.sim_kpis['avg_throughput_mbps']:.2f}")
         rejected = [
             {"action": a["action"], "cell_id": a["cell_id"], "reason": "Sim 1 throughput below intent"}
-            for a in inp.actions if a["action"] == "sleep"
+            for a in inp.actions if a["action"] == "sleep" or a.get("reduces_capacity")
         ] if tp < inp.intent_mbps else []
         return {"approved": [], "rejected": rejected}
 

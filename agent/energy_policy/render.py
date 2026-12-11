@@ -73,5 +73,42 @@ def guidance_lines(spec: Spec, out: Outcome, state: State, params: dict[str, Any
     return lines
 
 
+def lever_lines(spec: Spec, lo, plan: dict, state: State, params: dict[str, Any]) -> list[str]:
+    """The capacity-lever lines (plan step 5): cells reduced now, the solver's SET lines with each
+    cell's allowed options, the cells going back to full, and the cells no cut may touch."""
+    spec = spec.active(params)
+    env = env_for(spec, state, params)
+    lines = []
+    reduced = {c: o for c, o in sorted(lo.current.items()) if o.capacity < 1.0}
+    if reduced:
+        lines.append("Capacity reduced now: " + "; ".join(
+            f"cell {c} {o.key} ({o.capacity:.0%})" for c, o in reduced.items()))
+    says = [r.say.render(env) for r in spec.cl_allow if r.say]
+    sets = {c: ch for c, ch in sorted(plan.items()) if not ch.restores}
+    if sets:
+        # one line per (option now, option planned, options allowed): cells alike share a line
+        groups: dict[tuple, list[int]] = {}
+        for c, ch in sets.items():
+            key = (ch.before.key, ch.option.key, tuple(o.key for o in lo.allowed[c]))
+            groups.setdefault(key, []).append(c)
+        lines.append(f"SET capacity (the allowed option that saves most; {', '.join(says)}):")
+        for (_, _, allowed), cells in groups.items():
+            ch = sets[cells[0]]
+            acts = ", ".join(f"{a['lever']} {a['state']}" for a in ch.actions())
+            lines.append(f"  cells {cells}: {acts} -> {ch.option.key}, saves {ch.option.saving_w:g} W, keeps "
+                         f"{ch.option.capacity:.0%} (allowed: {', '.join(allowed)})")
+    else:
+        lines.append("SET capacity: none")
+    back = {c: ch for c, ch in sorted(plan.items()) if ch.restores}
+    if back:
+        whys = sorted({r.say.render(env) for r in spec.cl_restore if r.say
+                       and any(r.id in ch.rule_ids for ch in back.values())})
+        lines.append(f"RESTORE full capacity ({'; '.join(whys)}): {sorted(back)}")
+    blocked = [(r.label or r.id, cells) for r in spec.cl_block for cells in [lo.blocked[r.id]] if cells]
+    if blocked:
+        lines.append("No capacity cut: " + "; ".join(f"{name}: {sorted(cells)}" for name, cells in blocked))
+    return lines
+
+
 def _says(spec: Spec, env, as_: str) -> str:
     return "; ".join(r.say.render(env) for r in spec.exits if r.as_ == as_ and r.say) or as_

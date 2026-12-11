@@ -320,6 +320,31 @@ def _is_mock(scenario) -> bool:
     return type(scenario).__module__.startswith(("mock_rsg", "ocudu_rsg"))
 
 
+def _levers_after(state: dict[int, dict], actions: list[dict]) -> dict[int, dict]:
+    """The reduced cells' lever states after these actions: set actions change a lever, a sleep
+    resets the cell to full (it comes back from sleep at full capacity). Cells at full are dropped."""
+    from agent.energy_policy import default_spec
+    from agent.energy_policy.levers import capacity_levers
+    full = {n: lv.full for n, lv in capacity_levers(default_spec()).items()}
+    out = {c: dict(s) for c, s in state.items()}
+    for a in actions:
+        c = a["cell_id"]
+        if a["action"] == "sleep":
+            out.pop(c, None)
+        elif a["action"] == "set":
+            out.setdefault(c, {})[a["lever"]] = a["state"]
+    return {c: {k: v for k, v in s.items() if v != full.get(k)} for c, s in out.items()
+            if any(v != full.get(k) for k, v in s.items())}
+
+
+def _caps(levers: dict[int, dict]) -> dict[int, float]:
+    """{cell: the capacity share of its lever states}."""
+    from agent.energy_policy import default_spec
+    from agent.energy_policy.levers import option_of
+    spec = default_spec()
+    return {c: option_of(spec, s).capacity for c, s in levers.items()}
+
+
 def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
     """
     Return (sim_test_fn, sim_apply_fn, set_virtual_ts).
@@ -347,8 +372,15 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
       Sim 1 with actions runs on scenario.twin, while observations (no
       actions) and Sim 2 run on the network. A session's extra_kpis()
       (server power, offered users) are added to the KPI dict under "extra".
+    - Capacity levers (plan step 5, "set" actions): each N1 cell's lever
+      states are tracked and replayed like the sleep state, as one
+      set_capacity command with the option's capacity share (the backend
+      needs scenario.capacity_levers: mock and oCUDU; VIAVI has none). A cell
+      put to sleep comes back at full capacity. A cell with a reduced option
+      reports it in per_site as n1_levers ({lever: state}) and n1_capacity.
     """
     cell_sleep_state:   dict[str, bool]       = {}   # cell_name -> is_sleeping
+    cell_lever_state:   dict[int, dict]       = {}   # cell_id -> {lever: state}, reduced cells only
     cell_name_map:      dict[int, str]         = {}   # int id -> full VIAVI name
     original_ue_dist:   list[list[int]]        = []   # cached from scenario config
     current_vts:        list                   = [None]  # mutable slot for virtual ts
@@ -393,6 +425,10 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
         scenario.config["System"]["duration"]   = SIM_DURATION
         target = twin if (twin is not None and actions and not update_state) else scenario
         extra: dict = {}
+        levers_now = _levers_after(cell_lever_state, actions or [])
+        if (levers_now or cell_lever_state) and not getattr(target, "capacity_levers", False):
+            raise RuntimeError("capacity levers (set actions) need the mock or oCUDU backend: "
+                               f"{type(target).__name__} has no set_capacity")
 
         def _attempt():
             sim = target.simulation(force_start=True, adk_pace=True)
@@ -408,6 +444,10 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
                 if not _is_mock(target):
                     _time.sleep(0.15)
 
+            for cid, share in _caps(cell_lever_state).items():
+                sim.command("set_capacity", cell=cell_name_map.get(cid, str(cid)), capacity=share,
+                            reason="accumulated state")
+
             # Apply new actions for this iteration
             for a in (actions or []):
                 cell_name = cell_name_map.get(a["cell_id"], str(a["cell_id"]))
@@ -415,6 +455,13 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
                     sim.command("turn_off", cell=cell_name, reason=a.get("reason", "energy optimization"))
                 elif a["action"] == "wake":
                     sim.command("turn_on",  cell=cell_name, reason=a.get("reason", "capacity needed"))
+            for cid, share in _caps(levers_now).items():
+                if share != _caps(cell_lever_state).get(cid, 1.0):
+                    sim.command("set_capacity", cell=cell_name_map.get(cid, str(cid)), capacity=share,
+                                reason="capacity lever")
+            for cid in set(_caps(cell_lever_state)) - set(_caps(levers_now)):
+                sim.command("set_capacity", cell=cell_name_map.get(cid, str(cid)), capacity=1.0,
+                            reason="capacity lever")
 
             sim.run_for(f"{SIM_DURATION}s")
             sim_ue   = sim.query("UEReports",   start=SIM_DURATION - 1, stop=SIM_DURATION)
@@ -438,6 +485,13 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
         kpis = _compute_kpis(sim_ue, sim_cell)
         if extra:
             kpis["extra"] = extra
+        # the reduced cells' lever states, as the rules read them (n1_levers, n1_capacity)
+        if levers_now:
+            keys = sorted(kpis.get("per_site", {}))
+            for cid, states in levers_now.items():
+                if cid < len(keys) and not kpis["per_site"][keys[cid]].get("n1_sleeping"):
+                    kpis["per_site"][keys[cid]]["n1_levers"] = dict(states)
+                    kpis["per_site"][keys[cid]]["n1_capacity"] = _caps({cid: states})[cid]
 
         # Twin fidelity: when Sim 2 applies exactly what the twin predicted in
         # Sim 1, log the prediction error (throughput and N1 PRB per cell).
@@ -457,8 +511,12 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
         # Persist state only for the apply simulation
         if update_state:
             for a in (actions or []):
+                if a["action"] not in ("sleep", "wake"):
+                    continue
                 cell_name = cell_name_map.get(a["cell_id"], str(a["cell_id"]))
                 cell_sleep_state[cell_name] = (a["action"] == "sleep")
+            cell_lever_state.clear()
+            cell_lever_state.update(levers_now)
 
         return _kpi_to_text_viavi(kpis), kpis
 
@@ -511,6 +569,7 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
 
     if replay_actions:
         replay_sleep_state(cell_sleep_state, cell_name_map, replay_actions)
+        cell_lever_state.update(_levers_after({}, replay_actions))
         print(f"Resumed sleep state: {sum(cell_sleep_state.values())} of "
               f"{len(cell_name_map)} N1 cells asleep.")
 
@@ -518,9 +577,11 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
 
 
 def replay_sleep_state(cell_sleep_state: dict, cell_name_map: dict, actions: list[dict]) -> None:
-    """Apply actions, in order, to the accumulated sleep state, as sim_apply_fn does."""
+    """Apply actions, in order, to the accumulated sleep state, as sim_apply_fn does (capacity-lever
+    actions do not change it)."""
     for a in actions:
-        cell_sleep_state[cell_name_map.get(a["cell_id"], str(a["cell_id"]))] = (a["action"] == "sleep")
+        if a["action"] in ("sleep", "wake"):
+            cell_sleep_state[cell_name_map.get(a["cell_id"], str(a["cell_id"]))] = (a["action"] == "sleep")
 
 
 # ── Resuming a run ────────────────────────────────────────────────────────────
@@ -713,9 +774,10 @@ def _kpi_to_text_viavi(kpis: dict) -> str:
              f"sleeping={kpis['sleeping_cells']}/{kpis['total_cells']}"]
     for idx, (site, s) in enumerate(sorted(kpis.get("per_site", {}).items())):
         state = "Sleeping" if s["n1_sleeping"] else "Awake"
+        cap = f"  N1_CAP={s['n1_capacity']:.0%}" if s.get("n1_levers") else ""   # a capacity lever cut it
         lines.append(
             f"  cell_id={idx}  {site}: N1_PRB={s['n1_prb']:.1f}%  N12_PRB={s['n12_prb']:.1f}%  "
-            f"QoS={s['avg_qos']:.2f} Mbps  [{state}]"
+            f"QoS={s['avg_qos']:.2f} Mbps  [{state}]{cap}"
         )
     return "\n".join(lines)
 

@@ -18,6 +18,8 @@ Cases (each a 96-step day at 5 Mbit/s):
              ops_deep_anytime  full_ops with deep sleep allowed at any hour
              ops_users    full_ops + the user- and service-aware rules
                           (policies/user_aware.yaml, plan step 4)
+             multi_lever  full_ops + the capacity levers: RF channels, bandwidth
+                          (policies/multi_lever.yaml, plan step 5)
   stress   forecast_wrong: the network runs stadium_event, the forecast
            expects a weekday (FORECAST_PROFILE): deep sleep meets surges it
            did not plan for. demand_noise: on the oCUDU fake, each measurement's
@@ -68,9 +70,9 @@ ABLATIONS = {
     "ops_deep_anytime": replace(OpsConfig(), name="deep_anytime", deep_sleep_window=(0, 24)),
 }
 # conditions that are full_ops under another policy file
-POLICY_CONDITIONS = {"ops_users": "policies/user_aware.yaml"}
+POLICY_CONDITIONS = {"ops_users": "policies/user_aware.yaml", "multi_lever": "policies/multi_lever.yaml"}
 CONDITIONS = ["rules", "full", "full_ops", "ops_deep_anytime", "ops_change", "ops_energy", "ops_verify",
-              "ops_users"]
+              "ops_users", "multi_lever"]
 PROFILES = ["weekday", "weekend", "stadium_event"]
 
 
@@ -127,7 +129,7 @@ def run_case(case: dict, root: Path, intent: str, iterations: int, llm: str, pol
 COLUMNS = ["kwh_per_day", "eur_per_day", "sleep_fraction", "qos_viol_mean", "avoidable_viol", "hidden_cov_steps",
            "hidden_qos_steps", "switches", "max_switch_step", "pingpong", "rollbacks", "precheck_rejected",
            "late_wakes", "deep_cell_h", "reward", "users_per_sleep", "sleeps_with_users", "protected_sleeps",
-           "p5_mbps", "p5_below_intent"]
+           "p5_mbps", "p5_below_intent", "lever_changes", "kwh_by_lever", "symbol_kwh_per_day"]
 
 
 def to_markdown(results: list[dict]) -> str:

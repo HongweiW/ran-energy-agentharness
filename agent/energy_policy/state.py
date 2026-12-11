@@ -31,11 +31,14 @@ COMPUTED = frozenset({
     "n1.ues", "n12.ues", "n1.ul_prb", "n12.ul_prb", "cell.p5_mbps",
     # the sector's services and terminals: the synthetic service-mix dataset (tools/service_mix.py)
     "cell.voice_ues", "cell.priority_ues", "cell.urllc_ues", "cell.n1_only_share", "cell.co_coverage",
+    # capacity levers (plan step 5): the cell's capacity now, from the measurement; the option being
+    # checked, filled in per option by rules.evaluate_levers
+    "n1.capacity", "opt.capacity", "opt.saving_w",
 })
 
 # per_site KPI key (experiments/common._compute_kpis) -> input
 KPI_INPUTS = {"n1_ues": "n1.ues", "n12_ues": "n12.ues", "n1_ul_prb": "n1.ul_prb", "n12_ul_prb": "n12.ul_prb",
-              "p5_qos": "cell.p5_mbps"}
+              "p5_qos": "cell.p5_mbps", "n1_capacity": "n1.capacity"}
 # service-mix column -> input; the user counts are capped at the N1 cell's measured users
 SERVICE_COUNTS = {"voice_ues": "cell.voice_ues", "priority_ues": "cell.priority_ues", "urllc_ues": "cell.urllc_ues"}
 SERVICE_SHARES = {"n1_only_share": "cell.n1_only_share", "co_coverage": "cell.co_coverage"}
@@ -54,12 +57,22 @@ class State:
     n12_prb: dict[int, float] | None = None
     role_blocked: dict[str, list[int]] = field(default_factory=dict)
     load_shift_on: bool = False
+    # each cell's capacity-lever states now ({cell: {lever: state}}; a lever not named is at full)
+    levers: dict[int, dict[str, str]] = field(default_factory=dict)
 
     def get(self, cell: int | None, name: str) -> Any:
         src = self.net if name.startswith("net.") else self.cells.get(cell, {})
         if name not in src:
             raise Unavailable(name)
         return src[name]
+
+
+def full_carrier_load(utilization: dict[int, float], kpi_cells: dict[int, dict] | None) -> dict[int, float]:
+    """The measured N1 PRB % per cell as a share of the full carrier: a cell whose capacity a lever cut
+    (per_site n1_capacity < 1) carries measured × n1_capacity. Unchanged without capacity levers."""
+    if not kpi_cells or not any((k or {}).get("n1_capacity") for k in kpi_cells.values()):
+        return utilization
+    return {c: round(u * float((kpi_cells.get(c) or {}).get("n1_capacity") or 1.0), 2) for c, u in utilization.items()}
 
 
 def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float], sleeping: list[int] | None,
@@ -118,5 +131,6 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
     put(net, "net.peak_pricing", pr.get("current_tier", "") == "peak", "energy_pricing" in on)
     put(net, "net.throughput_mbps", throughput_mbps, throughput_mbps is not None)
     put(net, "net.intent_mbps", intent_mbps, intent_mbps is not None)
+    levers = {c: dict(k["n1_levers"]) for c, k in (kpi_cells or {}).items() if k and k.get("n1_levers")}
     return State(list(cell_ids), cells, net, dict(utilization), asleep, n12_prb,
-                 {k: list(v) for k, v in (role_blocked or {}).items()}, "interference" in on)
+                 {k: list(v) for k, v in (role_blocked or {}).items()}, "interference" in on, levers)

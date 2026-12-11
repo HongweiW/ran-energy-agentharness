@@ -30,7 +30,11 @@ inputs:
     unit: "% PRB"
     source: kpi
     missing: 100.0
-    doc: The N1 capacity cell's downlink PRB load. A cell without a measurement counts as full.
+    doc: >-
+      The N1 capacity cell's downlink PRB load, as a share of its full carrier. A cell whose capacity
+      a lever cut (n1.capacity < 1) measures n1.prb / n1.capacity on its smaller carrier; the harness
+      scales the measurement back (state.full_carrier_load), so every rule, tool and ops stage
+      compares the same load. A cell without a measurement counts as full.
   n12.prb:
     type: float
     unit: "% PRB"
@@ -151,3 +155,25 @@ inputs:
     doc: >-
       Share of the N1 cell's area the N12 coverage cell also covers (site engineering data and UE
       measurement reports, as Huawei identifies co-coverage). Below 1, some users lose coverage.
+
+  # ── Capacity levers (plan step 5) ─────────────────────────────────────────
+  n1.capacity:
+    type: float
+    unit: share
+    source: kpi
+    doc: >-
+      The N1 cell's capacity now, as a share of the full carrier (the product of its lever states'
+      capacity factors; 1.0 at full). Reported by mock and oCUDU; VIAVI has no capacity levers.
+    missing: 1.0                   # not reported: the carrier is at full capacity
+  opt.capacity:
+    type: float
+    unit: share
+    source: lever
+    doc: >-
+      The capacity of the option being checked (capacity_levers.allow rules only): one state per
+      capacity lever, levers.yaml.
+  opt.saving_w:
+    type: float
+    unit: W
+    source: lever
+    doc: The idle power the option being checked saves against full capacity.

@@ -74,7 +74,8 @@ def _summary(spec: Spec) -> str:
     stages = ", ".join(f"{s.id}{'' if s.enabled else ' (off)'}" for s in spec.stages)
     return (f"{len(spec.params)} parameters ({n_tune} tunable), {len(spec.inputs)} inputs, "
             f"rules: {len(spec.enter)} enter, {len(spec.block)} block, {len(spec.guards)} guards, "
-            f"{len(spec.together)} together, {len(spec.exits)} exit; stages: {stages}; "
+            f"{len(spec.together)} together, {len(spec.exits)} exit; capacity_levers: {len(spec.cl_allow)} allow, "
+            f"{len(spec.cl_block)} block, {len(spec.cl_restore)} restore; stages: {stages}; "
             f"levers: {', '.join(spec.levers)}; objective: {spec.objective['objective']}")
 
 
@@ -128,6 +129,12 @@ def show(spec: Spec) -> str:
     for r in spec.exits:
         out.append(f"| `{r.id}` | exit ({r.as_}) | `{r.expr.text}` | {r.say.text if r.say else ''} | "
                    f"{'fixed. ' if r.fixed else ''}{f'only with ${r.group}. ' if r.group else ''}{r.doc} |")
+    if spec.cl_allow:
+        out += ["", "## capacity_levers rules (per awake cell and option)", "",
+                "| Id | Section | When | Says / label | Notes |", "|---|---|---|---|---|"]
+        for r in [*spec.cl_allow, *spec.cl_block, *spec.cl_restore]:
+            out.append(f"| `{r.id}` | {r.section.replace('lever_', '')} | `{r.expr.text}` | "
+                       f"{r.say.text if r.say else r.label} | {f'only with ${r.group}. ' if r.group else ''}{r.doc} |")
     out += ["", "## Ops stages (agent/ops.py), in order", ""]
     for s in spec.stages:
         out.append(f"**{s.id}**{'' if s.enabled else ' (off)'}")
@@ -137,10 +144,18 @@ def show(spec: Spec) -> str:
     out += ["", "## Levers (levers.yaml)", ""]
     for name, lv in spec.levers.items():
         out.append(f"**{name}** ({lv.get('cells', '')}): {' '.join(str(lv.get('doc', '')).split())}")
-        out.append(f"- awake: {lv['awake']['power_w']} W + {lv['awake']['load_slope_w']} W × load")
-        for st, d in lv["states"].items():
-            out.append(f"- {st}: {d['power_w']} W, capacity {d.get('capacity', 0)}, switch {d['switch_kwh']} kWh, "
-                       f"back on air after {d['wake_steps']} step(s){'' if d.get('enabled', True) else ' (off)'}")
+        if lv.get("accounted"):
+            out.append(f"- counted only: saves {lv['saving_w']} W × (1 − PRB load) per awake cell")
+        elif "awake" in lv:
+            out.append(f"- awake: {lv['awake']['power_w']} W + {lv['awake']['load_slope_w']} W × load")
+            for st, d in lv["states"].items():
+                out.append(f"- {st}: {d['power_w']} W, capacity {d.get('capacity', 0)}, switch {d['switch_kwh']} "
+                           f"kWh, back on air after {d['wake_steps']} step(s)"
+                           f"{'' if d.get('enabled', True) else ' (off)'}")
+        else:
+            for st, d in lv["states"].items():
+                out.append(f"- {st}: capacity {d['capacity']}, saves {d['saving_w']} W, switch "
+                           f"{d.get('switch_kwh', 0)} kWh{' (full)' if st == lv['full'] else ''}")
     pen = spec.objective["penalties"]
     out += ["", "## Objective (objective.yaml)", "",
             f"`{spec.objective['objective']}` − {pen['qos_weight']} × avoidable QoS violation rate "

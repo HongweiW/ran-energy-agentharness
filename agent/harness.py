@@ -70,6 +70,7 @@ from agent.llm_call  import FAILED, status_of
 from agent.safety    import CircuitBreaker, SafetyConfig
 from agent.energy_policy import default_spec, params_for
 from agent.energy_policy.actions import Menu, make, rejected as rejected_action, as_cell_id
+from agent.energy_policy.state import full_carrier_load
 from agent.prompts   import prompt_hash, render, reply_of
 from tools.energy_pricing import query as energy_pricing_query
 from tools.interference   import joint_check as interference_joint_check
@@ -232,12 +233,15 @@ class AgentHarness:
         # system prompts rendered with them (agent/prompts)
         self.spec                   = default_spec()
         self.params                 = params_for(self.policy, ops, self.spec)
+        # With the capacity levers on ($multi_lever), the lever prompts (planner.v3, validator.v2)
+        levers_on = bool(self.params.get("multi_lever"))
         if planner_system_prompt is None:
-            self.planner_prompt_id, self.planner_text = "planner.v2", render("planner.v2", self.params)
+            self.planner_prompt_id = "planner.v3" if levers_on else "planner.v2"
+            self.planner_text = render(self.planner_prompt_id, self.params)
         else:
             self.planner_prompt_id, self.planner_text = prompt_id(planner_system_prompt), planner_system_prompt
-        self.validator_prompt_id    = "validator.v1"
-        self.validator_text         = render("validator.v1", self.params)
+        self.validator_prompt_id    = "validator.v2" if levers_on else "validator.v1"
+        self.validator_text         = render(self.validator_prompt_id, self.params)
         # The replies the prompts ask for (agent/replies.py), enforced where the endpoint can
         self.planner_reply          = None if self.planner_prompt_id == "custom" else reply_of(self.planner_prompt_id)
         self.validator_reply        = reply_of(self.validator_prompt_id)
@@ -283,6 +287,8 @@ class AgentHarness:
         if pre_kpis and pre_kpis.get("per_site"):
             kpi_cells = {j: v for j, (_, v) in enumerate(sorted(pre_kpis["per_site"].items()))}
             n12 = {j: v["n12_prb"] for j, v in kpi_cells.items()}
+            # a cell a capacity lever cut: its load as a share of the full carrier (inputs.yaml n1.prb)
+            current_utilization = full_carrier_load(current_utilization, kpi_cells)
 
         # Step 1 — assemble tool context
         tool_ctx, tool_block = assemble(
@@ -391,6 +397,30 @@ class AgentHarness:
                         proposed.append(harness("wake", cid, reason))
                         have_wake.add(cid)
 
+        # Capacity levers (plan step 5, $multi_lever): the restores the rules ask for always go (they
+        # only add capacity), like the harness's wakes; the solver's cuts go when the Planner gave no
+        # answer of its own (the stand-in, or an empty reply), as the sleep candidates do.
+        levers = tool_ctx.get("levers")
+        if levers and levers.get("plan"):
+            have = {(a["cell_id"], a["lever"]) for a in proposed}
+            switched = {a["cell_id"] for a in proposed if a["action"] in ("sleep", "wake")}
+            restoring = set(levers.get("restoring") or [])
+            add = [dict(a) for a in levers["plan"]
+                   if (a["cell_id"], a["lever"]) not in have and a["cell_id"] not in switched
+                   and (a["cell_id"] in restoring or (not planner_answered and not planner_failed))]
+            for a in add:
+                why = menu.why_not(a)
+                if why:
+                    rule_rejected.append(rejected_action(a, *why))
+                else:
+                    proposed.append(a)
+            if add:
+                proposed, more = menu.screen_levers(proposed)
+                rule_rejected += more
+                if not planner_answered and not planner_failed and any(a.get("reduce") for a in add):
+                    plan_keys = tool_ctx.get("tool_blocks", {}).get("lever_plan", {})
+                    planner_raw += f"\n[lever-plan] harness applies the solver's capacity plan: {plan_keys}"
+
         # Certified-blocker rule: enforced here, before Sim 1 and the Validator,
         # so neither LLM can sleep a cell that must be on air
         role_blocked = tool_ctx.get("role_blocked") or {}
@@ -418,6 +448,7 @@ class AgentHarness:
             harness_wakes = (set(forced) | set(tool_ctx.get("wake_candidates") or [])
                              | set(static_wake_candidates or []) | set(tool_ctx.get("required_wake") or []))
             proposed, _ = self.ops.gate_wakes(proposed, harness_wakes, set(static_wake_candidates or []))
+            proposed = self.ops.gate_levers(proposed)
 
         # Load-shift rule: the SLEEP list was checked as a whole, but the Planner
         # may pick a subset or a different mix, so check the sleeps actually
@@ -446,11 +477,9 @@ class AgentHarness:
         # Ops layer: pre-check each sleep's sector on the Sim 1 prediction;
         # if one is rejected, test the rest again so the Validator sees them
         if self.ops and proposed:
-            sleeps = {a["cell_id"]: a for a in proposed if a["action"] == "sleep"}
             proposed, pre_rejected = self.ops.precheck(proposed, sim1_kpis)
             if pre_rejected:
-                rule_rejected += [rejected_action(sleeps[r["cell_id"]], "verify.precheck", r["reason"])
-                                  for r in pre_rejected]
+                rule_rejected += [rejected_action(r, "verify.precheck", r["reason"]) for r in pre_rejected]
                 if proposed:
                     sim1_summary, sim1_kpis = self.sim_test_fn(proposed)
                 else:
@@ -474,21 +503,32 @@ class AgentHarness:
                 info=validator_info,
             )
             validator_status = status_of(validator_raw, read_decision) if proposed else "skipped"
-        # Fail closed: no usable Validator answer rejects every sleep (wakes stay approved)
+        # Fail closed: no usable Validator answer rejects every sleep and every capacity cut (wakes
+        # and restores stay approved)
         sleeps = {a["cell_id"]: a for a in proposed if a["action"] == "sleep"}
+        cuts: dict[int, list[dict]] = {}
+        for a in proposed:
+            if a["action"] == "set" and a.get("reduce"):
+                cuts.setdefault(a["cell_id"], []).append(a)
         if self.safety.fail_closed and (degraded or validator_status in FAILED):
             why = "degraded mode" if degraded else validator_status
             rejected = [rejected_action(a, "gr.fail_closed", f"validator_unavailable: {why}")
-                        for a in sleeps.values()]
+                        for a in [*sleeps.values(), *(x for acts in cuts.values() for x in acts)]]
         else:
-            # The Validator's rejections of proposed sleeps, as those actions; a
+            # The Validator's rejections of proposed sleeps and cuts, as those actions; a
             # rejection of an action nobody proposed (or of a wake) changes nothing
-            vetoed: dict[int, dict] = {}
+            vetoed: dict[int, list[dict]] = {}
             for r in rejected:
-                c = as_cell_id(r.get("cell_id")) if isinstance(r, dict) and r.get("action") == "sleep" else None
-                if c in sleeps and c not in vetoed:
-                    vetoed[c] = rejected_action(sleeps[c], "gr.validator_veto", str(r.get("reason") or ""))
-            rejected = list(vetoed.values())
+                kind = r.get("action") if isinstance(r, dict) else None
+                c = as_cell_id(r.get("cell_id")) if kind in ("sleep", "set") else None
+                if c is None or c in vetoed:
+                    continue
+                if kind == "sleep" and c in sleeps:
+                    vetoed[c] = [rejected_action(sleeps[c], "gr.validator_veto", str(r.get("reason") or ""))]
+                elif kind == "set" and c in cuts:
+                    vetoed[c] = [rejected_action(a, "gr.validator_veto", str(r.get("reason") or ""))
+                                 for a in cuts[c]]
+            rejected = [x for acts in vetoed.values() for x in acts]
         # Veto-only semantics: approved = proposed minus explicitly rejected.
         # This is robust against the model omitting safe actions from "approved".
         #

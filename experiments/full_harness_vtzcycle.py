@@ -48,7 +48,7 @@ from agent.harness import AgentHarness
 from agent.context import ALL_TOOLS
 from agent.catalog import load_catalog
 from agent.discovery import add_discovery_args, discover, resolve
-from agent.policy import DEFAULT_POLICY, Policy, load_policy, tunable_params
+from agent.policy import DEFAULT_POLICY, Policy, load_policy, policy_record, tunable_params
 from agent.ops import config_dict, load_ops
 from agent.planner import LEGACY_SYSTEM_PROMPT, prompt_id
 from agent.safety import PERMISSIVE, SafetyConfig
@@ -249,7 +249,7 @@ def main():
     enabled    = frozenset(args.tools)
     discovery  = None
     resume     = load_resume(args.resume, {"intent": args.intent, "iterations": args.iterations,
-                                           "policy": {"name": policy.name, **tunable_params(policy)}}) \
+                                           "policy": policy_record(policy)}) \
         if args.resume else None
     if args.discover:
         saved = (resume.config.get("discovery") if resume else None)
@@ -295,7 +295,7 @@ def main():
             "intent":          args.intent,
             "iterations":      args.iterations,
             "tools":           sorted(enabled),
-            "policy":          {"name": policy.name, **tunable_params(policy)},
+            "policy":          policy_record(policy),
             **({"ops": config_dict(ops)} if ops is not None else {}),
             **({"discovery": discovery.to_dict()} if discovery is not None else {}),
             "fallback":        fallback,

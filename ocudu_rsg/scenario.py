@@ -62,11 +62,14 @@ def _ratio(config: dict) -> float:
 
 # ── report parsing ──────────────────────────────────────────────────────────
 
-def parse_reports(topo, reports: list[dict], users: dict[str, float], locked: set[str]):
+def parse_reports(topo, reports: list[dict], users: dict[str, float], locked: set[str],
+                  caps: dict[str, float] | None = None):
     """DU reports -> (UEReports, CellReports) in VIAVI's column names.
 
     PRB %: per cell, the mean of the PDSCH PRBs used over its DL slots (TDD
-    slot indices with any PDSCH in the window) / nof_prb. Throughput: the
+    slot indices with any PDSCH in the window) / nof_prb; for a cell whose
+    capacity a lever cut (caps: {name: share of the carrier}, applied as a DL
+    PRB cap) / the PRBs it may use, so 100% is the reduced carrier full. Throughput: the
     cell's DL rate summed over its test UEs, divided by the users it stands
     for, one UEReports row per user (so the mean is per user, as in VIAVI).
     Cells without a report (locked, or down) read 0 PRB and 0 Mbit/s.
@@ -84,7 +87,7 @@ def parse_reports(topo, reports: list[dict], users: dict[str, float], locked: se
 
     cell_rows, ue_rows = [], []
     for cell in topo.cells:
-        nof_prb = topo.layers[cell.layer]["nof_prb"]
+        nof_prb = topo.layers[cell.layer]["nof_prb"] * (caps or {}).get(cell.name, 1.0)
         rows = prb_rows.get(cell.pci, [])
         prb_pct = 0.0
         if rows:
@@ -114,15 +117,21 @@ class LiveSession:
     def __init__(self, scn: "Scenario") -> None:
         self.scn = scn
         self.desired: set[str] = set()
+        self.desired_caps: dict[str, float] = {}   # capacity levers: {cell: share of the carrier}
         self._ue = self._cell = None
         self._extra: dict = {}
 
     def start(self) -> None:
         self.desired = set()                    # SDK semantics: a fresh run starts all awake
+        self.desired_caps = {}
 
-    def command(self, cmd: str, cell: str, reason: str = "") -> None:
+    def command(self, cmd: str, cell: str, reason: str = "", capacity: float | None = None) -> None:
+        """turn_off / turn_on a cell, or set_capacity (a capacity lever: the share of the carrier)."""
         if cell not in {c.name for c in self.scn.topo.n1}:
             raise ValueError(f"{cell} is not a sleepable N1 cell of the oCUDU topology")
+        if cmd == "set_capacity":
+            self.desired_caps[cell] = float(capacity)
+            return
         (self.desired.add if cmd == "turn_off" else self.desired.discard)(cell)
 
     def run_for(self, duration: str) -> None:
@@ -138,6 +147,9 @@ class LiveSession:
         if wake:
             t.wait(scn.unlock_s)
         scn.locked -= wake
+        # 1b. capacity levers: the DL PRB cap of every cell on air (a cell going to sleep back to none)
+        scn.apply_caps({c.name: (1.0 if c.name in self.desired else self.desired_caps.get(c.name, 1.0))
+                        for c in scn.topo.n1 if c.name not in scn.locked})
         # 2. move the users (traffic) to the new layout; the cells to sleep already carry none
         t.du_command(du_traffic_command(scn.topo, users, scn.locked | sleep))
         # 3. lock the cells now empty
@@ -150,10 +162,12 @@ class LiveSession:
         reports = t.du_metrics(scn.window_s)
         if not reports:
             raise RuntimeError("no DU metrics report in the window (DU down or metrics disabled?)")
-        self._ue, self._cell = parse_reports(scn.topo, reports, users, scn.locked)
+        self._ue, self._cell = parse_reports(scn.topo, reports, users, scn.locked, scn.caps)
         self._extra = {"server_power": t.power_w(),
                        "offered_users": {k: round(v, 1) for k, v in users.items()}}
-        scn.twin.learn(self._cell, users)
+        if any(f < 1.0 for f in scn.caps.values()):
+            self._extra["dl_prb_caps"] = {k: v for k, v in sorted(scn.caps.items()) if v < 1.0}
+        scn.twin.learn(self._cell, users, scn.caps)
 
     def query(self, table: str, start: int = 0, stop: int = 10) -> pd.DataFrame:
         return self._ue if table == "UEReports" else self._cell
@@ -177,6 +191,7 @@ class Scenario:
     """
 
     live = True
+    capacity_levers = True        # set_capacity: a DL PRB cap per cell (DU cell_limits_set)
 
     def __init__(self, transport=None, topology_path: str | None = None) -> None:
         self.topo = topo_mod.load(topology_path)
@@ -188,6 +203,7 @@ class Scenario:
         self.unlock_s = float(os.getenv("OCUDU_UNLOCK_S", "5"))
         self.verify_s = float(os.getenv("OCUDU_VERIFY_S", "20"))
         self.locked = self._read_locked()
+        self.caps = self._read_caps()
         self.twin = TwinScenario(self)
         # OCUDU_DEMAND_NOISE (an experiment knob, default 0): the demand each
         # measurement sees is the schedule's × a factor drawn around 1 with this
@@ -208,6 +224,39 @@ class Scenario:
     def _read_locked(self) -> set[str]:
         """N1 cells that are off now (the network outlives the run)."""
         return self.transport.cells_off(self.topo, [c.name for c in self.topo.n1])
+
+    def _read_caps(self) -> dict[str, float]:
+        """Each N1 cell's DL PRB cap now, as a share of its carrier (the network outlives the run).
+        A DU without cell_limits_get reads as no caps."""
+        try:
+            got = self.transport.du_command({"cmd": "cell_limits_get", "nof_cells": len(self.topo.cells)})
+        except Exception as e:                      # an older DU: no capacity levers there
+            log.warning("cell_limits_get failed (%s): assuming no PRB caps", e)
+            return {}
+        by_index = {int(c["cell"]): int(c.get("dl_max_rbs") or 0) for c in got.get("cells", [])}
+        caps = {}
+        for c in self.topo.n1:
+            rbs = by_index.get(c.du_index, 0)
+            if rbs:
+                caps[c.name] = round(rbs / self.topo.layers[c.layer]["nof_prb"], 4)
+        return caps
+
+    def apply_caps(self, wanted: dict[str, float]) -> None:
+        """Set the DL PRB caps that differ from those in force (one cell_limits_set): share 1.0 is no
+        cap (0), else round(nof_prb × share) PRBs per slot."""
+        cells = []
+        for name, share in sorted(wanted.items()):
+            if abs(share - self.caps.get(name, 1.0)) < 1e-6:
+                continue
+            c = self.topo.by_name(name)
+            rbs = 0 if share >= 1.0 else max(1, round(self.topo.layers[c.layer]["nof_prb"] * share))
+            cells.append({"cell": c.du_index, "dl_max_rbs": rbs, "ul_max_rbs": 0, "max_ue_grants": 0})
+            if share >= 1.0:
+                self.caps.pop(name, None)
+            else:
+                self.caps[name] = share
+        if cells:
+            self.transport.du_command({"cmd": "cell_limits_set", "cells": cells})
 
     def verify(self, names: set[str]) -> None:
         """Wait until every changed cell is in the state sent; raise after OCUDU_VERIFY_S.
@@ -246,6 +295,7 @@ class TwinScenario:
     """
 
     live = False
+    capacity_levers = True
 
     def __init__(self, live: Scenario) -> None:
         self.live_scn = live
@@ -253,13 +303,15 @@ class TwinScenario:
         self.config = live.config               # same UE counts: make_sim_fns edits one dict
         self.capacity = {c.name: float(self.topo.layers[c.layer]["dl_capacity_mbps"]) for c in self.topo.cells}
 
-    def learn(self, cell_df: pd.DataFrame, users: dict[str, float]) -> None:
+    def learn(self, cell_df: pd.DataFrame, users: dict[str, float], caps: dict[str, float] | None = None) -> None:
+        """caps: the cells' capacity-lever shares; a capped cell's PRB % is of its reduced carrier,
+        so its estimate is scaled back to the full carrier."""
         rate = self.topo.user_rate_mbps
         for _, row in cell_df.iterrows():
             name, prb = row["Viavi.Cell.Name"], float(row["RRU.PrbTotDl"])
             offered = users.get(name, 0.0) * rate
             if prb >= 5.0 and prb < 99.0 and offered > 0:
-                est = offered / (prb / 100.0)
+                est = offered / (prb / 100.0) / (caps or {}).get(name, 1.0)
                 self.capacity[name] = round(0.7 * self.capacity[name] + 0.3 * est, 1)
 
     def simulation(self, force_start: bool = True, adk_pace: bool = True) -> "TwinSession":
@@ -270,12 +322,17 @@ class TwinSession:
     def __init__(self, twin: TwinScenario) -> None:
         self.twin = twin
         self.sleeping: set[str] = set()
+        self.caps: dict[str, float] = {}
         self._ue = self._cell = None
 
     def start(self) -> None:
         self.sleeping = set()
+        self.caps = {}
 
-    def command(self, cmd: str, cell: str, reason: str = "") -> None:
+    def command(self, cmd: str, cell: str, reason: str = "", capacity: float | None = None) -> None:
+        if cmd == "set_capacity":
+            self.caps[cell] = float(capacity)
+            return
         (self.sleeping.add if cmd == "turn_off" else self.sleeping.discard)(cell)
 
     def run_for(self, duration: str) -> None:
@@ -285,7 +342,7 @@ class TwinSession:
         for c in topo.cells:
             off = c.name in self.sleeping
             offered = 0.0 if off else users[c.name] * rate
-            cap = self.twin.capacity[c.name]
+            cap = self.twin.capacity[c.name] * (1.0 if off else self.caps.get(c.name, 1.0))
             cells.append({"Viavi.Cell.Name": c.name, "Viavi.isEnergySaving": int(off),
                           "RRU.PrbTotDl": round(min(100.0, 100.0 * offered / cap), 1),
                           "RRC.ConnMean": 0.0 if off else round(users[c.name], 1),

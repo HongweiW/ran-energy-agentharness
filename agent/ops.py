@@ -55,7 +55,7 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
-from agent.energy_model import PowerModel, choose_depth, step_energy
+from agent.energy_model import PowerModel, choose_depth, lever_energy, step_energy
 from agent.energy_policy import default_spec
 
 STEP_MINUTES = 15
@@ -194,6 +194,10 @@ class OpsLayer:
     _late: set = field(default_factory=set)
     sleep_ratio: dict[int, float] = field(default_factory=dict)   # load ratio when each cell went to sleep
     _ratio_now: float = 1.0
+    # capacity levers (plan step 5): the step of each cell's last lever change, and cells whose cut
+    # failed the pre-check (no new cut until the step given)
+    lever_change: dict[int, int] = field(default_factory=dict)
+    lever_hold: dict[int, tuple[int, str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.model = self.cfg.power_model()
@@ -209,6 +213,16 @@ class OpsLayer:
         """Why a sector with its capacity cell asleep breaches, or None."""
         if s.get("n12_prb", 0.0) > self.cfg.coverage_prb_max:
             return f"coverage cell at {s['n12_prb']:.0f}% PRB > {self.cfg.coverage_prb_max:.0f}%"
+        floor = self.intent_mbps * self.cfg.sector_qos_floor
+        if 0.0 < s.get("avg_qos", 0.0) < floor:
+            return f"sector users at {s['avg_qos']:.2f} Mbps < {floor:.2f}"
+        return None
+
+    def _cut_breach(self, s: dict) -> str | None:
+        """Why a sector whose capacity cell lost capacity to a lever breaches, or None: the cell itself
+        near full, or the sector's users under the floor."""
+        if s.get("n1_prb", 0.0) > self.cfg.coverage_prb_max:
+            return f"capacity cell at {s['n1_prb']:.0f}% PRB > {self.cfg.coverage_prb_max:.0f}%"
         floor = self.intent_mbps * self.cfg.sector_qos_floor
         if 0.0 < s.get("avg_qos", 0.0) < floor:
             return f"sector users at {s['avg_qos']:.2f} Mbps < {floor:.2f}"
@@ -242,6 +256,7 @@ class OpsLayer:
             if to_light:
                 self._record["deep_to_light"] = to_light
         self.quarantine = {c: q for c, q in self.quarantine.items() if q[0] > self.step}
+        self.lever_hold = {c: q for c, q in self.lever_hold.items() if q[0] > self.step}
 
         if not (self.cfg.verification and per_site):
             return
@@ -434,9 +449,33 @@ class OpsLayer:
             self._record["wakes_held"] = held
         return kept, held
 
+    def gate_levers(self, proposed: list[dict]) -> list[dict]:
+        """Hold capacity cuts (lever actions with reduce) on a cell whose levers changed less than
+        min_dwell_steps ago, or whose last cut failed the pre-check. Restores always go."""
+        kept, held = [], []
+        for a in proposed:
+            c = a["cell_id"]
+            why = None
+            if a["action"] == "set" and a.get("reduce"):
+                if c in self.lever_hold:
+                    why = ("verify.lever_hold", f"cut held until step {self.lever_hold[c][0]}: {self.lever_hold[c][1]}")
+                elif self.cfg.change_control and c in self.lever_change:
+                    left = self.cfg.min_dwell_steps - (self.step - self.lever_change[c])
+                    if left > 0:
+                        why = ("cc.lever_dwell", f"dwell: capacity changed {self.step - self.lever_change[c]} "
+                                                 f"step(s) ago, cut held {left} more")
+            if why:
+                held.append({**a, "rule_id": why[0], "reason": why[1]})
+            else:
+                kept.append(a)
+        if held:
+            self._record["levers_held"] = held
+        return kept
+
     # ── 4. after Sim 1: per-sector pre-check of the sleeps ───────────────────
     def precheck(self, proposed: list[dict], sim1_kpis: dict | None) -> tuple[list[dict], list[dict]]:
-        """Reject sleeps whose own sector breaches in the Sim 1 prediction."""
+        """Reject sleeps, and capacity cuts, whose own sector breaches in the Sim 1 prediction. The
+        rejected come back as the actions, with the reason."""
         per_site = (sim1_kpis or {}).get("per_site") or {}
         if not (self.cfg.verification and per_site):
             return proposed, []
@@ -444,24 +483,37 @@ class OpsLayer:
         kept, rejected = [], []
         for a in proposed:
             c = a["cell_id"]
-            why = self._breach(per_site[keys[c]]) if a["action"] == "sleep" and c < len(keys) else None
+            why = None
+            if c < len(keys):
+                if a["action"] == "sleep":
+                    why = self._breach(per_site[keys[c]])
+                elif a["action"] == "set" and a.get("reduce"):
+                    why = self._cut_breach(per_site[keys[c]])
             if why:
-                rejected.append({"action": "sleep", "cell_id": c,
-                                 "reason": f"verification pre-check: Sim 1 predicts {why} in {keys[c]}"})
-                self.quarantine[c] = (self.step + self.cfg.min_dwell_steps, f"pre-check at step {self.step}: {why}")
+                rejected.append({**a, "reason": f"verification pre-check: Sim 1 predicts {why} in {keys[c]}"})
+                hold = (self.step + self.cfg.min_dwell_steps, f"pre-check at step {self.step}: {why}")
+                if a["action"] == "sleep":
+                    self.quarantine[c] = hold
+                else:
+                    self.lever_hold[c] = hold
             else:
                 kept.append(a)
         if rejected:
-            self._record["precheck_rejected"] = [r["cell_id"] for r in rejected]
+            self._record["precheck_rejected"] = list(dict.fromkeys(r["cell_id"] for r in rejected))
         return kept, rejected
 
     # ── 5. end of step: state and energy ─────────────────────────────────────
     def end_step(self, approved: list[dict], state_kpis: dict | None, price_per_kwh: float | None) -> dict:
         """Record what was applied; return the step's "ops" log record."""
         switches: dict[str, int] = {}
+        changes: list[tuple[str, str]] = []
         plan = self.shaped.depth if self.shaped else {}
         for a in approved:
             c = a["cell_id"]
+            if a["action"] == "set":                 # a capacity lever: no sleep state changes
+                self.lever_change[c] = self.step
+                changes.append((a["lever"], a["state"]))
+                continue
             self.last_change[c] = (self.step, a["action"])
             if a["action"] == "sleep":
                 d = plan.get(c, "light")
@@ -481,7 +533,8 @@ class OpsLayer:
             d = self.depth.get(c, "light")
             by_depth[d] = by_depth.get(d, 0) + 1
         rec = dict(self._record)
-        rec["energy"] = step_energy(self.model, by_depth, warming, switches, price_per_kwh)
+        rec["energy"] = step_energy(self.model, by_depth, warming, switches, price_per_kwh,
+                                    levers=lever_energy(per_site, changes))
         if self.rollback:
             rec["rollback"] = {str(c): r for c, r in self.rollback.items()}
         if self.shaped:

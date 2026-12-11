@@ -1,7 +1,11 @@
 # The ways a cell can save energy, and what each state of a lever costs.
 #
-# Step 2 of docs/ENERGY_SAVING_PLAN.md holds the one lever the harness uses
-# today. RF channel switching and bandwidth adaptation come in step 5.
+# carrier_sleep switches a capacity carrier off. rf_channels and bandwidth
+# (plan step 5) keep it on air with less capacity and less power; they are
+# used only while $multi_lever is on (rules.yaml, section capacity_levers),
+# and can be combined: a cell's capacity is the product of its states'
+# capacity factors, its saving the sum of their savings. symbol_shutdown is
+# not decided by the harness: it is on in every awake cell and only counted.
 #
 # Power figures: EARTH macro cell (Auer et al. 2011) where marked, otherwise
 # ASSUMPTION. Replace the assumptions with the vendor's figures for the radio
@@ -39,3 +43,63 @@ levers:
         doc: >-
           Radio unit powered down. Only inside $deep_sleep_window, and only when the forecast expects
           the sleep to outlast the warm-up.
+
+  # ── Capacity levers (plan step 5) ─────────────────────────────────────────
+  # A state's capacity is the share of the full carrier's downlink capacity
+  # it keeps; saving_w is the idle power it saves against the full state (the
+  # load-dependent power stays with the traffic). ASSUMPTIONS, sized so that
+  # a carrier on air always draws more than one in light sleep (all levers at
+  # their deepest save less than light sleep's 130 - 75 = 55 W; load_spec
+  # checks it): about 10 W of PA bias and RF per muted TX chain, idle
+  # baseband and RF power that falls with bandwidth (TR 38.864's power-state
+  # model scales with bandwidth). Replace with vendor figures.
+  rf_channels:
+    doc: >-
+      Mute TX chains of the N1 carrier (Huawei RF channel intelligent shutdown). Fewer MIMO layers
+      and less beamforming gain: capacity drops, users stay.
+    cells: N1
+    apply:
+      viavi: none                  # VIAVI can only switch cells
+      mock: simulated              # PRB / capacity; throughput as part of a sleeping cell
+      ocudu: emulated              # DU cell_limits_set caps the cell's DL PRBs; the scheduler reacts for real
+    full: 4T
+    states:
+      4T: {capacity: 1.0, saving_w: 0.0, switch_kwh: 0.0}
+      2T:
+        capacity: 0.7              # ASSUMPTION: rank 2 of 4, beamforming gain lost
+        saving_w: 20.0             # ASSUMPTION: two chains off
+        switch_kwh: 0.0005         # ASSUMPTION
+        doc: Two of four TX chains muted.
+      1T:
+        capacity: 0.45             # ASSUMPTION
+        saving_w: 30.0             # ASSUMPTION: three chains off
+        switch_kwh: 0.0005
+        doc: One TX chain left.
+  bandwidth:
+    doc: >-
+      Narrow the N1 carrier (bandwidth adaptation): fewer PRBs, less baseband and RF power; users stay.
+    cells: N1
+    apply:
+      viavi: none
+      mock: simulated
+      ocudu: emulated              # cell_limits_set dl_max_rbs = the narrower carrier's PRBs
+    full: 100MHz
+    states:
+      100MHz: {capacity: 1.0, saving_w: 0.0, switch_kwh: 0.0}
+      60MHz:
+        capacity: 0.6              # PRB ratio
+        saving_w: 8.0              # ASSUMPTION
+        switch_kwh: 0.0005         # ASSUMPTION: a reconfiguration
+        doc: 60 of 100 MHz.
+      40MHz:
+        capacity: 0.4
+        saving_w: 12.0             # ASSUMPTION
+        switch_kwh: 0.0005
+        doc: 40 of 100 MHz.
+  symbol_shutdown:
+    doc: >-
+      Micro sleep: the PA is off in symbols with nothing to send. On in every awake cell, decided by
+      the scheduler, not the harness: only counted, as its own line next to the kWh the harness saves.
+    cells: N1
+    accounted: true
+    saving_w: 12.0                 # ASSUMPTION: at zero load; × (1 − PRB load) for an awake N1 cell

@@ -18,6 +18,12 @@ rule whose tool or catalog the run switched off is not listed. A rule in a group
 whose switch is off ($user_aware ...) is not evaluated at all
 (Spec.active).
 
+evaluate_levers() does the same for the capacity_levers section (plan step
+5, switch $multi_lever): per awake cell, which reduced options of
+levers.yaml the allow rules admit, which block rules hold, and whether a
+restore rule sends a reduced cell back to full; agent/energy_policy/solver.py
+then picks one option per cell.
+
 Role in the harness: agent/context.assemble builds the state
 (agent/energy_policy/state.py), calls evaluate, hands the candidates and
 wakes to the ops layer (agent/ops.py), and renders the result with
@@ -29,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from agent.energy_policy.expr import Env, Unavailable
+from agent.energy_policy.levers import Option, full_option, option_of, options
 from agent.energy_policy.spec import Rule, Spec
 from agent.energy_policy.state import State
 from tools.interference import joint_check as interference_joint_check
@@ -144,3 +151,80 @@ def evaluate(spec: Spec, state: State, params: dict[str, Any]) -> Outcome:
         except Unavailable:
             pass
     return Outcome(candidates, not_met, blocked, guards, together, exits, planned, required, values, skipped)
+
+
+@dataclass
+class LeverOutcome:
+    """The capacity_levers rules for one step (plan step 5)."""
+    current: dict[int, Option]                 # each cell's option now (full when not reduced)
+    allowed: dict[int, list[Option]]           # reduced options the cell may take (empty: none)
+    not_met: dict[str, list[int]]              # allow rule -> cells it holds out of every reduced option
+    blocked: dict[str, list[int]]              # block rule -> cells
+    restore: dict[str, list[int]]              # restore rule -> reduced cells it sends back to full
+    full: Option                               # every lever at its full state
+    allow_rules: tuple[str, ...] = ()          # the allow rule ids (the rule ids of a reduction)
+    skipped: dict[str, list[int]] = field(default_factory=dict)
+
+    def restore_cells(self) -> dict[int, list[str]]:
+        """{cell: [restore rules]} for the reduced cells that go back to full now."""
+        out: dict[int, list[str]] = {}
+        for rid, cells in self.restore.items():
+            for c in cells:
+                out.setdefault(c, []).append(rid)
+        return out
+
+    def rule_hits(self) -> dict[str, list[int]]:
+        return {k: v for group in (self.not_met, self.blocked, self.restore) for k, v in group.items() if v}
+
+
+def evaluate_levers(spec: Spec, state: State, params: dict[str, Any]) -> LeverOutcome | None:
+    """The capacity_levers section, or None when it is switched off ($multi_lever) or empty."""
+    spec = spec.active(params)
+    if not spec.cl_allow:
+        return None
+    cache: dict = {}
+    skipped: dict[str, list[int]] = {}
+
+    def holds(rule: Rule, env: Env, cell: int) -> bool | None:
+        h, missing = _check(rule, env)
+        src = str(spec.inputs.get(missing, {}).get("source", ""))
+        if h is None and (src == "kpi" or src.startswith("dataset:")):
+            skipped.setdefault(rule.id, []).append(cell)
+        return h
+
+    reduced = [o for o in options(spec) if o.capacity < 1.0]
+    current = {c: option_of(spec, state.levers.get(c, {})) for c in state.cell_ids}
+    allowed: dict[int, list[Option]] = {}
+    not_met = {r.id: [] for r in spec.cl_allow}
+    blocked = {r.id: [] for r in spec.cl_block}
+    restore = {r.id: [] for r in spec.cl_restore}
+    for c in state.cell_ids:
+        env = env_for(spec, state, params, c, cache)
+        for r in spec.cl_block:
+            if holds(r, env, c):
+                blocked[r.id].append(c)
+        for r in spec.cl_restore:
+            if holds(r, env, c):
+                restore[r.id].append(c)
+        ok_any = {r.id: False for r in spec.cl_allow}
+        cell_ok = []
+        for o in reduced:
+            vals = {"opt.capacity": o.capacity, "opt.saving_w": o.saving_w}
+            oenv = Env(input=lambda n, v=vals, e=env: v[n] if n.startswith("opt.") else e.input(n),
+                       param=env.param, derived=env.derived)
+            fine = True
+            for r in spec.cl_allow:
+                if holds(r, oenv, c):
+                    ok_any[r.id] = True
+                else:
+                    fine = False
+            if fine:
+                cell_ok.append(o)
+        for rid, ok in ok_any.items():
+            if not ok:
+                not_met[rid].append(c)
+        is_blocked = any(c in cells for cells in blocked.values())
+        allowed[c] = [] if is_blocked else cell_ok
+    skipped = {k: sorted(set(v)) for k, v in skipped.items()}
+    return LeverOutcome(current, allowed, not_met, blocked, restore, full_option(spec),
+                        tuple(r.id for r in spec.cl_allow), skipped)

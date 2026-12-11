@@ -37,7 +37,7 @@ from typing import Any
 import pandas as pd
 
 FIELDS = ("sleep_candidates", "wake_candidates", "required_wake", "ops_forced_wake", "ops_held",
-          "ops_wake_deferred")
+          "ops_wake_deferred", "lever_plan", "lever_reduced")     # the last two: plan step 5, $multi_lever
 
 
 def env_for_run(cfg: dict) -> dict[str, str]:
@@ -77,6 +77,8 @@ def recorded_ops(cfg: dict):
 
 def _logged(tb: dict, key: str) -> Any:
     v = tb.get(key)
+    if key in ("lever_plan", "lever_reduced") and isinstance(v, dict):
+        return sorted((int(k), o) for k, o in v.items())      # cell and option
     if isinstance(v, dict):
         return sorted(int(k) for k in v)
     return v
@@ -87,6 +89,7 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
     None for no ops layer, or "recorded" for the run's own. Returns the report dict."""
     from agent.context import assemble
     from agent.energy_policy import default_spec
+    from agent.energy_policy.state import full_carrier_load
     from agent.ops import OpsLayer
     from agent.policy import for_backend
     from tools.energy_pricing import query as price_query
@@ -115,10 +118,10 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
             continue
         keys = sorted(per_site)
         cell_ids = list(range(len(keys)))
-        util = {j: per_site[k]["n1_prb"] for j, k in enumerate(keys)}
+        kpi_cells = {j: per_site[k] for j, k in enumerate(keys)}
+        util = full_carrier_load({j: per_site[k]["n1_prb"] for j, k in enumerate(keys)}, kpi_cells)
         sleeping = [j for j, k in enumerate(keys) if per_site[k]["n1_sleeping"]]
         n12 = {j: per_site[k]["n12_prb"] for j, k in enumerate(keys)}
-        kpi_cells = {j: per_site[k] for j, k in enumerate(keys)}
         ts = pd.Timestamp(r["timestamp"])
         if layer:
             layer.begin_step(r["iteration"], ts, pre, sleeping)

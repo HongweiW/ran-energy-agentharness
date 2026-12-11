@@ -53,6 +53,8 @@ not in the file. A safety rule (`fixed: true`) cannot be in a group.
   `full_ops` with `ops_users`.
 - `widen_gate_at_peak` (off since step 4, always on before): widen the sleep gate from `$prb_sleep_threshold` to
   `$prb_sleep_threshold_peak` while the electricity price is at its peak.
+- `multi_lever` (off by default) switches the whole `capacity_levers` section of `rules.yaml` (plan step 5), and with
+  it the lever prompts `planner.v3` / `validator.v2`. See "Capacity levers" below.
 
 Users, uplink PRB and the sector's 5th-percentile user throughput come from the measurement (mock: modelled;
 oCUDU: the users the traffic emulation places on each cell, uplink modelled). The service mix (voice, priority and
@@ -63,6 +65,40 @@ When the backend does not measure an input a switched-on rule needs (VIAVI repor
 skipped: an enter rule does not hold the cell out, a block or exit rule does nothing. The guidance says
 `Not checked, no measurement: <rule> (cells ...)` and the log has `tool_blocks.rule_skipped`. A rule whose tool
 the run switched off is not listed: that is the ablation, not missing data.
+
+## Capacity levers
+
+`levers.yaml` has two capacity levers besides `carrier_sleep`: `rf_channels` (4T, 2T, 1T: muted TX chains) and
+`bandwidth` (100, 60, 40 MHz). They keep a cell on air, with its users, at less capacity and less power. A cell's
+option is one state per lever; its capacity is the product of the states' capacity factors (2T/60MHz keeps
+0.7 × 0.6 = 42 %), its saving the sum of their `saving_w`. Every figure is a labelled ASSUMPTION; `load_spec` refuses
+a state outside (0, 1] capacity, a full state that is not 1.0 / 0 W, and levers whose deepest option saves as much as
+light sleep (a carrier on air cannot draw less than one asleep). `symbol_shutdown` is not decided: it is counted, per
+awake cell, as `saving_w × (1 − PRB load)`, on its own line (`symbol_kwh`), not in the kWh the harness saves.
+
+With `multi_lever` on, each step:
+- `capacity_levers.allow` says which reduced options an awake cell may take (`cl.headroom`: its load still fits under
+  `$lever_load_max` at the option's capacity), `block` which cells take none (fault, surge forecast, throughput
+  guard), `restore` which reduced cells go back to full now (load at or above `$lever_restore_prb` on the reduced
+  carrier, a surge forecast, throughput below intent). Between the two loads a reduced cell keeps its option.
+- The solver (`agent/energy_policy/solver.py`) picks, per awake cell that is not asleep or on its way to sleep, the
+  allowed option that saves most, if it saves at least `$lever_min_gain_w` more than the cell's option now.
+- The guidance shows the cells reduced now, the solver's `SET capacity` lines with each cell's allowed options,
+  `RESTORE full capacity` and the cells no cut may touch. The Planner (`planner.v3`) answers in the lever form;
+  without an answer of its own the harness applies the solver's plan, and restores always go.
+- The menu checks a cell's lever actions together: a cut must leave it in an allowed option (`gr.lever_allowed`); a
+  cell asleep, or slept or woken in the same reply, takes none. A cut is checked like a sleep: the ops pre-check on
+  Sim 1 (`verify.precheck`), the Validator (`validator.v2`), fail-closed; a restore like a wake. The ops layer holds a
+  cut during `$min_dwell_steps` after the cell's last lever change (`cc.lever_dwell`).
+- `n1.prb` is the load as a share of the full carrier everywhere: a cut cell measures more PRB use for the same
+  users, and the harness scales it back by `n1.capacity` (`state.full_carrier_load`), so the sleep gate, the
+  load-shift check and the ops stages compare the same load. The two lever rules that need the load on the reduced
+  carrier divide by the capacity.
+
+Backends: the mock (PRB / capacity; a cut of 1 − F costs that share of one more sleeping cell's throughput drop) and
+oCUDU (the twin scales its capacity; live, a DL PRB cap per cell, `cell_limits_set dl_max_rbs`, so the scheduler,
+the PRB use and the users' throughput react for real). VIAVI can only switch cells: a lever action there fails.
+A cell put to sleep comes back at full capacity.
 
 ## In the log
 
@@ -80,6 +116,10 @@ Every step in `iterations.jsonl` carries:
   as `{cell: rule id}`
 - `planner_format`, `validator_format`: `json_schema` when the endpoint enforced the reply's schema, else `text`
   (`code` for a code validator)
+- with the capacity levers: `tool_blocks.lever_plan` (`{cell: option}` the solver picked) and `lever_reduced` (the
+  cells reduced now); per sector `n1_levers` and `n1_capacity` in `pre_kpis` / `post_kpis`; lever actions with
+  `action: set`, their `lever`, `state` and `reduce`; `ops.energy.by_lever` (kWh by lever, carrier sleep net of its
+  switching), `lever_switch_kwh` and `symbol_kwh`. Every ops run has `by_lever` and `symbol_kwh`.
 
 To answer "why did cell 3 sleep at 01:15?", read the action's `rule_ids`. For "why did it not sleep?", look up that
 step's `rule_hits` and `rejected_actions` for cell 3.
@@ -91,9 +131,10 @@ An action is `{action, cell_id, lever, state, reason, rule_ids, source}` (`agent
 simulators use them, and a Planner reply may use either form. Each cell has a menu of what it may do this step. An
 action that is not on it is rejected in code (`gr.on_menu`): an unknown cell, lever or state, an action that changes
 nothing, or a second action for the same cell and lever. A sleep outside the SLEEP list is `gr.only_candidates`.
-Step 5 adds levers to `levers.yaml`, and with them more options on each cell's menu.
+With `multi_lever` on, a capacity-lever action is `action: set` with its lever and state (see "Capacity levers").
 
 ## Not yet here
 
-Per-cell overrides (finding 3, plan step 6) and more levers (RF channel switching, bandwidth; step 5). See
+Per-cell overrides (finding 3, plan step 6); capacity levers on the N12 coverage cells (they absorb the sleeping
+cells' users, so a cut there needs the load-shift check to know it); power back-off and cell DTX/DRX. See
 `docs/ENERGY_SAVING_PLAN.md`.

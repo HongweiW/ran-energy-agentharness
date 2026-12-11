@@ -39,6 +39,8 @@ EXAMPLES = {
     "planner.levers": {"actions": [{"cell_id": 2, "lever": "carrier_sleep", "state": "sleep", "reason": "x"}]},
     "validator.decision": {"approved": [{"action": "sleep", "cell_id": 2}],
                            "rejected": [{"action": "sleep", "cell_id": 3, "reason": "fault"}]},
+    "validator.levers": {"approved": [{"action": "set", "cell_id": 2}],
+                         "rejected": [{"action": "sleep", "cell_id": 3, "reason": "fault"}]},
     "discovery.selection": {"selected": [{"dataset": "faults", "reason": "safety"}]},
     "catalog.draft": {"description": "d", "concepts": ["cell"], "columns": {"cell_id": "the cell"}},
 }

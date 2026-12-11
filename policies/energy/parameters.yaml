@@ -137,6 +137,33 @@ parameters:
     bounds: [0.5, 1.0]
     doc: An N1 cell whose coverage cell covers less of its area than this is not put to sleep.
 
+  # ── Capacity levers (rules.yaml, capacity_levers; plan step 5) ────────────
+  multi_lever:
+    value: false
+    doc: >-
+      Switches on the capacity levers of levers.yaml (rf_channels, bandwidth): the rules of section
+      capacity_levers, the solver's plan, the lever prompts (planner.v3, validator.v2). Off: carrier
+      sleep only, as before step 5. For one run: --policy policies/multi_lever.yaml.
+  lever_load_max:
+    value: 60.0
+    unit: "% PRB"
+    bounds: [20.0, 85.0]
+    doc: >-
+      A cell may take a reduced option only if its N1 load at that option's capacity stays below this
+      (the load now × its capacity now / the option's capacity).
+  lever_restore_prb:
+    value: 80.0
+    unit: "% PRB"
+    bounds: [40.0, 95.0]
+    doc: >-
+      A cell with reduced capacity whose N1 load reaches this goes back to full capacity at once. Between
+      $lever_load_max and this, it keeps its option (hysteresis).
+  lever_min_gain_w:
+    value: 10.0
+    unit: W
+    bounds: [0.0, 60.0]
+    doc: The solver changes a cell's option only for at least this many watts more saving.
+
   # ── Change control (agent/ops.py, stage change_control) ───────────────────
   sleep_entry_steps:
     value: 2
@@ -197,6 +224,9 @@ parameters:
 
 # Checked when the policy loads, with every override applied; each must hold.
 constraints:
+  - id: c.lever_hysteresis
+    when: $lever_restore_prb > $lever_load_max
+    doc: A reduced cell is restored above a higher load than the one it entered at, or it would ping-pong.
   - id: gate.peak_wider
     when: $prb_sleep_threshold_peak >= $prb_sleep_threshold
     doc: The peak-price gate can only widen the normal one.

@@ -107,9 +107,9 @@ loaders for the old conditions until those are retired.
 | Lever | Applies to | States | Capacity effect | Power effect | mock | oCUDU | VIAVI | Step |
 |---|---|---|---|---|---|---|---|---|
 | Carrier sleep | N1 | awake, light, deep | 0 (users move) | exists (EARTH, assumed deep figures) | sim | **real** (cell deactivate) | real | exists |
-| RF channel switching | N1, N12 | 4T, 2T, 1T | × capacity factor per state (assumed, e.g. 0.7 / 0.45) | fewer active TX chains: per-chain power | sim | **emulated**: `cell_limits_set` caps DL PRBs, scheduler reacts for real | none | 5 |
-| Bandwidth adaptation | N1, N12 | 100 / 60 / 40 MHz | × PRB ratio | lower baseband and RF power (assumed) | sim | **emulated**: `cell_limits_set` | none | 5 |
-| Symbol shutdown (micro sleep) | all | on, off | none (latency only) | saving ∝ idle symbols | accounted | accounted | accounted | 5 |
+| RF channel switching | N1 (N12 later) | 4T, 2T, 1T | × capacity factor per state (assumed 0.7 / 0.45) | fewer active TX chains: per-chain power (assumed 20 / 30 W) | sim | **emulated**: `cell_limits_set` caps DL PRBs, scheduler reacts for real | none | 5 (done, N1) |
+| Bandwidth adaptation | N1 (N12 later) | 100 / 60 / 40 MHz | × PRB ratio | lower baseband and RF power (assumed 8 / 12 W) | sim | **emulated**: `cell_limits_set` | none | 5 (done, N1) |
+| Symbol shutdown (micro sleep) | N1 | always on | none (latency only) | saving ∝ idle symbols (assumed 12 W at zero load) | accounted | accounted | accounted | 5 (done) |
 | Power back-off | N1 | 0, −3 dB | smaller footprint: users move to N12 | PA power | sim | none (`tx_gain` needs a real radio) | none | later |
 | Cell DTX/DRX (Rel-18) | N1, N12 | off, pattern | latency, small capacity loss | sleep in DTX windows | sim | none | none | later |
 
@@ -506,6 +506,114 @@ schema-enforced:
 - Done when: A/B `full_ops` vs `multi_lever` reports kWh by lever, hidden QoS, switches and rollbacks; live oCUDU shows
   the PRB and throughput effect of a capped cell.
 
+*Step 5 result (2026-12-11).* What was built:
+- **Two capacity levers on the N1 cells** (`levers.yaml`): `rf_channels` 4T / 2T / 1T (capacity 1 / 0.7 / 0.45, saving
+  0 / 20 / 30 W) and `bandwidth` 100 / 60 / 40 MHz (1 / 0.6 / 0.4, 0 / 8 / 12 W). They combine into nine options per
+  cell (capacity multiplies, savings add); `agent/energy_policy/levers.py` reads them. All figures are labelled
+  assumptions. They are sized so that a carrier on air always draws more than one in light sleep: the deepest option
+  saves 42 W, light sleep 55 W, and `load_spec` refuses figures that break this.
+- **Symbol shutdown, counted only:** 12 W × (1 − PRB load) per awake N1 cell, logged as `symbol_kwh` beside the
+  saving, not in it.
+- **Rules** (`rules.yaml`, section `capacity_levers`, group `multi_lever`, off by default):
+  - `allow` per cell and option: awake, and the cell's load fits at the option's capacity under `$lever_load_max`
+    (60 %).
+  - `block`: fault, surge forecast, throughput guard.
+  - `restore`: load on the reduced carrier at or above `$lever_restore_prb` (80 %), a surge forecast, or throughput
+    below intent.
+  - Between 60 % and 80 % a reduced cell keeps its option (hysteresis). The option is a new input scope, `opt.*`,
+    that only allow rules may read.
+- **`n1.prb` is the full carrier's load.** A cut cell measures more PRB use for the same users. The harness scales the
+  measurement by the cell's capacity once (`state.full_carrier_load`), so the sleep gate, the load-shift check and
+  the ops stages see the same load as before. Without this, the oCUDU A/B lost up to 15 % of its sleeps, because the
+  inflated load of a cut cell made the load-shift check refuse its sleep.
+- **Solver** (`agent/energy_policy/solver.py`): per awake cell that is not asleep or on its way to sleep, the allowed
+  option that saves most, if it saves at least `$lever_min_gain_w` (10 W) more than the cell's option now; restores
+  first. Greedy per cell is exact, since one cell's options do not depend on another's.
+- **Planner, menu, Validator:**
+  - `planner.v3` (reply `planner.levers`) and `validator.v2` (reply `validator.levers`) are used when `multi_lever`
+    is on. The default prompts send the same text as before (hash test).
+  - The guidance adds `Capacity reduced now`, `SET capacity` (the solver's pick and each cell's allowed options,
+    cells alike on one line), `RESTORE full capacity` and `No capacity cut`.
+  - The menu checks a cell's lever actions together. A cut must land on an allowed option (`gr.lever_allowed`). A
+    cell asleep, or slept or woken in the same reply, takes no lever action.
+  - A cut is treated like a sleep: ops pre-check on Sim 1, Validator veto, fail-closed, and a dwell after the
+    cell's last lever change (`cc.lever_dwell`). A restore is treated like a wake: it always goes.
+  - With no Planner answer the harness applies the solver's plan, as it does with the sleep candidates.
+- **Backends:**
+  - Mock: PRB / capacity. A cut of 1 − F costs that share of one more sleeping cell's throughput drop at the current
+    sleep count. This is an approximation: VIAVI has no capacity levers to calibrate against.
+  - oCUDU twin: capacity × F.
+  - oCUDU live: a DL PRB cap per cell through the DU's `cell_limits_set` (`dl_max_rbs`), read back at start with
+    `cell_limits_get`. A cut cell's PRB % is of its capped PRBs.
+  - The sim wrapper replays lever states like the sleep state. A cell put to sleep comes back at full capacity.
+  - VIAVI refuses lever actions.
+- **Energy and scoring:**
+  - `ops.energy.by_lever` gives kWh by lever, with carrier sleep net of its switching, plus `lever_switch_kwh` and
+    `symbol_kwh`.
+  - `episode_energy` scores levers in runs without ops too.
+  - `ops_report` adds `lever_changes`, `kwh_by_lever` and `symbol_kwh_per_day`, and counts ping-pong per cell and
+    lever (a cut undone within an hour).
+  - `ops_ab` has a `multi_lever` condition.
+- **Replay:** `replay` compares `lever_plan` and `lever_reduced`. The runner now records every non-default policy
+  field (`policy_record`), so a `--policy` run replays with its own switches. A default run records exactly what it
+  did before.
+
+Checks:
+- With `multi_lever` off, the stand-in matrix matches step 4 in all 48 runs, at every step's approved and rejected
+  actions and saved kWh (`output/ops_ab/step5` against `step4`).
+- A multi-lever day replays step for step, lever plans included.
+- 178 tests pass: the 158 from step 4 (two tables extended) and 20 new (`tests/test_levers.py`).
+
+A/B, stand-ins, 96 steps at 5 Mbit/s, ops on (`output/ops_ab/step5`), `full_ops` → `multi_lever`:
+
+| Backend, day | kWh/day | Change | of which RF / bandwidth | Symbol shutdown (apart) | Sleep fraction | Lever changes | Switches | Ping-pong | QoS viol. | Hidden breaches | p5 Mbit/s |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| mock, weekday | 23.07 → 25.12 | +8.9 % | 2.27 / 0.00 | 1.88 | 0.57 → 0.56 | 31 | 92 → 123 | 0 → 0 | 12.5 % → 12.5 % | 0 → 0 | 6.37 → 6.21 |
+| mock, weekend | 21.73 → 26.38 | +21.4 % | 3.63 / 0.16 | 1.87 | 0.50 → 0.53 | 38 | 76 → 118 | 0 → 0 | 0 → 0 | 0 → 0 | 6.60 → 6.39 |
+| mock, stadium event | 21.53 → 22.95 | +6.6 % | 1.63 / 0.00 | 2.27 | 0.49 → 0.48 | 22 | 92 → 114 | 0 → 0 | 25 % → 25 % | 0 → 0 | 6.13 → 6.00 |
+| oCUDU fake, weekday | 6.96 → 8.26 | +18.7 % | 1.27 / 0.03 | 0.46 | 0.59 → 0.59 | 17 | 26 → 43 | 0 → 0 | 0 → 0 | 0 → 0 | 8.00 → 8.00 |
+| oCUDU fake, weekend | 7.34 → 8.66 | +18.0 % | 1.13 / 0.20 | 0.36 | 0.63 → 0.63 | 16 | 26 → 42 | 0 → 0 | 0 → 0 | 0 → 0 | 8.00 → 8.00 |
+| oCUDU fake, stadium event | 6.62 → 7.87 | +18.9 % | 1.21 / 0.05 | 0.51 | 0.54 → 0.54 | 30 | 28 → 58 | 0 → 0 | 0 → 0 | 0 → 0 | 7.92 → 7.92 |
+
+- **The levers add 7–21 % on top of carrier sleep, at no QoS cost on these twins.** On oCUDU they leave every sleep in
+  place and save on the cells that stay awake. On the mock the cut's throughput cost trips the throughput guard on
+  one or two more steps on weekdays and stadium days (30 against 28, 37 against 36), which holds back a few sleeps;
+  the weekend gains most.
+- **RF channel switching does almost all of it.** 1T alone keeps 45 % of capacity for 30 W; the bandwidth options
+  save less per capacity lost. A cell light enough for 1T/40 MHz (18 %) is a sleep candidate anyway. With these
+  assumed figures bandwidth adaptation is worth little once RF switching exists; vendor figures could change that.
+- **The price is reconfigurations.** There are 16–38 lever changes a day, and no cut was undone within an hour.
+- **The mock's 5th percentile falls a little (6.4 → 6.2 Mbit/s), oCUDU's does not.** The fake serves the offered load
+  while the cut carrier has headroom, and the headroom rule keeps it there.
+- **Symbol shutdown** would save another 0.4–2.3 kWh a day in the awake cells. It is reported, not claimed.
+
+Live oCUDU (`run.sh up`, the busiest N1 cell, 39.6 users offering 317 Mbit/s, PRB caps through `cell_limits_set`):
+
+| Capacity | DL PRB cap | PRB use (of the cut carrier) | Served Mbit/s | Per user | DU dropped |
+|---|---|---|---|---|---|
+| 100 % | none | 42.7 % | 326.5 | 8.16 | 0 |
+| 70 % (2T) | 191 | 58.9 % | 325.9 | 8.15 | 0 |
+| 45 % (1T) | 123 | 87.5 % | 324.3 | 8.11 | 0 |
+| 18 % (1T/40 MHz) | 49 | 99.7 % | 148.9 | 3.72 | 212 MB |
+| 100 % again | none | 42.7 % | 326.5 | 8.16 | ~0 |
+
+- The scheduler reacts for real: PRB use rises as 1 / capacity, and throughput holds while the cut carrier has room.
+  Past that point, users lose half their rate and the DU drops data. The cap lifts cleanly.
+- At this load the rules allow no cut (42.7 / 0.7 = 61 % > 60 %). The headroom rule is what keeps cuts away from this
+  side.
+- The real DU carries this traffic at 42.7 % PRB where the topology assumes 26 %. Sim 1 uses the twin's learned
+  capacity, not the topology figure.
+- A paired live stand-in day (`full_ops` against `multi_lever`) was started, then stopped after a few steps to free
+  the stack. It is still to run.
+
+Real-LLM day (Nemotron, mock, `--policy policies/multi_lever.yaml`): still running at commit time
+(`output/run_20261211_172436_*`). In its first 30 steps:
+- The Planner took the solver's cut (cell 15 to 1T) in the lever form.
+- Every reply was schema-enforced.
+- One sleep of a non-candidate was stopped in code (`gr.only_candidates`).
+
+Results to be added with step 6.
+
 **Step 6 — Per-cell forecast and policy (finding 3).**
 - Per-cell quantile forecaster; scoped surge and guard; overrides folder; confidence-based deep window.
 - Done when: on the stadium day, only the affected sectors' cells are woken or held; the forecast-wrong stress test
@@ -528,8 +636,8 @@ schema-enforced:
 | 1 | fail closed, ops by default, wake-rule fix, kWh reward | M | done 2026-12-11 | 5da817d |
 | 2 | policy in one place (no behaviour change), prompts as files | M | done 2026-12-11 | b046808 |
 | 3 | structured actions with lever and state, enforced replies, menu guardrail | M | done 2026-12-11 | f0d3c1f |
-| 4 | richer cell state, Huawei-style rules | L | done 2026-12-11 | |
-| 5 | RF channel switching, bandwidth adaptation, symbol shutdown | L | todo | |
+| 4 | richer cell state, Huawei-style rules | L | done 2026-12-11 | 1ddc92c |
+| 5 | RF channel switching, bandwidth adaptation, symbol shutdown | L | done 2026-12-11 | |
 | 6 | per-cell forecast and policy | M | todo | |
 | 7 | solver + exception agent, sub-agents, tracing, eval gate | L | todo | |
 | 8+ | intent, governance, live data, memory, scale | XL | todo | |

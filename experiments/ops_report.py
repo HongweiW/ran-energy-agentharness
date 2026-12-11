@@ -13,7 +13,9 @@ existing reward (experiments/reward.py) it reports:
               asleep with its coverage cell above 85 % PRB, or its users below
               intent
   stability   switches, the most cells switched in one step, and ping-pongs
-              (a cell switched back in under 4 steps, 1 h)
+              (a cell switched back in under 4 steps, 1 h; per lever: a capacity
+              cut undone, or a restore cut again); lever_changes: the capacity-lever
+              actions among the switches (plan step 5)
   operations  rollbacks, pre-check rejections, held sleeps, deep wakes that
               came late, from the ops log
   users       (plan step 4, where the backend reports users) the users on the
@@ -104,8 +106,8 @@ def score(rows: list[dict], intent: float, service_path: str | Path | None = Non
     m = episode_metrics(rows, intent)
     e = episode_energy(rows)
     steps_cov = steps_qos = sector_steps_cov = 0
-    last: dict[int, tuple[int, str]] = {}
-    pingpong = max_step = 0
+    last: dict[tuple, tuple[int, str]] = {}      # (cell, lever) -> (step, what it did)
+    pingpong = max_step = lever_changes = 0
     ops = {"rollbacks": 0, "precheck_rejected": 0, "late_wakes": 0, "deep_wakes": 0, "held_sleeps": 0,
            "wakes_held": 0}
     for i, r in enumerate(rows):
@@ -117,10 +119,12 @@ def score(rows: list[dict], intent: float, service_path: str | Path | None = Non
         acts = r.get("approved_actions", [])
         max_step = max(max_step, len(acts))
         for a in acts:
-            c = a["cell_id"]
-            if c in last and last[c][1] != a["action"] and i - last[c][0] < PINGPONG_STEPS:
+            key = (a["cell_id"], a.get("lever") or "carrier_sleep")
+            what = ("cut" if a.get("reduce") else "restore") if a["action"] == "set" else a["action"]
+            if key in last and last[key][1] != what and i - last[key][0] < PINGPONG_STEPS:
                 pingpong += 1
-            last[c] = (i, a["action"])
+            last[key] = (i, what)
+            lever_changes += a["action"] == "set"
         o = r.get("ops") or {}
         ops["rollbacks"] += len(o.get("rollback", {}))
         ops["precheck_rejected"] += len(o.get("precheck_rejected", []))
@@ -145,6 +149,9 @@ def score(rows: list[dict], intent: float, service_path: str | Path | None = Non
         "switches": m["switches"],
         "max_switch_step": max_step,
         "pingpong": pingpong,
+        **({"lever_changes": lever_changes,
+            "kwh_by_lever": {k: round(v / days, 2) for k, v in e["by_lever"].items()},
+            "symbol_kwh_per_day": round(e["symbol_kwh"] / days, 2)} if lever_changes else {}),
         **ops,
         **user_metrics(rows, intent, service_path),
     }

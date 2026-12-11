@@ -13,8 +13,9 @@ policies/energy/parameters.yaml and is filled in with the run's value
 (formatted :g, so 85.0 is "85"). A new wording is a new file with a new id
 (planner.v3.md): a run log names the id, so old results stay explained.
 
-Ids: planner.v2 (default), planner.v1 (--legacy), planner.blueprint
-(Baseline C), validator.v1, discovery.v1, catalog_draft.v1.
+Ids: planner.v2 (default), planner.v3 and validator.v2 (with the capacity
+levers, $multi_lever), planner.v1 (--legacy), planner.blueprint (Baseline C),
+validator.v1, discovery.v1, catalog_draft.v1.
 """
 from __future__ import annotations
 

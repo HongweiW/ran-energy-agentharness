@@ -1,0 +1,8 @@
+# The default policy with the capacity levers on (plan step 5): RF channel
+# switching and bandwidth adaptation (policies/energy/levers.yaml), the rules
+# of rules.yaml section capacity_levers, the solver's plan, and the lever
+# prompts planner.v3 / validator.v2. Mock and oCUDU backends only (VIAVI can
+# only switch cells).
+#   python -m experiments.full_harness_vtzcycle --policy policies/multi_lever.yaml ...
+#   python dashboard/launch_run.py --condition full_ops --policy policies/multi_lever.yaml ...
+multi_lever: true

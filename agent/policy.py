@@ -62,6 +62,11 @@ class Policy:
     voice_ues_max: int = _P["voice_ues_max"]
     n1_only_share_max: float = _P["n1_only_share_max"]
     co_coverage_min: float = _P["co_coverage_min"]
+    # the capacity levers (rules.yaml capacity_levers, levers.yaml rf_channels / bandwidth), off by default
+    multi_lever: bool = _P["multi_lever"]
+    lever_load_max: float = _P["lever_load_max"]
+    lever_restore_prb: float = _P["lever_restore_prb"]
+    lever_min_gain_w: float = _P["lever_min_gain_w"]
 
 
 DEFAULT_POLICY = Policy()
@@ -78,6 +83,16 @@ SEARCH_SPACE: dict[str, tuple[float, float]] = {
 def tunable_params(policy: Policy) -> dict[str, float]:
     """Only the tuned numbers (no name), for run metadata and the tuner's trial log."""
     return {k: getattr(policy, k) for k in SEARCH_SPACE}
+
+
+def policy_record(policy: Policy) -> dict:
+    """The policy as a run_config.json records it: the name, the tuned numbers, and every other field
+    that is not the default (multi_lever, user_aware ...), so a replay rebuilds the policy the run used.
+    A default policy records only the name and the tuned numbers, as before plan step 5."""
+    tuned = tunable_params(policy)
+    rest = {f.name: getattr(policy, f.name) for f in fields(Policy)
+            if f.name != "name" and f.name not in tuned and getattr(policy, f.name) != getattr(DEFAULT_POLICY, f.name)}
+    return {"name": policy.name, **tuned, **rest}
 
 
 def check(policy: Policy) -> Policy:

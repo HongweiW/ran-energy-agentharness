@@ -46,8 +46,9 @@ from tools.energy_pricing     import query as energy_pricing_query
 from agent.policy             import DEFAULT_POLICY, Policy
 from agent.roles              import blocked_cells
 from agent.energy_policy        import Spec, default_spec, params_for
-from agent.energy_policy.render import guidance_lines
-from agent.energy_policy.rules  import evaluate
+from agent.energy_policy.render import guidance_lines, lever_lines
+from agent.energy_policy.rules  import evaluate, evaluate_levers
+from agent.energy_policy.solver import solve as solve_levers
 from agent.energy_policy.state  import build_state
 
 # The tool names accepted by --tools, enabled_tools and the catalog's "tool"
@@ -263,6 +264,24 @@ def assemble(
             wake_rules.setdefault(c, ["wake.stagger"])
         ctx["wake_rules"] = wake_rules
 
+        # Capacity levers (plan step 5, $multi_lever): what each awake cell may take, the solver's
+        # pick, and the reduced cells going back to full. Cells asleep or among the sleep
+        # candidates (before the ops stages too: a cell the ops layer holds for a step or two is on
+        # its way to sleep) are left to carrier sleep.
+        lever_out = evaluate_levers(spec, state, params)
+        lever_plan = {}
+        if lever_out is not None:
+            lever_plan = solve_levers(lever_out, params,
+                                      skip=set(state.sleeping) | set(out.candidates) | set(sleep_candidates))
+            ctx["levers"] = {
+                "now": {c: dict(o.states) for c, o in lever_out.current.items()},
+                "allowed": {c: [o.key for o in opts] for c, opts in lever_out.allowed.items()},
+                "restore": lever_out.restore_cells(),
+                "allow_rules": list(lever_out.allow_rules),
+                "plan": [a for ch in lever_plan.values() for a in ch.actions()],
+                "restoring": sorted(c for c, ch in lever_plan.items() if ch.restores),
+            }
+
         # Structured per-rule breakdown, serialized to JSONL so the analysis
         # notebook and the dashboard can show which signal drove each decision.
         # The first keys are the ones logged before the policy folder existed;
@@ -272,6 +291,8 @@ def assemble(
         hits = out.rule_hits()
         if shaped:
             hits.update(shaped.rule_hits())
+        if lever_out is not None:
+            hits.update(lever_out.rule_hits())
         ctx["tool_blocks"] = {
             "fault_blocked":        out.blocked.get("blk.fault", []),
             "forecast_blocked":     out.blocked.get("blk.surge", []),
@@ -289,10 +310,17 @@ def assemble(
                 "ops_wake_deferred": shaped.wake_deferred} if shaped else {}),
             "rule_hits":            hits,
             # rules that could not be checked for want of data (the backend does not measure the input)
-            **({"rule_skipped": out.skipped} if out.skipped else {}),
+            **({"rule_skipped": {**out.skipped, **(lever_out.skipped if lever_out else {})}}
+               if out.skipped or (lever_out and lever_out.skipped) else {}),
+            # the capacity levers: {cell: option key} the solver picked, and the cells reduced now
+            **({"lever_plan": {str(c): ch.option.key for c, ch in sorted(lever_plan.items())},
+                "lever_reduced": {str(c): o.key for c, o in sorted(lever_out.current.items())
+                                  if o.capacity < 1.0}} if lever_out is not None else {}),
         }
 
         lines += guidance_lines(spec, out, state, params, sleep=sleep_candidates, wake=wake_candidates,
                                 required=required_wake, shaped=shaped)
+        if lever_out is not None:
+            lines[-1:-1] = lever_lines(spec, lever_out, lever_plan, state, params)
 
     return ctx, "\n".join(lines)

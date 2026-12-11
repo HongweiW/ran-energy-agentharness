@@ -4,10 +4,11 @@ The replies the LLMs give, defined once: a JSON Schema per reply, and the reader
   reply id             prompts                          shape
   planner.actions      planner.v2, planner.v1,          [{"action": "sleep"|"wake", "cell_id": int, "reason": str}]
                        planner.blueprint
-  planner.levers       (none yet: step 5)               {"actions": [{"cell_id": int, "lever": str, "state": str,
+  planner.levers       planner.v3                       {"actions": [{"cell_id": int, "lever": str, "state": str,
                                                                       "reason": str}]}
   validator.decision   validator.v1                     {"approved": [{"action", "cell_id"}],
                                                          "rejected": [{"action", "cell_id", "reason"}]}
+  validator.levers     validator.v2                     the same, action "sleep" | "wake" | "set"
   discovery.selection  discovery.v1                     {"selected": [{"dataset": str, "reason": str}]}
   catalog.draft        catalog_draft.v1                 {"description": str, "concepts": [str], "columns": {str: str}}
 
@@ -25,7 +26,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from agent.energy_policy.actions import LEVER_STATES, normalize
+from agent.energy_policy import default_spec
+from agent.energy_policy.actions import normalize
+from agent.energy_policy.levers import lever_states
 from agent.llm_json import find_json, is_action_list, is_decision
 
 
@@ -50,7 +53,9 @@ def _obj(props: dict, required: list[str] | None = None) -> dict:
 
 _STR, _INT = {"type": "string"}, {"type": "integer"}
 _SHORT = {"type": "string", "enum": ["sleep", "wake"]}
-_STATES = sorted({s for states in LEVER_STATES.values() for s in states})
+_LEVERS = lever_states(default_spec())       # every lever of policies/energy/levers.yaml and its states
+_STATES = sorted({s for states in _LEVERS.values() for s in states})
+_SET = {"type": "string", "enum": ["sleep", "wake", "set"]}
 
 
 def _is_lever_reply(v: Any) -> bool:
@@ -79,12 +84,16 @@ REPLIES: dict[str, Reply] = {r.id: r for r in [
           is_action_list),
     Reply("planner.levers",
           _obj({"actions": {"type": "array", "items": _obj({
-              "cell_id": _INT, "lever": {"type": "string", "enum": sorted(LEVER_STATES)},
+              "cell_id": _INT, "lever": {"type": "string", "enum": sorted(_LEVERS)},
               "state": {"type": "string", "enum": _STATES}, "reason": _STR})}}),
           _is_lever_reply),
     Reply("validator.decision",
           _obj({"approved": {"type": "array", "items": _obj({"action": _SHORT, "cell_id": _INT})},
                 "rejected": {"type": "array", "items": _obj({"action": _SHORT, "cell_id": _INT, "reason": _STR})}}),
+          is_decision),
+    Reply("validator.levers",
+          _obj({"approved": {"type": "array", "items": _obj({"action": _SET, "cell_id": _INT})},
+                "rejected": {"type": "array", "items": _obj({"action": _SET, "cell_id": _INT, "reason": _STR})}}),
           is_decision),
     Reply("discovery.selection",
           _obj({"selected": {"type": "array", "items": _obj({"dataset": _STR, "reason": _STR})}}),

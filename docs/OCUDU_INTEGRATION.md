@@ -43,6 +43,7 @@ It reuses the existing work:
 | Users per cell (`RRC.ConnMean`) | the users the traffic emulation places on each cell, those its test UEs stand for (plan step 4) |
 | Uplink PRB (`RRU.PrbTotUl`) | **modelled** from those users (`topology.yaml`: `user_ul_rate_mbps`, `ul_capacity_mbps`, `sector_ul_factors`): the test UEs send a fixed 0.5 Mbit/s |
 | Service mix (`service_mix.csv`) | synthetic, cut to the topology's cells (`generators/generate_service_mix.py`) |
+| Capacity levers (RF channels, bandwidth; plan step 5) | **emulated**: a DL PRB cap per cell (DU `cell_limits_set`, `dl_max_rbs = round(nof_prb × share)`, 0 = none), so the scheduler, the PRB use and the users' throughput react for real; read back at start with `cell_limits_get`. A cut cell's PRB % is of its capped PRBs. The watts are modelled (`levers.yaml`): the DU runs on `ru_dummy` |
 | Neighbour / load-shift data | from `topology.yaml`, the same rule the emulation applies |
 | Faults, maintenance, prices | still synthetic (`data/ocudu/PROVENANCE.json` lists each file) |
 

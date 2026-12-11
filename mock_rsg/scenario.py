@@ -103,8 +103,9 @@ _TP_NOISE_FRAC = 0.06
 _LOAD_JITTER_FRAC = 0.12
 
 
-def _tp_per_ue(n_ues: int, n_awake_n1: int) -> float:
-    """Network-average per-UE DL throughput.
+def _tp_per_ue(n_ues: int, n_awake_n1: int, cut: float = 0.0) -> float:
+    """Network-average per-UE DL throughput. cut: awake N1 capacity the
+    capacity levers took, in cells (its users stay, nothing moves to N12).
 
     Sleeping N1 cells displace their UEs to N12 at reduced efficiency, so
     excessive sleeping degrades throughput — giving the Validator real signal
@@ -112,7 +113,7 @@ def _tp_per_ue(n_ues: int, n_awake_n1: int) -> float:
     """
     n1_total  = len(_N1_NAMES)
     n12_equiv = (n1_total - n_awake_n1) * _N12_EFFICIENCY
-    effective = max(0.5, n_awake_n1 + n12_equiv)
+    effective = max(0.5, n_awake_n1 - cut + n12_equiv)
     if n_ues == 0:
         return _TARGET_MBPS
     return _TARGET_MBPS * effective / (effective + _BETA * n_ues)
@@ -218,6 +219,7 @@ class MockSimulation:
         self._id       = sim_id
         self._cal      = calibrated             # calibrated traffic level, or None
         self._sleeping: set[str] = set()   # N1 cell names currently off
+        self._caps: dict[str, float] = {}  # capacity levers: N1 cell name -> share of the carrier (< 1)
         self._t        = 0                  # simulated seconds elapsed
         self._pause_no = 0
         self._rng      = random.Random(sim_id)
@@ -243,12 +245,22 @@ class MockSimulation:
 
     # ── Control ───────────────────────────────────────────────────────────────
 
-    def command(self, cmd: str, cell: str, reason: str = "") -> None:
-        """Apply "turn_off" / "turn_on" to a cell name; other commands are ignored."""
+    def command(self, cmd: str, cell: str, reason: str = "", capacity: float | None = None) -> None:
+        """Apply "turn_off" / "turn_on" to a cell name, or "set_capacity" (a capacity lever, plan
+        step 5: the share of the carrier the cell keeps); other commands are ignored."""
         if cmd == "turn_off":
             self._sleeping.add(cell)
         elif cmd == "turn_on":
             self._sleeping.discard(cell)
+        elif cmd == "set_capacity":
+            if capacity is None or capacity >= 1.0:
+                self._caps.pop(cell, None)
+            else:
+                self._caps[cell] = float(capacity)
+
+    def _cut(self) -> float:
+        """The capacity the levers took from awake N1 cells, in cells (sum of 1 - share)."""
+        return sum(1.0 - f for c, f in self._caps.items() if c not in self._sleeping and "/N1/" in c)
 
     def run_for(self, duration: str) -> None:
         """Advance the simulated clock by "<n>s". Only the clock moves: the
@@ -289,11 +301,21 @@ class MockSimulation:
         if n_ues == 0:
             return pd.DataFrame(columns=["DRB.UEThpDl", "Viavi.Cell.Name"])
 
+        # Capacity levers: a cut of (1 - share) of a cell costs that share of one more sleeping
+        # cell's throughput drop at this sleeping count (calibrated), or of an awake cell's
+        # capacity (analytic). An approximation: the cut cell keeps its users, a sleeping one's
+        # move to N12; VIAVI has no capacity levers to calibrate it against.
+        cut = self._cut()
+        n_sleep = len(_N1_NAMES) - n_awake_n1
         if self._cal:
             key = ",".join(str(i) for i, c in enumerate(_N1_NAMES) if c in self._sleeping)
-            tp_mean = max(0.1, calibrated_throughput(self._cal, len(_N1_NAMES) - n_awake_n1, key))
+            tp_mean = calibrated_throughput(self._cal, n_sleep, key)
+            if cut:
+                step = calibrated_throughput(self._cal, n_sleep) - calibrated_throughput(self._cal, n_sleep + 1)
+                tp_mean -= cut * max(0.0, step)
+            tp_mean = max(0.1, tp_mean)
         else:
-            tp_mean = _tp_per_ue(n_ues, n_awake_n1)
+            tp_mean = _tp_per_ue(n_ues, n_awake_n1, cut)
         noise_frac = 0.0 if self._cal else _TP_NOISE_FRAC
         awake_n1 = [c for c in _N1_NAMES if c not in self._sleeping] or _N1_NAMES[:1]
 
@@ -336,6 +358,8 @@ class MockSimulation:
             if sleeping:
                 moved[i] = (users, ul)
                 prb = users = ul = 0.0
+            elif name in self._caps:              # the same load on a smaller carrier
+                prb = round(min(100.0, prb / self._caps[name]), 1)
             rows.append({
                 "Viavi.Cell.Name":      name,
                 "RRU.PrbTotDl":         prb,
@@ -363,7 +387,8 @@ class MockSimulation:
 
 class Scenario:
     """
-    Drop-in for viavi.rsg.Scenario.
+    Drop-in for viavi.rsg.Scenario. Unlike VIAVI it has the capacity levers
+    (capacity_levers: the set_capacity command, plan step 5).
 
     Usage (same as real VIAVI):
         scenario = Scenario(config_path, rsg_address)
@@ -376,6 +401,8 @@ class Scenario:
         df_cell = sim.query("CellReports", start=9, stop=10)
         sim.finish()
     """
+
+    capacity_levers = True
 
     def __init__(self, config_path: str, rsg_address: str = "mock://") -> None:
         """Load the RSG config (ai_rsg_config/config.conf, or a built-in

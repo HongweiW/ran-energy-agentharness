@@ -46,7 +46,7 @@ FILES = ("parameters", "inputs", "rules", "levers", "objective")
 TOOLS = frozenset({"historical_kpi", "traffic_forecast", "alarm_fault", "interference", "energy_pricing"})
 # Synthetic datasets an input can read directly (source dataset:<name>), not through a tool
 DATASETS = frozenset({"service_mix"})
-SCOPES = frozenset({"cell", "n1", "n12", "net"})
+SCOPES = frozenset({"cell", "n1", "n12", "net", "opt"})     # opt: the capacity option being checked
 INPUT_TYPES = {"bool": bool, "int": int, "float": float, "str": str}
 OBJECTIVES = ("kwh", "eur", "energy", "cost")
 
@@ -140,6 +140,10 @@ class Spec:
     levers: dict
     objective: dict
     _ids: dict = field(default_factory=dict)     # rule id -> (kind, doc)
+    # capacity_levers (plan step 5): allow per (cell, option), block per cell, restore per cell
+    cl_allow: list = field(default_factory=list)
+    cl_block: list = field(default_factory=list)
+    cl_restore: list = field(default_factory=list)
 
     # ── values ──────────────────────────────────────────────────────────────
     def defaults(self) -> dict[str, Any]:
@@ -150,18 +154,24 @@ class Spec:
         """The rules that apply with these parameter values: a rule with a group
         applies only while its switch ($group) is true. evaluate, the guidance
         and the menu all read this view, so a switched-off rule is never seen."""
-        if not any(r.group for r in (*self.enter, *self.block, *self.guards, *self.exits)):
+        if not any(r.group for r in self.all_rules()):
             return self
 
         def on(rules: list[Rule]) -> list[Rule]:
             return [r for r in rules if r.group is None or values.get(r.group, self.params[r.group].value)]
         return replace(self, enter=on(self.enter), block=on(self.block), guards=on(self.guards),
-                       exits=on(self.exits))
+                       exits=on(self.exits), cl_allow=on(self.cl_allow), cl_block=on(self.cl_block),
+                       cl_restore=on(self.cl_restore))
+
+    def all_rules(self) -> tuple:
+        """Every condition rule: carrier_sleep's, then capacity_levers'."""
+        return (*self.enter, *self.block, *self.guards, *self.exits, *self.cl_allow, *self.cl_block,
+                *self.cl_restore)
 
     def groups(self) -> dict[str, list[str]]:
         """{switch parameter: [rule ids it switches]}."""
         out: dict[str, list[str]] = {}
-        for r in (*self.enter, *self.block, *self.guards, *self.exits):
+        for r in self.all_rules():
             if r.group:
                 out.setdefault(r.group, []).append(r.id)
         return out
@@ -230,6 +240,49 @@ def _bound_errors(p: Param, v: Any, where: str) -> list[str]:
     if not lo <= v <= hi:
         return [f"{where}: {p.name}={v} is outside [{lo}, {hi}]"]
     return []
+
+
+def _capacity_lever_errors(levers: dict) -> list[str]:
+    """The capacity levers (plan step 5) and symbol_shutdown: each state keeps a share (0, 1] of the
+    capacity and saves 0 <= W < the awake idle power; the full state keeps all and saves nothing; all
+    levers at their deepest state together save less than light sleep (a carrier on air draws more than
+    one asleep)."""
+    errors = []
+    try:
+        idle = float(levers["carrier_sleep"]["awake"]["power_w"])
+        light = idle - float(levers["carrier_sleep"]["states"]["light"]["power_w"])
+    except (KeyError, TypeError, ValueError):
+        return []                                    # reported with carrier_sleep
+    deepest = 0.0
+    for name, lv in levers.items():
+        if name == "carrier_sleep":
+            continue
+        where = f"levers.yaml: {name}"
+        try:
+            if lv.get("accounted"):
+                if not 0 <= float(lv["saving_w"]) < idle:
+                    errors.append(f"{where}: saving_w must be in [0, {idle:g})")
+                continue
+            states, full = lv["states"], lv["full"]
+            if full not in states:
+                errors.append(f"{where}: full state {full!r} is not one of its states")
+                continue
+            if float(states[full]["capacity"]) != 1.0 or float(states[full]["saving_w"]) != 0.0:
+                errors.append(f"{where}: the full state keeps capacity 1.0 and saves 0 W")
+            for sname, st in states.items():
+                cap, save = float(st["capacity"]), float(st["saving_w"])
+                if not (0 < cap <= 1) or not (0 <= save < idle) or float(st.get("switch_kwh", 0)) < 0:
+                    errors.append(f"{where}.{sname}: capacity must be in (0, 1], saving_w in [0, {idle:g}), "
+                                  f"switch_kwh >= 0")
+            deepest += max(float(st["saving_w"]) for st in states.values())
+            if set(lv.get("apply") or {}) - {"viavi", "mock", "ocudu"}:
+                errors.append(f"{where}: apply names viavi, mock and ocudu only")
+        except (KeyError, TypeError, ValueError) as e:
+            errors.append(f"{where}: needs full, and states with capacity and saving_w ({e})")
+    if deepest >= light:
+        errors.append(f"levers.yaml: all capacity levers at their deepest save {deepest:g} W, not less than "
+                      f"light sleep's {light:g} W")
+    return errors
 
 
 # ── loading ─────────────────────────────────────────────────────────────────
@@ -320,8 +373,11 @@ def load_spec(folder: str | Path | None = None) -> Spec:
             errors.append(f"{where}: name must be <scope>.<name> with scope in {sorted(SCOPES)}")
         src = str((d or {}).get("source", ""))
         if not (src in ("kpi", "intent", "catalog") or (src.startswith("tool:") and src[5:] in TOOLS)
-                or (src.startswith("dataset:") and src[8:] in DATASETS)):
-            errors.append(f"{where}: source {src!r} must be kpi, intent, catalog, tool:<tool> or dataset:<dataset>")
+                or (src.startswith("dataset:") and src[8:] in DATASETS) or src == "lever"):
+            errors.append(f"{where}: source {src!r} must be kpi, intent, catalog, tool:<tool>, dataset:<dataset> "
+                          f"or lever (opt.* only)")
+        elif (src == "lever") != (scope == "opt"):
+            errors.append(f"{where}: opt.* inputs, and only they, have source lever")
         if (d or {}).get("type") not in INPUT_TYPES:
             errors.append(f"{where}: type must be one of {sorted(INPUT_TYPES)}")
         inputs[name] = dict(d or {})
@@ -391,6 +447,39 @@ def load_spec(folder: str | Path | None = None) -> Spec:
         elif not _same(r.expr.text, cond) or r.as_ != as_ or not r.fixed:
             errors.append(f"rules.yaml: the fixed safety rule {rid} must stay `{cond}`"
                           + (f" as {as_}" if as_ else "") + " and marked fixed")
+    # capacity levers (plan step 5)
+    cl_raw = rules_raw.get("capacity_levers") or {}
+    cl: dict[str, list[Rule]] = {"allow": [], "block": [], "restore": []}
+    cl_group = cl_raw.get("group")
+    if cl_group is not None and (cl_group not in params or params[cl_group].kind != "bool"):
+        errors.append(f"rules.yaml: capacity_levers group {cl_group!r} must name a true/false parameter")
+    if set(cl_raw) - {"group", "allow", "block", "restore"}:
+        errors.append(f"rules.yaml: capacity_levers has unknown keys {sorted(set(cl_raw) - set(cl) - {'group'})}")
+    for sec in cl:
+        for d in cl_raw.get(sec) or []:
+            where = f"rules.yaml: capacity_levers.{sec} {d.get('id')}"
+            unknown = set(d) - {"id", "when", "say", "label", "doc"}
+            if unknown:
+                errors.append(f"{where}: unknown keys {sorted(unknown)}")
+            claim(d.get("id"), f"lever_{sec}", d.get("doc", ""), where)
+            try:
+                e = compile_expr(str(d.get("when", "")))
+                say = compile_say(" ".join(str(d["say"]).split())) if d.get("say") else None
+            except ExprError as ex:
+                errors.append(f"{where}: {ex}")
+                continue
+            refs_ok(e, where, set(derived))
+            if sec != "allow" and any(i.startswith("opt.") for i in e.inputs):
+                errors.append(f"{where}: only allow rules read the option (opt.*)")
+            for se in (say.exprs if say else ()):
+                refs_ok(se, f"{where} say", set(derived), net_only=True)
+            cl[sec].append(Rule(d["id"], f"lever_{sec}", e, say, str(d.get("label", "")),
+                                " ".join(str(d.get("doc", "")).split()), group=cl_group))
+    for sec_rules in sections.values():
+        for r in sec_rules:
+            if any(i.startswith("opt.") for i in r.expr.inputs):
+                errors.append(f"rules.yaml: {r.id} reads opt.*, which only capacity_levers.allow rules can")
+
     together = []
     for d in cs.get("together") or []:
         claim(d.get("id"), "together", d.get("doc", ""), "rules.yaml: together")
@@ -433,6 +522,7 @@ def load_spec(folder: str | Path | None = None) -> Spec:
     except (KeyError, TypeError, ValueError) as e:
         errors.append(f"levers.yaml: carrier_sleep needs awake.power_w/load_slope_w and states light/deep "
                       f"with power_w, switch_kwh, wake_steps ({e})")
+    errors += _capacity_lever_errors(levers)
 
     # objective
     obj = raw["objective"]
@@ -446,7 +536,8 @@ def load_spec(folder: str | Path | None = None) -> Spec:
     if errors:
         raise PolicyError("\n".join(errors))
     spec = Spec(folder, raw, params, constraints, inputs, derived, sections["enter"], sections["block"],
-                sections["guards"], together, sections["exit"], stages, guardrails, levers, obj, ids)
+                sections["guards"], together, sections["exit"], stages, guardrails, levers, obj, ids,
+                cl_allow=cl["allow"], cl_block=cl["block"], cl_restore=cl["restore"])
     spec.check_values(spec.defaults(), "parameters.yaml")
     return spec
 
