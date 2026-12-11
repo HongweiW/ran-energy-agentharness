@@ -34,20 +34,13 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from agent.llm_call import call  # noqa: E402
+from agent.prompts import load  # noqa: E402
 from agent.catalog import DATA_DIR, TOOL_SOURCES, profile_file, write_catalog  # noqa: E402
 from agent.llm_json import find_json  # noqa: E402
 
 SKIP = {"catalog.yaml", "catalog_draft.yaml", "catalog_hard.yaml"}
 
-DRAFT_PROMPT = """\
-You document datasets for a mobile network operator's data catalog.
-From the file name, column profile and sample rows below, write what the
-dataset and each column mean. Do not guess how the data should be used in
-decisions. Respond with JSON only, no markdown:
-{"description": "<one or two sentences>", "concepts": ["<short noun>", ...],
- "columns": {"<column>": "<meaning, with units if known>", ...}}
-"""
-
+DRAFT_PROMPT = load("catalog_draft.v1")   # agent/prompts/catalog_draft.v1.md
 
 def _samples(path: Path, n: int = 3) -> str:
     """The first n CSV rows, or the first 400 characters of a JSON file, for the prompt."""

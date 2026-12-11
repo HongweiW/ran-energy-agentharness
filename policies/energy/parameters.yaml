@@ -1,0 +1,131 @@
+# The numbers the energy-saving rules use.
+#
+# The rules (rules.yaml), the stages and the prompts (agent/prompts/) refer to
+# a parameter as $name. For each one:
+#   value   the default. For one run, --policy <file> overrides the tunable
+#           ones (policies/tuned*.yaml) and --ops <file> the operations ones.
+#   bounds  [low, high]. A value outside them is refused when it loads. The
+#           bounds are the safety floors and the tuner's search range.
+#   tune    true: experiments/tune_policy.py may search it.
+#
+# Change a value here and every run that does not override it uses the new
+# value. Then run:  python -m agent.energy_policy check
+
+version: 1
+
+parameters:
+
+  # ── Sleep candidates (agent/policy.py) ────────────────────────────────────
+  prb_sleep_threshold:
+    value: 12.0
+    unit: "% PRB"
+    bounds: [4.0, 30.0]
+    tune: true
+    doc: An awake N1 cell below this PRB load is a sleep candidate.
+  prb_sleep_threshold_peak:
+    value: 25.0
+    unit: "% PRB"
+    bounds: [8.0, 40.0]
+    tune: true
+    doc: The same gate while the electricity price is at its peak tier, when each sleeping cell saves more.
+  throughput_headroom:
+    value: 1.1
+    unit: "× intent"
+    bounds: [1.0, 1.5]
+    tune: true
+    doc: >-
+      No new sleeps while the network's mean user throughput is below intent × this. The floor 1.0
+      means the harness never sleeps a cell while users are already below intent.
+  surge_ratio:
+    value: 1.5
+    unit: "× current load"
+    bounds: [1.2, 2.5]
+    tune: true
+    doc: A forecast step is a surge when its load is at least the current load × this.
+  overload_threshold_pct:
+    value: 85.0
+    unit: "% PRB"
+    bounds: [60.0, 95.0]
+    tune: true
+    doc: >-
+      A sleep is unsafe when an N1 neighbour, or the cell's own coverage (N12) cell, would pass this PRB
+      load once the sleeping cell's users move. Never above 95.
+  coverage_capacity_ratio:
+    value: 0.0
+    unit: ratio
+    bounds: [0.0, 100.0]
+    doc: >-
+      N1 carrier capacity / N12 carrier capacity: turns a sleeping N1 cell's PRB load into PRB load on
+      its coverage cell. 0 = no coverage-cell check. A property of the network, not tuned:
+      agent/policy.for_backend fills it in for oCUDU (4.0).
+  planner_skip_n12_prb_pct:
+    value: 60.0
+    unit: "% PRB"
+    bounds: [0.0, 100.0]
+    doc: >-
+      The Planner prompt (planner.v2) asks it to leave out a sleep candidate whose N12_PRB is above
+      this. A soft rule: the Planner applies it, the harness does not enforce it.
+
+  # ── Change control (agent/ops.py, stage change_control) ───────────────────
+  sleep_entry_steps:
+    value: 2
+    unit: steps
+    bounds: [1, 16]
+    doc: A cell must be a sleep candidate this many steps in a row before it sleeps (hysteresis).
+  min_dwell_steps:
+    value: 4
+    unit: steps
+    bounds: [0, 32]
+    doc: No opposite switch of a cell within this many steps of its last switch (anti ping-pong).
+  max_sleep_share_per_step:
+    value: 0.25
+    unit: share of cells
+    bounds: [0.01, 1.0]
+    doc: At most this share of the sleepable cells is put to sleep, or woken by plan, in one step (at least 1).
+  max_sleeps_per_site_per_step:
+    value: 1
+    unit: cells
+    bounds: [1, 10]
+    doc: At most this many sleeps per site per step, so a degradation can be traced to one change.
+
+  # ── Sleep depth (agent/ops.py, stage sleep_depth; power in levers.yaml) ───
+  min_net_saving_kwh:
+    value: 0.0
+    unit: kWh
+    bounds: [0.0, 1.0]
+    doc: A sleep that would save no more than this over its expected length is held.
+  forecast_horizon_steps:
+    value: 96
+    unit: steps
+    bounds: [4, 192]
+    doc: How far ahead the depth choice and the wake stagger look for the end of a sleep.
+  deep_sleep_window:
+    value: [22, 7]
+    unit: "hours [start, end)"
+    bounds: [0, 24]
+    doc: >-
+      Deep sleep only between these hours, when traffic is predictable. Deep cells still asleep at the
+      end drop to light sleep. [0, 24] = any time.
+
+  # ── Verification and rollback (agent/ops.py, stage verification) ──────────
+  coverage_prb_max:
+    value: 85.0
+    unit: "% PRB"
+    bounds: [1.0, 100.0]
+    doc: A sector whose capacity cell sleeps breaches when its coverage (N12) cell passes this PRB load.
+  sector_qos_floor:
+    value: 1.0
+    unit: "× intent"
+    bounds: [0.01, 10.0]
+    doc: A sector whose capacity cell sleeps breaches when its users' mean throughput is below intent × this.
+  quarantine_steps:
+    value: 8
+    unit: steps
+    bounds: [0, 96]
+    doc: A rolled-back cell is kept out of energy saving for this many steps.
+
+# Checked when the policy loads, with every override applied; each must hold.
+constraints:
+  - id: gate.peak_wider
+    when: $prb_sleep_threshold_peak >= $prb_sleep_threshold
+    doc: The peak-price gate can only widen the normal one.

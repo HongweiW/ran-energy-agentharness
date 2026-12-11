@@ -48,6 +48,9 @@ What changes against today:
 
 ## The policy in one place
 
+*Built in step 2 ([`policies/energy/README.md`](../policies/energy/README.md)), except `overrides/` (step 6) and
+`levers.py` / `solver.py` (steps 5 and 7).*
+
 ```
 policies/energy/                 ← read this to know why the harness acts; edit it to change that
   levers.yaml        the lever catalogue: states, power per state, capacity factor, transition time and energy,
@@ -216,6 +219,18 @@ Tests: `tests/test_safety.py` and a kWh reward test, 104 tests in all. Regressio
 (`output/ops_ab/regress_step1`) matches `loadshift_v1` in every metric except the reward. The tuner keeps
 `--objective energy` as its default so tuned policies stay comparable; `kwh` and `eur` can be chosen.
 
+Real-LLM check (mock, weekday, 5 Mbit/s, Nemotron-3-Nano on vLLM, 96 steps each):
+
+| Run | kWh saved | Switches | Ping-pong | Planner's own wakes | Most switches in a step | QoS violations |
+|---|---|---|---|---|---|---|
+| `--legacy` (v1 prompt, no ops, fail-open) | 15.8 | 352 | 245 | 126 | 20 | 12.5 %, none avoidable |
+| v2 prompt, `--ops none` | 17.7 | 144 | 20 | 0 | 20 | 12.5 %, none avoidable |
+| default (v2 prompt + ops + fail-closed) | 24.1 | 100 | 0 | 0 | 6 | 12.5 %, none avoidable |
+
+The prompt fix alone removes the Planner's own wakes and 92 % of the ping-pong; the ops layer then adds deep sleep
+and change control. One unreadable Planner reply in the v2 run was handled by failing closed. Two of these runs
+started in the same second and shared a folder; `experiments/common.make_run_dir` now gives each run its own.
+
 **Step 2 — The policy in one place, no behaviour change.**
 - `policies/energy/` and `agent/energy_policy/` as above, holding today's rules: the PRB gate, faults, surge,
   throughput guard, load shift, change control, depth.
@@ -224,6 +239,40 @@ Tests: `tests/test_safety.py` and a kWh reward test, 104 tests in all. Regressio
 - `check` and `replay` commands.
 - Done when: replaying recorded runs through the engine gives the same sleep candidates and wakes, step for step; the
   existing tests pass unchanged.
+
+*Step 2 result (2026-12-11).* What was built:
+- `policies/energy/` (parameters, inputs, rules, levers, objective, with a README) holds today's rules: the PRB
+  gate and its peak-price widening, the fault, surge, load-shift and certified blocks, the throughput guard, the
+  combined load-shift check, the surge and certified wakes, the four ops stages, and the guardrails. Every rule
+  has an id.
+- `agent/energy_policy/`: `spec.py` (load, check, hash), `expr.py` (the condition language, parsed with `ast` and
+  walked, never executed), `state.py` (the inputs), `rules.py` (evaluation), `render.py` (the guidance text),
+  `replay.py`, and `python -m agent.energy_policy check | show | replay`. `levers.py` and `solver.py` come with
+  steps 5 and 7, when there is more than one lever to choose between.
+- `agent/context.py` now gets its guidance from the engine. `Policy`, `OpsConfig` and `PowerModel` take their
+  defaults from the folder, and `SEARCH_SPACE` is the parameters marked `tune`. `default.yaml` and
+  `ops_commercial.yaml` are reduced to their names, so the folder's values apply.
+- Prompts as files in `agent/prompts/`, by id (`planner.v2`, `planner.v1`, `planner.blueprint`, `validator.v1`,
+  `discovery.v1`, `catalog_draft.v1`). Two policy numbers that were written into the prompts are now parameters:
+  the Validator's overload threshold (`{{overload_threshold_pct}}`) and the Planner's soft N12 rule (60 %, new
+  parameter `planner_skip_n12_prb_pct`).
+- Every log row has `policy_hash`, `validator_prompt` and `prompt_hash`. Each row also has `tool_blocks.rule_hits`
+  (`{rule id: cells}`) and `rejected_rules` (rejected cell → guardrail or stage rule). The rule ids move into the
+  actions themselves in step 3, which changes the action schema on purpose.
+
+Checks:
+- 1,152 golden states (both datasets, every tool subset, three policies, certified datasets) give the same
+  candidates, wakes, blocks and guidance text, byte for byte.
+- All six prompts send the same text as before.
+- `replay` of 55 recorded runs (the 42-run stand-in matrix, `loadshift_v1`, and the real-Nemotron day with ops)
+  matches at every step.
+- Re-running the stand-in matrix gives the same `results.json`, and the same value in every logged field apart from
+  the new ones.
+- The 104 existing tests pass unchanged, plus 23 new ones (`tests/test_energy_policy.py`).
+
+One behaviour change, for tuned policies only: the Validator prompt now states the policy's overload threshold
+(89.59 % for `tuned_calibrated`) instead of a fixed 85 %. The load-shift tags it reads were already computed with
+the policy's value. Default runs are unchanged.
 
 **Step 3 — Structured actions (roadmap #2).**
 - Action schema `{cell_id, lever, state, reason, rule_ids}`; `sleep` / `wake` stay as shorthands so old runs replay.
@@ -268,8 +317,8 @@ Tests: `tests/test_safety.py` and a kWh reward test, 104 tests in all. Regressio
 | Step | Scope | Effort | Status | Commit |
 |---|---|---|---|---|
 | 0 | study and plan | S | done | |
-| 1 | fail closed, ops by default, wake-rule fix, kWh reward | M | done 2026-12-11 | |
-| 2 | policy in one place (no behaviour change), prompts as files | M | todo | |
+| 1 | fail closed, ops by default, wake-rule fix, kWh reward | M | done 2026-12-11 | 5da817d |
+| 2 | policy in one place (no behaviour change), prompts as files | M | done 2026-12-11 | |
 | 3 | structured actions with lever and state | M | todo | |
 | 4 | richer cell state, Huawei-style rules | L | todo | |
 | 5 | RF channel switching, bandwidth adaptation, symbol shutdown | L | todo | |

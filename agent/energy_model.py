@@ -18,7 +18,7 @@ plus a fixed switching energy per sleep/wake cycle (signalling, UE moves,
 radio boot). The awake and light-sleep values are the EARTH figures the
 dashboard already uses (Auer et al. 2011). The deep-sleep power, the
 warm-up time and the switching energies are ASSUMPTIONS, set in
-policies/ops_commercial.yaml: the shape follows 3GPP TR 38.864 (Rel-18
+policies/energy/levers.yaml: the shape follows 3GPP TR 38.864 (Rel-18
 network energy saving: deeper sleep, lower power, longer and costlier
 transition), but TR 38.864 tabulates symbol-level sleep in milliseconds,
 not cell switch-off over hours. Replace them with the vendor's figures for
@@ -36,19 +36,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from agent.energy_policy import default_spec
+
 STEP_HOURS = 0.25   # one harness iteration = 15 minutes
+_POW = default_spec().power()   # policies/energy/levers.yaml, carrier_sleep
 
 
 @dataclass(frozen=True)
 class PowerModel:
-    """Per-cell power figures (W) and transition costs (kWh). See module doc for sources."""
-    p_idle_w: float = 130.0          # EARTH P0, awake at zero load
-    load_slope_w: float = 94.0       # EARTH Δp·Pmax, extra at 100 % load
-    p_light_w: float = 75.0          # EARTH sleep mode
-    p_deep_w: float = 20.0           # assumption: RU powered down, baseband/fans/standby only
-    light_switch_kwh: float = 0.002  # assumption: one sleep/wake cycle, light
-    deep_switch_kwh: float = 0.011   # assumption: one cycle, deep (RU boot ≈ 5 min at idle power)
-    deep_wake_lead_steps: int = 1    # assumption: a deep sleeping cell is on air one step after its wake
+    """Per-cell power figures (W) and transition costs (kWh). Defaults from
+    policies/energy/levers.yaml, which gives the source of each figure."""
+    p_idle_w: float = _POW["p_idle_w"]                  # EARTH P0, awake at zero load
+    load_slope_w: float = _POW["load_slope_w"]          # EARTH Δp·Pmax, extra at 100 % load
+    p_light_w: float = _POW["p_light_w"]                # EARTH sleep mode
+    p_deep_w: float = _POW["p_deep_w"]                  # assumption: RU powered down
+    light_switch_kwh: float = _POW["light_switch_kwh"]  # assumption: one sleep/wake cycle, light
+    deep_switch_kwh: float = _POW["deep_switch_kwh"]    # assumption: one cycle, deep
+    deep_wake_lead_steps: int = _POW["deep_wake_lead_steps"]   # assumption: on air one step after its wake
 
     def sleep_power_w(self, depth: str) -> float:
         """Power of a sleeping cell at this depth."""

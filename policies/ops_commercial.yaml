@@ -1,35 +1,12 @@
-# Commercial operations layer (agent/ops.py). Use with:
-#   python experiments/full_harness_vtzcycle.py --intent "5 Mbps" --ops policies/ops_commercial.yaml
-# Every field is optional; the values here are the defaults. Turn a feature off
-# (change_control / energy_aware / deep_sleep / verification: false) to measure
-# what it contributes.
+# The commercial operations layer (agent/ops.py), as the full-harness runners
+# and the dashboard's full_ops condition load it (--ops, the default).
+#
+# Its settings are in the policy folder since 2026-12-11:
+#   policies/energy/parameters.yaml   change control, depth, verification numbers
+#   policies/energy/rules.yaml        the stages, and switching each one off
+#   policies/energy/levers.yaml       power, switching energy and warm-up of each sleep depth
+# Edit them there. Values set in this file override the folder for every run
+# that loads it, so leave it as the name only, or copy it to try other values:
+#   python experiments/full_harness_vtzcycle.py --intent "5 Mbps" --ops my_ops.yaml
+# with any agent/ops.OpsConfig field, e.g. "deep_sleep: false" or "min_dwell_steps: 8".
 name: commercial
-
-# 1. Change control: blast radius, hysteresis, anti ping-pong, staggered wakes
-change_control: true
-sleep_entry_steps: 2              # qualify 2 steps in a row (30 min) before a sleep
-min_dwell_steps: 4                # 1 h between opposite switches of a cell
-max_sleep_share_per_step: 0.25    # at most a quarter of the sleepable cells per step
-max_sleeps_per_site_per_step: 1   # one change per site per step: degradations are traceable
-stagger_surge_wakes: true         # spread pre-surge wakes over the steps before the surge
-
-# 2. Energy in watts and sleep depth (agent/energy_model.py)
-energy_aware: true
-deep_sleep: true
-min_net_saving_kwh: 0.0
-forecast_horizon_steps: 96
-p_idle_w: 130.0                   # EARTH macro cell (as the dashboard)
-load_slope_w: 94.0                # EARTH
-p_light_w: 75.0                   # EARTH sleep mode
-p_deep_w: 20.0                    # ASSUMPTION: RU powered down; use the vendor's figure
-light_switch_kwh: 0.002           # ASSUMPTION
-deep_switch_kwh: 0.011            # ASSUMPTION: RU boot ~5 min at idle power
-deep_wake_lead_steps: 1           # ASSUMPTION: a deep cell is on air 15 min after its wake
-deep_sleep_window: [22, 7]        # deep sleep only 22:00-07:00, when traffic is predictable;
-                                  # deep cells still asleep at 07:00 drop to light sleep
-
-# 3. Verification and rollback
-verification: true
-coverage_prb_max: 85.0            # coverage (N12) cell of a sector whose capacity cell sleeps
-sector_qos_floor: 1.0             # sector mean user throughput ≥ intent × this
-quarantine_steps: 8               # 2 h out of energy saving after a rollback

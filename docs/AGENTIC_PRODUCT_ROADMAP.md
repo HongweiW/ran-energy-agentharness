@@ -20,7 +20,7 @@ build is in exceptions, intent and explanation.
 | # | Improvement | Priority | Effort | Depends on | Status |
 |---|---|---|---|---|---|
 | 1 | [Fail closed, not open](#1-fail-closed-not-open) | P0 | S | none | done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 1) |
-| 2 | [Structured outputs instead of regex over prose](#2-structured-outputs-instead-of-regex-over-prose) | P0 | M | none | todo |
+| 2 | [Structured outputs instead of regex over prose](#2-structured-outputs-instead-of-regex-over-prose) | P0 | M | none | step 4 (prompts as files, ids logged) done 2026-12-11 in `ENERGY_SAVING_PLAN.md` step 2; the rest is its step 3 |
 | 3 | [Verification and rollback on by default](#3-verification-and-rollback-on-by-default) | P0 | S | none | done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 1) |
 | 4 | [A solver decides, the LLM handles exceptions](#4-a-solver-decides-the-llm-handles-exceptions) | P1 | L | 1, 2 | todo |
 | 5 | [Intent as a real interface](#5-intent-as-a-real-interface) | P1 | M | 2 | todo |
@@ -329,7 +329,7 @@ Thousands of cells, coordinated with other automation, and savings that a financ
    so "kWh saved" holds up in an audit. Report kWh, € and CO₂.
 5. Daily and weekly reports for the NOC and management: savings, intents met, incidents, rollbacks, and what the
    agent escalated, in plain language with links to the traces.
-6. Replace the vendor-assumed deep-sleep figures (`policies/ops_commercial.yaml`) with real ones
+6. Replace the vendor-assumed deep-sleep figures (`policies/energy/levers.yaml`) with real ones
    (`COMMERCIAL_OPS.md` §4 item 4).
 
 **Done when**

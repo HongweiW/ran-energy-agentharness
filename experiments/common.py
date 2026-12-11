@@ -762,11 +762,22 @@ def get_current_kpis(scenario, timestamp: pd.Timestamp | None = None) -> dict:
 
 def make_run_dir(condition_name: str, model_name: str) -> Path:
     """Create output/run_<YYYYmmdd_HHMMSS>_<condition>_<model>/. The name's
-    timestamp is what calibrate.py uses to pick the newest run."""
-    ts      = datetime.now().strftime("%Y%m%d_%H%M%S")
-    run_dir = OUTPUT_DIR / f"run_{ts}_{condition_name}_{model_name.replace('/', '_')}"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    return run_dir
+    timestamp is what calibrate.py uses to pick the newest run.
+
+    Two runs started in the same second with the same name get their own
+    folders (_2, _3, ...): before 2026-12-11 they shared one and wrote their
+    steps into the same iterations.jsonl."""
+    ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
+    base = OUTPUT_DIR / f"run_{ts}_{condition_name}_{model_name.replace('/', '_')}"
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    for n in range(1, 1000):
+        run_dir = base if n == 1 else base.with_name(f"{base.name}_{n}")
+        try:
+            run_dir.mkdir()
+            return run_dir
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"no free run folder name for {base}")
 
 
 def save_run_config(run_dir: Path, config: dict) -> None:
@@ -786,6 +797,8 @@ def save_run_config(run_dir: Path, config: dict) -> None:
     config.setdefault("data_dir", os.getenv("HARNESS_DATA_DIR", "").strip() or "data/synthetic")
     from tools.traffic_profile import active_name
     config.setdefault("traffic_profile", active_name())
+    if os.getenv("FORECAST_PROFILE", "").strip():      # the forecast-wrong stress test (experiments/ops_ab.py)
+        config.setdefault("forecast_profile", os.environ["FORECAST_PROFILE"].strip())
     with open(run_dir / "run_config.json", "w") as f:
         json.dump(config, f, indent=2)
 

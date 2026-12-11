@@ -1,8 +1,7 @@
+# The default thresholds: policies/energy/parameters.yaml since 2026-12-11.
+# This file is kept so --policy policies/default.yaml still loads. Values set
+# here override the folder; copy it to try other values, e.g.
+#   prb_sleep_threshold: 15.0
 name: default
-prb_sleep_threshold: 12.0
-prb_sleep_threshold_peak: 25.0
-throughput_headroom: 1.1
-surge_ratio: 1.5
-overload_threshold_pct: 85.0
 meta:
-  note: The built-in thresholds. Copy this file to try other values.
+  note: The values are in policies/energy/parameters.yaml.

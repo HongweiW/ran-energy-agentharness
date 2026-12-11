@@ -1,0 +1,22 @@
+# What a run is scored on (experiments/reward.py) and what the tuner maximises.
+#
+#   reward = saving − qos_weight × avoidable QoS violation rate
+#                   − switch_weight × switches per step
+#
+# objective, the saving:
+#   kwh     energy saved against the same network all awake, as a share of
+#           the most any run could save (every sleepable cell in deep sleep)
+#   eur     the same in money
+#   energy  share of sleepable N1 cells asleep (the reward before 2026-12-11)
+#   cost    the same weighted by the electricity price
+#
+# The QoS constraints themselves are rules, not weights: the throughput guard
+# (rules.yaml guard.throughput) and per-sector verification (stage
+# verification, $coverage_prb_max and $sector_qos_floor).
+
+version: 1
+
+objective: kwh
+penalties:
+  qos_weight: 5.0          # × avoidable violation rate (a step under intent with cells asleep)
+  switch_weight: 0.01      # × switches per step: discourages sleep/wake flapping

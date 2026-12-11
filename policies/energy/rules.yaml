@@ -1,0 +1,155 @@
+# The energy-saving rules: which cells may sleep, which must wake, and why.
+#
+# Read top to bottom: this is the order the harness applies them in each
+# 15-minute step (agent/energy_policy/rules.py evaluates them).
+#
+# Each rule has an id. The id is logged with every decision it makes
+# (iterations.jsonl: tool_blocks.rule_hits, rejected_actions[].rule_id), so
+# "why did cell 3 sleep at 01:15?" can be answered from the log.
+#
+# A `when` condition reads:
+#   inputs      scope.name: cell.asleep, n1.prb, net.surge_imminent ... (inputs.yaml)
+#   parameters  $name: $prb_sleep_threshold ... (parameters.yaml)
+#   derived     a name from `derived` below: prb_gate ...
+# with  < <= > >= == !=  and or not  + - * /  in  and  a if c else b.
+# A condition is checked when the policy loads. It is evaluated, not executed:
+# nothing in this file runs as code.
+#
+# A `say` is the text the Planner and the Validator read for the rule, in the
+# "### Pre-computed Action Guidance" section of the tool context. {expr} and
+# {expr:format} insert a value (Python format specs).
+#
+# The rules marked `fixed` are safety rules: `check` refuses a policy that
+# removes or changes them.
+#
+# After an edit:  python -m agent.energy_policy check
+# then see what it would have done on a recorded day:
+#                 python -m agent.energy_policy replay output/<run>
+
+version: 1
+
+# Network-wide values the rules and the says share
+derived:
+  prb_gate: $prb_sleep_threshold_peak if net.peak_pricing else $prb_sleep_threshold
+  tp_floor: net.intent_mbps * $throughput_headroom
+
+carrier_sleep:
+
+  # A cell is a sleep candidate when every enter rule holds ...
+  enter:
+    - id: cs.awake
+      when: not cell.asleep
+      say: Awake
+    - id: cs.prb_gate
+      when: n1.prb < prb_gate
+      say: "N1_PRB < {prb_gate:.0f}%{', peak pricing' if net.peak_pricing else ''}"
+      doc: Low load now. The gate widens to $prb_sleep_threshold_peak at peak price.
+
+  # ... and no block rule does. `label` names the rule in the guidance.
+  block:
+    - id: blk.fault
+      when: cell.fault_active
+      label: fault
+      fixed: true
+    - id: blk.surge
+      when: net.surge_imminent
+      label: surge forecast
+      doc: No new sleep anywhere when the forecast expects a surge in the next 3 steps.
+    - id: blk.load_shift
+      when: not cell.load_shift_safe
+      label: load shift
+      doc: The cell's users would overload a neighbour or its own coverage cell.
+    - id: blk.certified
+      when: cell.must_be_on_air
+      label: by dataset
+      fixed: true
+      doc: The guidance names the certified dataset that lists the cell.
+
+  # Network guards: when one holds, no cell is a sleep candidate this step.
+  guards:
+    - id: guard.throughput
+      when: net.throughput_mbps < tp_floor
+      say: >-
+        ⚠ THROUGHPUT GUARD: current tp={net.throughput_mbps:.2f} Mbps < intent×{$throughput_headroom:g}
+        ({tp_floor:.2f} Mbps) — all sleep candidates suppressed; focus on waking cells or holding state.
+      doc: >-
+        Users are near or below intent. Low-PRB cells then are an artefact of users shedding to
+        neighbours, and sleeping them makes the congestion worse.
+
+  # The candidates as a set: each passed the load-shift check alone, but the
+  # load of several sleeping cells onto one neighbour adds up. Kept lowest
+  # PRB first while the whole set, plus the cells already asleep, stays safe.
+  together:
+    - id: set.load_shift
+      check: load_shift
+      label: combined load shift
+
+  # A sleeping cell is woken when an exit rule holds.
+  #   as: planned   the change-control stage may spread these over the steps
+  #                 before they are due
+  #   as: required  now, whatever else holds
+  exit:
+    - id: wake.surge
+      when: cell.asleep and net.surge_imminent
+      as: planned
+      say: "Sleeping, surge in t+{net.surge_step}"
+    - id: wake.certified
+      when: cell.asleep and cell.must_be_on_air
+      as: required
+      say: Sleeping, must be on air
+      fixed: true
+
+# The operations layer (agent/ops.py), after the rules, in this order. Off
+# for a run with --ops none. A stage can be switched off here or with --ops,
+# not moved: the order is fixed in code, and `check` refuses another order.
+stages:
+  - id: verification
+    enabled: true
+    rules:
+      - id: verify.rollback
+        doc: >-
+          At the start of a step, on the new measurement: a sleeping cell whose sector breaches
+          (coverage cell above $coverage_prb_max, or sector users below intent × $sector_qos_floor) is
+          woken now, bypassing change control, and quarantined for $quarantine_steps steps.
+      - id: verify.precheck
+        doc: >-
+          After Sim 1: a sleep whose sector breaches in the prediction is rejected, and the cell is held
+          for $min_dwell_steps steps.
+  - id: change_control
+    enabled: true
+    rules:
+      - {id: cc.quarantine, doc: A quarantined cell is not put to sleep.}
+      - {id: cc.dwell, doc: "A cell woken less than $min_dwell_steps steps ago is not put to sleep."}
+      - {id: cc.hysteresis, doc: "A cell sleeps only after $sleep_entry_steps steps in a row as a candidate."}
+      - {id: cc.wake_ramp, doc: No new sleeps while planned wakes are being spread over several steps.}
+      - {id: cc.short_sleep, doc: "No sleep the forecast expects to end within $min_dwell_steps steps."}
+      - {id: cc.rate_limit, doc: "At most $max_sleep_share_per_step of the cells sleep per step, coldest first."}
+      - {id: cc.site_limit, doc: "At most $max_sleeps_per_site_per_step sleeps per site per step."}
+      - {id: cc.planner_wake_dwell, doc: "A wake the Planner adds on its own waits out $min_dwell_steps steps after the sleep."}
+  - id: stagger_wakes
+    enabled: true
+    rules:
+      - id: wake.stagger
+        doc: >-
+          Needs change_control. Planned wakes are issued earliest deadline first, at most the rate limit
+          per step, so a surge does not meet a mass wake. A cell's deadline is the last step its wake
+          can go out and still be on air before the load reaches $surge_ratio × its load when it slept.
+  - id: sleep_depth
+    enabled: true
+    rules:
+      - id: depth.choose
+        doc: >-
+          Each sleep gets the depth (levers.yaml) that saves the most over the time the forecast expects
+          it to last. Deep sleep only inside $deep_sleep_window.
+      - {id: depth.not_worth, doc: "A sleep that would save no more than $min_net_saving_kwh is held."}
+      - {id: depth.warmup, doc: A wake of a deep cell starts its warm-up; the cell is on air that many steps later.}
+
+# Rules on the Planner's answer (agent/harness.py, agent/safety.py). Fixed in
+# code and listed here so every rejection's rule_id can be looked up.
+guardrails:
+  - {id: gr.only_candidates, doc: The Planner may sleep only the cells in the SLEEP list.}
+  - {id: gr.harness_wakes, doc: The wakes the rules ask for are added when the Planner leaves them out.}
+  - {id: gr.certified, doc: No sleep on a cell a certified dataset lists; such a cell asleep is woken.}
+  - {id: gr.load_shift_set, doc: The Planner's sleeps are checked together for overload (as set.load_shift).}
+  - {id: gr.validator_veto, doc: "The Validator can reject sleeps, never wakes: a wake only adds capacity."}
+  - {id: gr.fail_closed, doc: An unusable Planner or Validator answer means no new sleeps (agent/safety.py).}

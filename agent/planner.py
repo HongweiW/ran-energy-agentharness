@@ -11,9 +11,12 @@ through the harness rules, Sim 1 and the Validator. The open-loop baselines
 answer with no test and no Validator. eval/eval_planner.py scores it alone on
 fixed scenarios.
 
-NOTE: SYSTEM_PROMPT and BLUEPRINT_SYSTEM_PROMPT are sent to the LLM verbatim.
-Editing them changes experiment results and the eval baselines; they also
-quote section headings produced by agent/context.py.
+NOTE: the prompts are files in agent/prompts/ (planner.v2.md, planner.v1.md,
+planner.blueprint.md), sent to the LLM verbatim apart from planner.v2's
+{{parameters}}, which the harness fills in with the run's values. Editing them
+changes experiment results and the eval baselines; they also quote section
+headings produced by agent/energy_policy/render.py. A new wording should be a
+new file and id.
 """
 from __future__ import annotations
 
@@ -23,106 +26,32 @@ from langchain_openai import ChatOpenAI
 
 from agent.llm_call import call
 from agent.llm_json import find_json, is_action_list
+from agent.prompts import load, render
 
-SYSTEM_PROMPT = """\
-You are a 5G RAN energy optimization controller.
-Your job is to output sleep/wake actions for N1 cells to save energy while meeting the QoS threshold.
-
-Respond with a JSON array of actions only — no explanation, no markdown fences.
-Each action: {"action": "sleep"|"wake", "cell_id": <int>, "reason": "<short reason>"}
-
-CASE A — the tool context has a "### Pre-computed Action Guidance" section.
-  The harness has already combined faults, forecast, interference, pricing, maintenance and
-  the throughput guard into that section. It is binding:
-  - Sleep the cells in its "SLEEP these cells" list, except a cell whose N12_PRB > 60% in
-    "Current Network KPIs" (its neighbours are already overloaded).
-  - Never sleep a cell that is not in that list, even one with low N1_PRB: it was left out
-    for a reason (fault, surge, interference, throughput guard, maintenance, PRB threshold).
-    If the list is empty, propose no sleep actions.
-  - Wake every cell in its "WAKE these cells" lines, and no other cell: the harness already wakes
-    cells for surges, low QoS, rollbacks and maintenance, and a cell you wake on your own is
-    proposed for sleep again next step (ping-pong).
-
-CASE B — there is no "### Pre-computed Action Guidance" section.
-  - Leave out cells listed under "Active faults" or "DO NOT sleep" in the tool context.
-  - Sleep each remaining Awake cell whose N1_PRB < 12%.
-    QoS=0.00 Mbps on an Awake cell means no active UEs: that is ideal for sleeping.
-  - Wake each Sleeping cell whose N12_PRB > 60% (a sleeping cell's own N1_PRB is always 0;
-    N12_PRB shows the load its neighbours carry for it).
-
-Output the actions as a JSON array. If there are none, output [].
-"""
-
-LEGACY_SYSTEM_PROMPT = """\
-You are a 5G RAN energy optimization controller.
-Your job is to output sleep/wake actions for N1 cells to save energy while meeting the QoS threshold.
-
-Respond with a JSON array of actions only — no explanation, no markdown fences.
-Each action: {"action": "sleep"|"wake", "cell_id": <int>, "reason": "<short reason>"}
-
-CASE A — the tool context has a "### Pre-computed Action Guidance" section.
-  The harness has already combined faults, forecast, interference, pricing, maintenance and
-  the throughput guard into that section. It is binding:
-  - Sleep the cells in its "SLEEP these cells" list, except a cell whose N12_PRB > 60% in
-    "Current Network KPIs" (its neighbours are already overloaded).
-  - Never sleep a cell that is not in that list, even one with low N1_PRB: it was left out
-    for a reason (fault, surge, interference, throughput guard, maintenance, PRB threshold).
-    If the list is empty, propose no sleep actions.
-  - Wake every cell in its "WAKE these cells" lines.
-  - Also wake any Sleeping cell whose N12_PRB > 60% in "Current Network KPIs".
-
-CASE B — there is no "### Pre-computed Action Guidance" section.
-  - Leave out cells listed under "Active faults" or "DO NOT sleep" in the tool context.
-  - Sleep each remaining Awake cell whose N1_PRB < 12%.
-    QoS=0.00 Mbps on an Awake cell means no active UEs: that is ideal for sleeping.
-  - Wake each Sleeping cell whose N12_PRB > 60% (a sleeping cell's own N1_PRB is always 0;
-    N12_PRB shows the load its neighbours carry for it).
-
-Output the actions as a JSON array. If there are none, output [].
-"""
-
-# Full-harness prompt: CASE A is the tool-guided path; CASE B applies when
-# agent/context.py builds no guidance section, i.e. a run with no tools and
-# no role bindings (e.g. --tools with an empty list, or discovery choosing
-# nothing usable).
-#
-# SYSTEM_PROMPT is planner.v2 (2026-12-11): CASE A no longer tells the model
+# Full-harness prompt (planner.v2): CASE A is the tool-guided path; CASE B
+# applies when agent/context.py builds no guidance section, i.e. a run with no
+# tools and no role bindings (e.g. --tools with an empty list, or discovery
+# choosing nothing usable). Since 2026-12-11 CASE A no longer tells the model
 # to wake every Sleeping cell with N12_PRB > 60 %. With a real LLM that rule
 # was the main cause of ping-pong (COMMERCIAL_OPS.md §4 item 2): the model
 # woke the cell, the guidance proposed it for sleep again the next step.
-# LEGACY_SYSTEM_PROMPT is planner.v1, kept verbatim for --legacy runs.
+# planner.v1 is the earlier prompt, kept verbatim for --legacy runs.
 #
 # Blueprint-equivalent prompt: mirrors the PRB thresholds from the blueprint
 # notebook's SQL decision rules. Used for baseline_digital_twin and
 # baseline_openloop so they replicate the existing PoC's decision logic.
-BLUEPRINT_SYSTEM_PROMPT = """\
-You are a 5G RAN energy optimization controller.
-Your ONLY output is a JSON array of sleep/wake actions. No explanation, no markdown, nothing else.
-
-DECISION RULES — apply to every cell line in ### Current Network KPIs:
-  • [Awake]   cell with N1_PRB value < 12  → sleep action
-  • [Sleeping] cell with N12_PRB value > 60 → wake action
-  • Otherwise → skip that cell
-
-EXAMPLE INPUT cells:
-  cell_id=0  A/N1/1: N1_PRB=0.0%  N12_PRB=1.2%  QoS=0.00 Mbps  [Awake]
-  cell_id=1  B/N1/1: N1_PRB=4.5%  N12_PRB=18.0%  QoS=2.1 Mbps  [Awake]
-  cell_id=2  C/N1/1: N1_PRB=38.0%  N12_PRB=55.0%  QoS=7.8 Mbps  [Awake]
-  cell_id=3  D/N1/1: N1_PRB=0.0%  N12_PRB=71.2%  QoS=6.5 Mbps  [Sleeping]
-
-CORRECT OUTPUT for the example (cells 0 and 1 have N1_PRB < 12; cell 3 is Sleeping with N12_PRB > 60):
-[{"action": "sleep", "cell_id": 0, "reason": "N1_PRB=0.0% < 12%"}, {"action": "sleep", "cell_id": 1, "reason": "N1_PRB=4.5% < 12%"}, {"action": "wake", "cell_id": 3, "reason": "N12_PRB=71.2% > 60%"}]
-
-Now produce the JSON array for the cells below. Output ONLY [...] — nothing before or after.
-"""
-
+SYSTEM_PROMPT = render("planner.v2")                  # default parameters; the harness renders the run's
+LEGACY_SYSTEM_PROMPT = load("planner.v1")
+BLUEPRINT_SYSTEM_PROMPT = load("planner.blueprint")
 
 PROMPT_IDS = {SYSTEM_PROMPT: "planner.v2", LEGACY_SYSTEM_PROMPT: "planner.v1",
               BLUEPRINT_SYSTEM_PROMPT: "planner.blueprint"}
 
 
 def prompt_id(system_prompt: str | None) -> str:
-    """The id of a Planner system prompt, for the logs ("custom" if unknown)."""
+    """The id of a Planner system prompt as rendered with the default
+    parameters, for the logs ("custom" if unknown; the harness records the id
+    of the template it rendered itself)."""
     return PROMPT_IDS.get(system_prompt if system_prompt is not None else SYSTEM_PROMPT, "custom")
 
 

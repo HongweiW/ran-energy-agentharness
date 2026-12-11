@@ -50,7 +50,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
 
 import pandas as pd
@@ -63,6 +63,8 @@ from agent.validator import validate, read_decision
 from agent.ops       import OpsConfig, OpsLayer
 from agent.llm_call  import FAILED, status_of
 from agent.safety    import CircuitBreaker, SafetyConfig
+from agent.energy_policy import default_spec, params_for
+from agent.prompts   import prompt_hash, render
 from tools.energy_pricing import query as energy_pricing_query
 from tools.interference   import joint_check as interference_joint_check
 
@@ -115,8 +117,12 @@ class IterationResult:
     validator_status:   str = ""     # ok | unreadable | timeout | error | skipped
     degraded_mode:      bool = False # circuit breaker open: no LLM asked, no new sleeps (agent/safety.py)
     safety_events:      list = field(default_factory=list)
-    planner_prompt:     str = ""     # prompt id (agent/planner.PROMPT_IDS)
+    planner_prompt:     str = ""     # prompt id (agent/prompts/<id>.md)
     fallback_mode:      str = ""     # safe | permissive
+    validator_prompt:   str = ""     # prompt id
+    prompt_hash:        str = ""     # both system prompts as sent (with the run's parameters)
+    policy_hash:        str = ""     # policies/energy + the run's values (agent/energy_policy/spec.py)
+    rejected_rules:     dict = field(default_factory=dict)   # rejected cell -> rule id
 
     def to_dict(self) -> dict:
         """JSON-safe log row. Keys are read by the analysis notebook and
@@ -148,6 +154,10 @@ class IterationResult:
             "degraded_mode":        self.degraded_mode,
             "safety_events":        self.safety_events,
             "planner_prompt":       self.planner_prompt,
+            "validator_prompt":     self.validator_prompt,
+            "prompt_hash":          self.prompt_hash,
+            "policy_hash":          self.policy_hash,
+            "rejected_rules":       {str(c): r for c, r in self.rejected_rules.items()},
             "fallback_mode":        self.fallback_mode,
             **({"ops": self.ops} if self.ops else {}),
         }
@@ -208,6 +218,19 @@ class AgentHarness:
         self.ops = OpsLayer(ops, float(operator_intent.split()[0])) if ops else None
         self.safety                 = safety or SafetyConfig()
         self.breaker                = CircuitBreaker(self.safety)
+        # The policy folder (policies/energy) with this run's values, and the
+        # system prompts rendered with them (agent/prompts)
+        self.spec                   = default_spec()
+        self.params                 = params_for(self.policy, ops, self.spec)
+        if planner_system_prompt is None:
+            self.planner_prompt_id, self.planner_text = "planner.v2", render("planner.v2", self.params)
+        else:
+            self.planner_prompt_id, self.planner_text = prompt_id(planner_system_prompt), planner_system_prompt
+        self.validator_prompt_id    = "validator.v1"
+        self.validator_text         = render("validator.v1", self.params)
+        self.prompt_hash            = prompt_hash(self.planner_text + "\n\n" + self.validator_text)
+        self.policy_hash            = self.spec.hash({"params": self.params, "policy": self.policy.name,
+                                                      "ops": asdict(ops) if ops else None})
 
     def run_iteration(
         self,
@@ -275,7 +298,7 @@ class AgentHarness:
                 tool_context_block=tool_block,
                 llm=self.llm,
                 sleep_candidates=tool_ctx.get("sleep_candidates"),
-                system_prompt=self.planner_system_prompt,
+                system_prompt=self.planner_text,
             )
             planner_status = status_of(planner_raw, read_actions)
         llm_reply = planner_raw   # kept in the log even when a fallback replaces the actions
@@ -303,6 +326,7 @@ class AgentHarness:
         # account for faults, surges, interference, pricing, maintenance and the
         # throughput guard). Enforced in code, like the certified-blocker rule.
         rule_rejected: list[dict] = []
+        rule_of: dict[int, str] = {}     # rejected cell -> rule id (rules.yaml guardrails / stages)
         if proposed and "sleep_candidates" in tool_ctx:
             allowed = set(tool_ctx.get("sleep_candidates") or [])
             rule_rejected = [
@@ -311,6 +335,7 @@ class AgentHarness:
                 for a in proposed if a["action"] == "sleep" and a["cell_id"] not in allowed
             ]
             proposed = [a for a in proposed if not (a["action"] == "sleep" and a["cell_id"] not in allowed)]
+            rule_of.update({r["cell_id"]: "gr.only_candidates" for r in rule_rejected})
         planner_answered = bool(proposed)   # the Planner's own actions survived the rule
 
         # Fallback: if the LLM proposes nothing but candidates are available
@@ -366,11 +391,13 @@ class AgentHarness:
         role_blocked = tool_ctx.get("role_blocked") or {}
         if role_blocked:
             source = {cid: name for name, cells in role_blocked.items() for cid in cells}
-            rule_rejected += [
+            certified = [
                 {"action": "sleep", "cell_id": a["cell_id"],
                  "reason": f"certified rule: {source[a['cell_id']]} lists the cell as active"}
                 for a in proposed if a["action"] == "sleep" and a["cell_id"] in source
             ]
+            rule_rejected += certified
+            rule_of.update({r["cell_id"]: "gr.certified" for r in certified})
             proposed = [a for a in proposed
                         if not (a["action"] == "sleep" and a["cell_id"] in source)]
             have_wake = {a["cell_id"] for a in proposed if a["action"] == "wake"}
@@ -405,6 +432,7 @@ class AgentHarness:
                 coverage_ratio=policy.coverage_capacity_ratio)
             rule_rejected += [{"action": "sleep", "cell_id": c, "reason": f"load-shift rule: {why}"}
                               for c, why in dropped.items()]
+            rule_of.update({c: "gr.load_shift_set" for c in dropped})
             proposed = [a for a in proposed if not (a["action"] == "sleep" and a["cell_id"] in dropped)]
 
         # Step 3 — simulate proposed actions (Sim 1)
@@ -420,6 +448,7 @@ class AgentHarness:
             proposed, pre_rejected = self.ops.precheck(proposed, sim1_kpis)
             if pre_rejected:
                 rule_rejected += pre_rejected
+                rule_of.update({r["cell_id"]: "verify.precheck" for r in pre_rejected})
                 if proposed:
                     sim1_summary, sim1_kpis = self.sim_test_fn(proposed)
                 else:
@@ -436,6 +465,7 @@ class AgentHarness:
                 operator_intent=self.operator_intent,
                 tool_context_block=tool_block,
                 llm=self.validator_llm,
+                system_prompt=self.validator_text,
             )
             validator_status = status_of(validator_raw, read_decision) if proposed else "skipped"
         # Fail closed: no usable Validator answer rejects every sleep (wakes stay approved)
@@ -443,6 +473,7 @@ class AgentHarness:
             why = "degraded mode" if degraded else validator_status
             rejected = [{"action": "sleep", "cell_id": a["cell_id"], "reason": f"validator_unavailable: {why}"}
                         for a in proposed if a["action"] == "sleep"]
+            rule_of.update({r["cell_id"]: "gr.fail_closed" for r in rejected})
         # Veto-only semantics: approved = proposed minus explicitly rejected.
         # This is robust against the model omitting safe actions from "approved".
         #
@@ -452,6 +483,8 @@ class AgentHarness:
         # constrained periods (e.g. Evening Peak) where Sim 1 shows sub-intent
         # throughput regardless of whether cells are woken or not.
         rejected = [r for r in rejected if r.get("action") == "sleep"]
+        for r in rejected:
+            rule_of.setdefault(r["cell_id"], "gr.validator_veto")
         rejected_ids = {r["cell_id"] for r in rejected}
         approved = [a for a in proposed if a["cell_id"] not in rejected_ids]
         rejected = rule_rejected + rejected
@@ -492,8 +525,12 @@ class AgentHarness:
             validator_status=validator_status,
             degraded_mode=degraded,
             safety_events=self.breaker.record(iteration, [planner_status, validator_status]),
-            planner_prompt=prompt_id(self.planner_system_prompt),
+            planner_prompt=self.planner_prompt_id,
             fallback_mode=self.safety.fallback,
+            validator_prompt=self.validator_prompt_id,
+            prompt_hash=self.prompt_hash,
+            policy_hash=self.policy_hash,
+            rejected_rules=rule_of,
         )
         self.history.append(result)
         return result

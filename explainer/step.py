@@ -45,6 +45,7 @@ from explainer.trace import (Trace, actions, code, flow, kv, messages, note, ref
 
 H = "agent/harness.py"
 C = "agent/context.py"
+PR = "policies/energy/rules.yaml"      # the rules agent/energy_policy evaluates
 R = "experiments/full_harness_vtzcycle.py"
 CM = "experiments/common.py"
 
@@ -745,7 +746,7 @@ def _emit_tools(trace, ctx, block, kw, policy) -> None:
                            {"surge_imminent": d.get("surge_imminent"), "surge_step": d.get("surge_step")},
                            d.get("surge_imminent", False),
                            ref_text("tools/traffic_prediction.py", "is_surge       =", 0, 3),
-                           "tools/traffic_prediction.py; surge_ratio from agent/policy.py",
+                           "tools/traffic_prediction.py; surge_ratio from policies/energy/parameters.yaml",
                            "guidance blocks every new sleep and lists sleeping cells as WAKE"),
                   text("Lines in the prompt", _paragraph(block, "**Traffic forecast")),
                   code("tools/traffic_prediction.query", ref_func(tpred.query)))
@@ -776,7 +777,7 @@ def _emit_tools(trace, ctx, block, kw, policy) -> None:
                             note="Cells without any record up to now are treated as fault-free."))
         act = sorted(c for c, v in d.items() if v["active"])
         trace.add(st, rule("Fault block", "latest record for the cell is active", {"active_cells": act},
-                           act, bool(act), ref_text(C, "fault_blocked = {cid", 0, 1), C,
+                           act, bool(act), ref_text(PR, "id: blk.fault", 0, 3), PR,
                            "every active-fault cell is left out of the sleep candidates; the Validator's FAULT rule "
                            "checks the same list"),
                   text("Lines in the prompt", _paragraph(block, "**Active faults")),
@@ -812,7 +813,7 @@ def _emit_tools(trace, ctx, block, kw, policy) -> None:
         trace.add(st, rule("Interference block", f"some neighbour's PRB after the shift > overload_threshold_pct ({policy.overload_threshold_pct:g}%)",
                            {"threshold": policy.overload_threshold_pct}, blocked, bool(blocked),
                            ref_text("tools/interference.py", "overloaded = [c for c", 0, 1),
-                           "tools/interference.py; threshold from agent/policy.py",
+                           "tools/interference.py; threshold from policies/energy/parameters.yaml",
                            "blocked from the sleep candidates; the Validator's INTERFERENCE rule checks it too"),
                   text("Lines in the prompt", _paragraph(block, "**Inter-cell load shift")),
                   code("tools/interference.query", ref_func(itf.query)))
@@ -838,7 +839,7 @@ def _emit_tools(trace, ctx, block, kw, policy) -> None:
         trace.add(st, rule("Peak widens the PRB gate", "current_tier == 'peak'  →  prb_sleep_threshold_peak, else prb_sleep_threshold",
                            {"tier": d.get("current_tier"), "base": policy.prb_sleep_threshold, "peak": policy.prb_sleep_threshold_peak},
                            f"gate = {policy.prb_sleep_threshold_peak if peak else policy.prb_sleep_threshold:g}%", peak,
-                           ref_text(C, "_PRB_SLEEP_THRESHOLD = (", 0, 2), C + " (thresholds in agent/policy.py)",
+                           ref_text(PR, "prb_gate: $prb", 0, 0), PR + " (thresholds in policies/energy/parameters.yaml)",
                            "the only tool that makes the harness more aggressive instead of vetoing a cell"),
                   text("Lines in the prompt", _paragraph(block, "**Energy pricing")),
                   code("tools/energy_pricing.query", ref_func(ep.query)))
@@ -853,8 +854,8 @@ def _emit_guidance(trace, ctx, block, kw, policy, bindings) -> None:
     tpb = tb.get("throughput_blocked")
     role = {c: n for n, cells in (ctx.get("role_blocked") or {}).items() for c in cells}
     with trace.stage("guidance", "Pre-computed guidance", "code", "guidance") as st:
-        trace.add(st, note("Not an LLM: agent/context.assemble combines the tool answers into one list of sleep "
-                           "candidates and wake lists, in code. A cell is a candidate only if it is awake, under the "
+        trace.add(st, note("Not an LLM: the rules in policies/energy/rules.yaml, evaluated by agent/energy_policy, "
+                           "combine the tool answers into one list of sleep candidates and wake lists, in code. A cell is a candidate only if it is awake, under the "
                            "PRB gate, and no signal blocks it. The Planner is told this list is binding, and the "
                            "harness enforces it after the Planner answers (the guidance rule)."))
         rows, mine = [], []
@@ -895,19 +896,19 @@ def _emit_guidance(trace, ctx, block, kw, policy, bindings) -> None:
         trace.add(st,
                   rule("PRB gate", f"N1 PRB < gate (gate = {policy.prb_sleep_threshold:g}%, or {policy.prb_sleep_threshold_peak:g}% at peak price)",
                        {"tier": tier, "gate": gate}, f"{sum(1 for c in kw['cell_ids'] if util.get(c, 100) < gate and c not in sleeping)} awake cells under the gate",
-                       True, ref_text(C, "sleep_candidates = [] if throughput_blocked else sorted(", 0, 5), C),
+                       True, ref_text(PR, "id: cs.prb_gate", 0, 3), PR),
                   rule("Throughput guard", f"current throughput < intent x throughput_headroom ({policy.throughput_headroom:g})",
                        {"throughput": kw.get("current_throughput_mbps"), "intent": kw.get("intent_mbps"), "threshold": thr},
                        "all sleep candidates suppressed" if tpb else "no effect", bool(tpb),
-                       ref_text(C, "throughput_blocked = (", 0, 4), C,
+                       ref_text(PR, "id: guard.throughput", 0, 8), PR,
                        "near the intent, low-PRB cells are an artefact of users shedding to neighbours"),
                   rule("Surge blocks all new sleeps", "traffic forecast surge_imminent", {"surge_imminent": tb.get("surge_imminent")},
                        tb.get("forecast_blocked"), bool(tb.get("surge_imminent")),
-                       ref_text(C, "forecast_blocked = set(cell_ids) if surge_imminent", 0, 1), C),
+                       ref_text(PR, "id: blk.surge", 0, 3), PR),
                   rule("Proactive wake", "surge imminent and cells asleep  →  WAKE all sleeping cells",
                        {"surge_imminent": tb.get("surge_imminent"), "sleeping": sorted(sleeping)},
                        tb.get("wake_candidates"), bool(tb.get("wake_candidates")),
-                       ref_text(C, "if surge_imminent and sleeping_cell_ids:", 0, 1), C))
+                       ref_text(PR, "id: wake.surge", 0, 3), PR))
         if bindings:
             trace.add(st, rule("Certified cell_blocker", "a role-bound dataset lists the cell as active now",
                                {"role_blocked": ctx.get("role_blocked")},
@@ -1110,7 +1111,7 @@ def _run_validator(trace, real_validate, kw, llm, box):
             {"label": "LLM", "detail": "Nemotron on vLLM", "kind": "llm"},
             {"label": "find_json", "detail": "last {approved, rejected} object", "kind": "code"},
         ]))
-        sec = messages("Messages", [{"role": "system", "content": va.SYSTEM_PROMPT},
+        sec = messages("Messages", [{"role": "system", "content": kw.get("system_prompt") or va.SYSTEM_PROMPT},
                                     {"role": "user", "content": "(being built…)"},
                                     {"role": "assistant", "content": "", "reasoning": "", "streaming": True}])
         trace.add(st, sec)

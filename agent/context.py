@@ -23,7 +23,9 @@ consumers:
     decision to a signal in the analysis notebook.
 The "Pre-computed Action Guidance" section is what makes the full harness
 different from the digital-twin baseline: the reasoning across tools is done
-here in code, so a small Planner model only has to copy a list.
+in code, so a small Planner model only has to copy a list. Its rules are the
+policy folder's (policies/energy/rules.yaml), evaluated by agent/energy_policy
+and rendered by agent/energy_policy/render.py.
 
 NOTE: the prompt lines built here (headings such as "### Pre-computed Action
 Guidance", "SLEEP these cells", "WAKE these cells", "DO NOT sleep") are
@@ -39,10 +41,13 @@ from tools.historical_kpi    import query as historical_kpi_query
 from tools.traffic_prediction import query as traffic_forecast_query
 from tools.alarm_fault        import query as alarm_fault_query
 from tools.interference       import query as interference_query
-from tools.interference       import joint_check as interference_joint_check
 from tools.energy_pricing     import query as energy_pricing_query
 from agent.policy             import DEFAULT_POLICY, Policy
 from agent.roles              import blocked_cells
+from agent.energy_policy        import Spec, default_spec, params_for
+from agent.energy_policy.render import guidance_lines
+from agent.energy_policy.rules  import evaluate
+from agent.energy_policy.state  import build_state
 
 # The tool names accepted by --tools, enabled_tools and the catalog's "tool"
 # field (agent/catalog.TOOL_SOURCES). Discovery can only enable names in here.
@@ -67,6 +72,7 @@ def assemble(
     bindings: dict[str, dict] | None = None,
     ops=None,
     n12_prb: dict[int, float] | None = None,
+    spec: Spec | None = None,
 ) -> tuple[dict[str, Any], str]:
     """
     Build the tool context for one cycle.
@@ -81,8 +87,9 @@ def assemble(
     active, so the digital-twin baseline (no tools) gets no guidance and no
     "sleep_candidates" key; the harness's guidance rule keys off that.
 
-    policy supplies the numeric thresholds (agent/policy.py); None uses the
-    defaults.
+    policy supplies the run's parameter values (agent/policy.py); None uses
+    the defaults. spec is the policy folder whose rules decide
+    (agent/energy_policy); None uses policies/energy.
 
     ops (an agent/ops.OpsLayer, optional) shapes the guidance: it holds back
     sleep candidates (hysteresis, dwell, quarantine, rate limit, energy),
@@ -202,146 +209,66 @@ def assemble(
                 lines.append("  None active")
             lines.append("")
         ctx["role_blocked"] = role_blocked
-    must_be_awake = {cid for cells in role_blocked.values() for cid in cells}
 
-    # Pre-computed decision summary — collapses all signal reasoning so the
-    # Planner can act without multi-step inference across all tool blocks.
+    # Pre-computed decision summary: the rules of policies/energy/rules.yaml
+    # (agent/energy_policy), so the Planner can act without multi-step
+    # inference across all tool blocks. Only when a tool or certified dataset
+    # is active: the digital-twin baseline gets no guidance and no
+    # "sleep_candidates" key, which the harness's guidance rule keys off.
     if enabled_tools or bindings:
-        blocked: set[int] = set(must_be_awake)
-
-        # Fault-blocked cells
-        fault_data = ctx.get("alarm_fault", {})
-        fault_blocked = {cid for cid, v in fault_data.items() if v.get("active")}
-        blocked |= fault_blocked
-
-        # Forecast-blocked: block all new sleeps when a traffic surge is imminent.
-        # A surge is ue_ratio ≥ policy.surge_ratio × current (default 1.5×:
-        # Afternoon→Evening_1, Night→Early).
-        forecast_data    = ctx.get("traffic_forecast", {})
-        surge_imminent   = forecast_data.get("surge_imminent", False)
-        surge_step       = forecast_data.get("surge_step")
-        forecast_blocked = set(cell_ids) if surge_imminent else set()
-        blocked         |= forecast_blocked
-
-        # Interference-blocked cells (OVERLOAD RISK)
-        interference_blocked = {
-            cid for cid, result in ctx.get("interference", {}).items()
-            if not result.get("safe", True)
-        }
-        blocked |= interference_blocked
-
-        # Only cells whose current N1_PRB is genuinely low are sleep candidates.
-        # Tool signals (fault, forecast, interference) can only further restrict
-        # this set — not expand it. Without a PRB gate, cold cells appear as
-        # candidates even during peak traffic, causing the Planner to propose
-        # sleeps that degrade QoS.
-        # Widen the PRB gate during peak pricing so candidates exist for Step 2.5.
-        # During peak (expensive electricity), cells up to 25% PRB are worth sleeping.
-        # Shoulder and off_peak keep the conservative 12% gate.
-        pricing_tier = (ctx.get("energy_pricing") or {}).get("current_tier", "")
-        _PRB_SLEEP_THRESHOLD = (
-            policy.prb_sleep_threshold_peak if pricing_tier == "peak" else policy.prb_sleep_threshold
-        )
-        _sleeping_set = set(sleeping_cell_ids or [])
-
-        # Throughput guard: if aggregate network throughput is already near or
-        # below intent, block all new sleeps regardless of per-cell PRB.
-        # During overloaded periods, low-PRB cells are an artefact of UEs shedding
-        # to neighbors — sleeping them makes congestion worse, causing the
-        # planner/validator oscillation seen during Evening Peak.
-        _THROUGHPUT_HEADROOM = policy.throughput_headroom  # default 1.1: 10% above intent
-        throughput_blocked = (
-            current_throughput_mbps is not None
-            and intent_mbps is not None
-            and current_throughput_mbps < intent_mbps * _THROUGHPUT_HEADROOM
-        )
-
-        sleep_candidates = [] if throughput_blocked else sorted(
-            cid for cid in cell_ids
-            if cid not in blocked
-            and cid not in _sleeping_set
-            and current_utilization.get(cid, 100.0) < _PRB_SLEEP_THRESHOLD
-        )
-
-        # Combined load shift: each candidate passed the check alone, but load
-        # from several sleeping cells onto one neighbour adds up. Keep them
-        # lowest PRB first while the whole set (plus the cells already asleep)
-        # stays safe; the harness checks the Planner's actual sleeps the same way.
-        joint_blocked: dict[int, str] = {}
-        if "interference" in ctx and len(sleep_candidates) > 1:
-            kept, joint_blocked = interference_joint_check(
-                sorted(sleep_candidates, key=lambda c: (current_utilization.get(c, 0.0), c)),
-                current_utilization, policy.overload_threshold_pct,
-                already_sleeping=_sleeping_set, coverage_prb=n12_prb,
-                coverage_ratio=policy.coverage_capacity_ratio)
-            sleep_candidates = sorted(kept)
+        spec = spec or default_spec()
+        params = params_for(policy, spec=spec)
+        state = build_state(spec, cell_ids=cell_ids, utilization=current_utilization,
+                            sleeping=sleeping_cell_ids, n12_prb=n12_prb, enabled_tools=enabled_tools,
+                            tool_data=ctx, role_blocked=role_blocked if bindings else None,
+                            throughput_mbps=current_throughput_mbps, intent_mbps=intent_mbps)
+        out = evaluate(spec, state, params)
+        sleep_candidates, wake_candidates = out.candidates, out.planned_wake
         ctx["sleep_candidates"] = sleep_candidates
-
-        # Proactive wake candidates: sleeping cells that should wake before a surge.
-        wake_candidates: list[int] = []
-        if surge_imminent and sleeping_cell_ids:
-            wake_candidates = sorted(sleeping_cell_ids)
 
         # Operations layer (agent/ops.py): what may happen this step
         shaped = None
         if ops is not None:
             shaped = ops.shape(cell_ids=cell_ids, raw_sleep=sleep_candidates, raw_wake=wake_candidates,
-                               surge_step=surge_step, utilization=current_utilization,
-                               sleeping=_sleeping_set, surge_ratio=policy.surge_ratio, n12_prb=n12_prb)
+                               surge_step=ctx.get("traffic_forecast", {}).get("surge_step"),
+                               utilization=current_utilization, sleeping=state.sleeping,
+                               surge_ratio=policy.surge_ratio, n12_prb=n12_prb)
             sleep_candidates = shaped.sleep
             wake_candidates = shaped.wake
             ctx["sleep_candidates"] = sleep_candidates
             ctx["ops_forced_wake"] = shaped.forced_wake
         ctx["wake_candidates"] = wake_candidates
-
-        # Required wakes: sleeping cells a certified blocker says must be on air
-        required_wake = sorted(must_be_awake & _sleeping_set)
+        required_wake = out.required_wake
         ctx["required_wake"] = required_wake
 
-        # Structured per-tool blocking breakdown — serialized to JSONL so the
-        # analysis notebook can show which signal drove each decision.
+        # Structured per-rule breakdown, serialized to JSONL so the analysis
+        # notebook and the dashboard can show which signal drove each decision.
+        # The first keys are the ones logged before the policy folder existed;
+        # rule_hits names every rule that acted ({rule id: cells}).
         pricing_data = ctx.get("energy_pricing", {})
+        forecast_data = ctx.get("traffic_forecast", {})
+        hits = out.rule_hits()
+        if shaped:
+            hits.update(shaped.rule_hits())
         ctx["tool_blocks"] = {
-            "fault_blocked":        sorted(fault_blocked),
-            "forecast_blocked":     sorted(forecast_blocked),
-            "interference_blocked": sorted(interference_blocked),
-            "interference_joint_blocked": sorted(joint_blocked),
-            "throughput_blocked":   throughput_blocked,
+            "fault_blocked":        out.blocked.get("blk.fault", []),
+            "forecast_blocked":     out.blocked.get("blk.surge", []),
+            "interference_blocked": out.blocked.get("blk.load_shift", []),
+            "interference_joint_blocked": sorted(out.together.get("set.load_shift", {})),
+            "throughput_blocked":   "guard.throughput" in out.guards,
             "sleep_candidates":     sleep_candidates,
             "wake_candidates":      wake_candidates,
-            "surge_imminent":       surge_imminent,
-            "surge_step":           surge_step,
+            "surge_imminent":       forecast_data.get("surge_imminent", False),
+            "surge_step":           forecast_data.get("surge_step"),
             "pricing_tier":         pricing_data.get("current_tier", ""),
             "pricing_price":        pricing_data.get("current_price_per_kwh", None),
             **({"role_blocked": role_blocked, "required_wake": required_wake} if bindings else {}),
             **({"ops_held": sorted(shaped.held), "ops_forced_wake": sorted(shaped.forced_wake),
                 "ops_wake_deferred": shaped.wake_deferred} if shaped else {}),
+            "rule_hits":            hits,
         }
 
-        lines.append("### Pre-computed Action Guidance")
-        sources = [("fault", fault_blocked), ("surge forecast", forecast_blocked),
-                   ("load shift", interference_blocked), ("combined load shift", joint_blocked),
-                   *role_blocked.items()]
-        by_source = "; ".join(f"{name}: {sorted(cells)}" for name, cells in sources if cells)
-        lines.append(f"Blocked cells: {sorted(blocked | set(joint_blocked))}"
-                     + (f" ({by_source})" if by_source else ""))
-        for cid, why in sorted(joint_blocked.items()):
-            lines.append(f"  Cell {cid} held back by the combined load shift: {why}")
-        if throughput_blocked:
-            lines.append(
-                f"⚠ THROUGHPUT GUARD: current tp={current_throughput_mbps:.2f} Mbps "
-                f"< intent×{_THROUGHPUT_HEADROOM:g} ({intent_mbps * _THROUGHPUT_HEADROOM:.2f} Mbps) — "
-                f"all sleep candidates suppressed; focus on waking cells or holding state."
-            )
-        lines.append(f"SLEEP these cells (Awake, N1_PRB < {_PRB_SLEEP_THRESHOLD:.0f}%{', peak pricing' if pricing_tier == 'peak' else ''}, all tool signals clear): {sleep_candidates}")
-        if wake_candidates:
-            lines.append(
-                f"WAKE these cells (Sleeping, surge in t+{surge_step}): {wake_candidates}"
-            )
-        if required_wake:
-            lines.append(f"WAKE these cells (Sleeping, must be on air): {required_wake}")
-        if shaped:
-            lines += shaped.lines()
-        lines.append("")
+        lines += guidance_lines(spec, out, state, params, sleep=sleep_candidates, wake=wake_candidates,
+                                required=required_wake, shaped=shaped)
 
     return ctx, "\n".join(lines)

@@ -23,7 +23,7 @@ AgentHarness; eval/eval_discovery.py and eval/benchmark.py score it alone.
 resolve() is also used without an LLM (oracle selections in tests and the
 maintenance scenario).
 
-NOTE: SYSTEM_PROMPT is sent to the LLM verbatim; editing it changes the
+NOTE: SYSTEM_PROMPT (agent/prompts/discovery.v1.md) is sent to the LLM verbatim; editing it changes the
 discovery eval results.
 """
 from __future__ import annotations
@@ -36,24 +36,12 @@ from dataclasses import asdict, dataclass, field
 from langchain_openai import ChatOpenAI
 
 from agent.llm_call import call
+from agent.prompts import load
 from agent.catalog import CATALOG_PATH, catalog_prompt
 from agent.llm_json import find_json
 from agent.context import ALL_TOOLS
 
-SYSTEM_PROMPT = """\
-You choose the data a 5G RAN energy-saving agent reads on every decision cycle.
-The agent puts capacity-layer (N1) cells to sleep when traffic is low and wakes
-them again, while keeping per-user throughput at or above the operator intent.
-
-Read the data catalog. Select every dataset that would change whether a cell can
-safely sleep, whether a sleeping cell should wake, or how much a sleep saves in
-energy cost. Leave out datasets that are unrelated, out of date, or superseded by
-another dataset.
-
-Respond with JSON only, no markdown:
-{"selected": [{"dataset": "<name from the catalog>", "reason": "<one short line>"}]}
-"""
-
+SYSTEM_PROMPT = load("discovery.v1")      # agent/prompts/discovery.v1.md
 
 @dataclass
 class DiscoveryResult:

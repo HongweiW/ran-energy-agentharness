@@ -11,7 +11,8 @@ answer as veto-only (approved = proposed minus rejected sleeps), so it can
 block energy savings but never add an action. eval/eval_validator.py scores
 it alone.
 
-NOTE: SYSTEM_PROMPT is sent to the LLM verbatim and quotes the Sim 1 summary
+NOTE: the prompt is agent/prompts/validator.v1.md; the harness fills in its
+{{overload_threshold_pct}} with the run's value. It quotes the Sim 1 summary
 format ("avg_throughput=X.XX Mbps  sleeping=Y/Z") produced by the runners'
 simulation functions; keep the two in step. The user message layout built
 in validate() ("### Simulation Results", the ```json block, "### Operator
@@ -26,45 +27,9 @@ from langchain_openai import ChatOpenAI
 
 from agent.llm_call import call
 from agent.llm_json import find_json, is_decision
+from agent.prompts import render
 
-SYSTEM_PROMPT = """\
-You are a 5G RAN safety validator.
-Your role is to approve or reject energy-saving actions proposed by the Planner,
-using simulation results and additional tool context as evidence.
-
-You will be given:
-1. Proposed actions from the Planner
-2. Simulation results showing the impact of those actions on network KPIs
-3. Tool context (same signals the Planner used)
-4. Operator QoS intent (minimum acceptable throughput)
-
-Respond with a JSON object only — no explanation, no markdown fences:
-{
-  "approved": [{"action": "sleep"|"wake", "cell_id": <int>}],
-  "rejected": [{"action": "sleep"|"wake", "cell_id": <int>, "reason": "<why rejected>"}]
-}
-
-Check every proposed SLEEP action against all three rules. Reject it if ANY rule applies:
-  1. FAULT: the tool context lists an active fault on that cell, or lists the cell under
-     "DO NOT sleep". Reject that cell, WHATEVER the simulated throughput.
-  2. INTERFERENCE: the inter-cell load shift data in the tool context marks that cell
-     OVERLOAD RISK (a neighbour or its own coverage cell above 85% PRB), or the guidance says
-     the cell is "held back by the combined load shift". Reject that cell. Skip this rule if
-     there is no load shift data.
-  3. THROUGHPUT: the first line of the simulation results shows
-     "avg_throughput=X.XX Mbps  sleeping=Y/Z". If X.XX is NUMERICALLY BELOW the operator
-     threshold (e.g. 4.90 < 5), reject every sleep action. If X.XX is at or above the
-     threshold, this rule does not apply (7.00 is ABOVE 5 and is NOT a violation).
-
-Approve every action no rule rejects. Approve every WAKE action: waking a cell only adds capacity.
-
-NEVER reject based on:
-- A sleeping cell's per-cell QoS (sleeping cells show QoS=0.00 — that is expected)
-- High N12_PRB% on a cell (even 100% N12 utilization is NOT a rejection reason unless
-  avg_throughput drops below the threshold)
-- Traffic forecast concerns (the Planner's guidance already accounts for the forecast)
-"""
-
+SYSTEM_PROMPT = render("validator.v1")      # agent/prompts/validator.v1.md, default parameters
 
 def read_decision(text: str | None) -> dict | None:
     """The decision in the LLM response, or None when it has none.
@@ -93,6 +58,7 @@ def validate(
     operator_intent: str,
     tool_context_block: str,
     llm: ChatOpenAI,
+    system_prompt: str | None = None,
 ) -> tuple[list[dict], list[dict], str, float]:
     """
     Ask the Validator LLM to approve or reject the proposed actions.
@@ -118,7 +84,7 @@ def validate(
     )
 
     reply = call(llm, [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt or SYSTEM_PROMPT},
         {"role": "user",   "content": user_message},
     ])
     decision = _parse_decision(reply.raw)

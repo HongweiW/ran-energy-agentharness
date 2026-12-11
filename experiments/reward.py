@@ -43,11 +43,15 @@ from pathlib import Path
 import pandas as pd
 
 from agent.energy_model import STEP_HOURS, PowerModel, step_energy
+from agent.energy_policy import default_spec
+from agent.energy_policy.spec import OBJECTIVES
 from tools.energy_pricing import query as energy_pricing_query
 
-QOS_WEIGHT    = 5.0    # penalty per unit avoidable_violation_rate (saving is at most 1.0)
-SWITCH_WEIGHT = 0.01   # small cost per switch, to discourage sleep/wake flapping
-OBJECTIVES    = ("kwh", "eur", "energy", "cost")
+# The defaults are policies/energy/objective.yaml's
+_OBJ = default_spec().objective
+OBJECTIVE     = _OBJ["objective"]                       # kwh
+QOS_WEIGHT    = float(_OBJ["penalties"]["qos_weight"])  # per unit avoidable_violation_rate (saving ≤ 1.0)
+SWITCH_WEIGHT = float(_OBJ["penalties"]["switch_weight"])   # per switch, to discourage sleep/wake flapping
 
 
 def step_saving(it: dict, price: float, model: PowerModel | None = None) -> tuple[float, float]:
@@ -74,7 +78,7 @@ def load_iterations(run_dir: str | Path) -> list[dict]:
 def episode_metrics(
     iterations: list[dict],
     intent_mbps: float,
-    objective: str = "kwh",
+    objective: str = OBJECTIVE,
     qos_weight: float = QOS_WEIGHT,
     switch_weight: float = SWITCH_WEIGHT,
 ) -> dict:
@@ -140,6 +144,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Score a finished run")
     parser.add_argument("run_dir")
     parser.add_argument("--intent", type=float, required=True, help="Intent in Mbps, e.g. 5")
-    parser.add_argument("--objective", choices=list(OBJECTIVES), default="kwh")
+    parser.add_argument("--objective", choices=list(OBJECTIVES), default=OBJECTIVE)
     args = parser.parse_args()
     print(json.dumps(episode_metrics(load_iterations(args.run_dir), args.intent, args.objective), indent=2))

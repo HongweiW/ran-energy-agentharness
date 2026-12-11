@@ -1,14 +1,17 @@
 """
-Harness policy.
+Harness policy: one run's values for the sleep-candidate thresholds.
 
-The numeric thresholds that decide which cells are sleep candidates, moved out
-of the code into a versioned file so they can be tuned
-(experiments/tune_policy.py) and recorded with every run. The defaults are the
-values the harness has always used, so loading no policy changes nothing.
+The defaults, bounds and meaning of every value are in
+policies/energy/parameters.yaml (the policy folder, agent/energy_policy);
+this dataclass is the per-run view of them. A file passed with --policy
+(policies/tuned*.yaml, written by experiments/tune_policy.py) overrides some,
+and the run records them, so a result can be tied to its thresholds.
 
-Deliberately NOT in the policy, and never tuned: fault blocking, the
+Deliberately NOT tunable: fault blocking, certified datasets, the
 digital-twin test, the Validator's veto, and wake actions always being
-allowed. An optimiser rewarded on energy would otherwise learn to weaken them.
+allowed. They are rules marked fixed in policies/energy/rules.yaml or code
+in agent/harness.py. An optimiser rewarded on energy would otherwise learn to
+weaken them.
 
 Role in the blueprint: agent/context.py reads every threshold from a Policy;
 experiments/tune_policy.py searches SEARCH_SPACE on the mock RSG and writes
@@ -24,42 +27,38 @@ from pathlib import Path
 
 import yaml
 
+from agent.energy_policy import default_spec
+
 POLICIES_DIR = Path(__file__).parent.parent / "policies"
+_SPEC = default_spec()
+_P = _SPEC.defaults()
 
 
 @dataclass(frozen=True)
 class Policy:
-    """The tunable thresholds used by agent/context.py. Frozen so a run can't
-    change its own policy mid-way; derive variants with dataclasses.replace."""
+    """One run's thresholds (policies/energy/parameters.yaml explains each).
+    Frozen so a run can't change its own policy mid-way; derive variants with
+    dataclasses.replace."""
     name: str = "default"
-    # Awake N1 cells below this PRB % are sleep candidates
-    prb_sleep_threshold: float = 12.0
-    # The same gate during peak pricing, when each sleeping cell saves more
-    prb_sleep_threshold_peak: float = 25.0
-    # Block all new sleeps when network throughput < intent × this
-    throughput_headroom: float = 1.1
-    # A forecast step is a surge when its load ≥ current load × this
-    surge_ratio: float = 1.5
-    # A sleep is unsafe if any neighbour, or its own coverage (N12) cell, would exceed this PRB %
-    overload_threshold_pct: float = 85.0
-    # Not tuned (not in SEARCH_SPACE): a property of the network, N1 carrier
-    # capacity / N12 carrier capacity, used by the load-shift model to turn a
-    # sleeping N1 cell's PRB % into PRB % on its own coverage cell. 0 = no
-    # coverage-cell check; for_backend() fills it in for oCUDU.
-    coverage_capacity_ratio: float = 0.0
+    prb_sleep_threshold: float = _P["prb_sleep_threshold"]
+    prb_sleep_threshold_peak: float = _P["prb_sleep_threshold_peak"]
+    throughput_headroom: float = _P["throughput_headroom"]
+    surge_ratio: float = _P["surge_ratio"]
+    overload_threshold_pct: float = _P["overload_threshold_pct"]
+    # not tuned: a property of the network; for_backend() fills it in for oCUDU
+    coverage_capacity_ratio: float = _P["coverage_capacity_ratio"]
+    # not tuned: the Planner prompt's soft N12 rule (agent/prompts/planner.v2.md)
+    planner_skip_n12_prb_pct: float = _P["planner_skip_n12_prb_pct"]
 
 
 DEFAULT_POLICY = Policy()
 
-# Tuning bounds. The safety floors are part of the bounds: the headroom never
-# goes below 1.0 (sleeping while already under intent), and neighbours are
-# never allowed past 95% load.
+# Tuning bounds: the parameters marked tune in parameters.yaml, with their
+# bounds. The safety floors are part of the bounds: the headroom never goes
+# below 1.0 (sleeping while already under intent), and neighbours are never
+# allowed past 95% load.
 SEARCH_SPACE: dict[str, tuple[float, float]] = {
-    "prb_sleep_threshold":      (4.0, 30.0),
-    "prb_sleep_threshold_peak": (8.0, 40.0),
-    "throughput_headroom":      (1.0, 1.5),
-    "surge_ratio":              (1.2, 2.5),
-    "overload_threshold_pct":   (60.0, 95.0),
+    name: (float(p.bounds[0]), float(p.bounds[1])) for name, p in _SPEC.params.items() if p.tune
 }
 
 
@@ -69,15 +68,10 @@ def tunable_params(policy: Policy) -> dict[str, float]:
 
 
 def check(policy: Policy) -> Policy:
-    """Raise if a policy is outside the tuning bounds (and so the safety floors)."""
-    for key, (lo, hi) in SEARCH_SPACE.items():
-        value = getattr(policy, key)
-        if not lo <= value <= hi:
-            raise ValueError(f"policy {policy.name!r}: {key}={value} is outside [{lo}, {hi}]")
-    if policy.prb_sleep_threshold_peak < policy.prb_sleep_threshold:
-        raise ValueError(f"policy {policy.name!r}: prb_sleep_threshold_peak is below prb_sleep_threshold")
-    if policy.coverage_capacity_ratio < 0:
-        raise ValueError(f"policy {policy.name!r}: coverage_capacity_ratio must be ≥ 0 (0 = off)")
+    """Raise ValueError if a value is outside its bounds in parameters.yaml (the
+    safety floors) or a constraint there fails."""
+    values = {f.name: getattr(policy, f.name) for f in fields(Policy) if f.name != "name"}
+    _SPEC.check_values(values, f"policy {policy.name!r}")
     return policy
 
 

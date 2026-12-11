@@ -1,0 +1,82 @@
+# The decision inputs: what the rules can read about a cell and the network
+# at one step.
+#
+# A rule names an input as scope.name: cell.* / n1.* / n12.* for one sector,
+# net.* for the whole network. Each input is computed by
+# agent/energy_policy/state.py from its source:
+#   kpi        the step's measurement (per sector: n1_prb, n12_prb, n1_sleeping;
+#              network: mean user throughput)
+#   tool:<t>   one of the five tools in tools/; off when the run disables it
+#   catalog    certified datasets bound by discovery (agent/roles.py)
+#   intent     the operator intent
+# When the source is off or has no value for a cell, the input takes
+# `missing` if one is given. Otherwise it is unavailable, and a rule that
+# needs it does not fire. That is how disabling a tool switches its rules off.
+#
+# `check` refuses an input here that state.py does not compute, and the
+# reverse, so this list cannot drift from the code.
+
+version: 1
+
+inputs:
+  cell.asleep:
+    type: bool
+    source: kpi
+    doc: The sector's N1 capacity carrier is switched off now.
+  n1.prb:
+    type: float
+    unit: "% PRB"
+    source: kpi
+    missing: 100.0
+    doc: The N1 capacity cell's downlink PRB load. A cell without a measurement counts as full.
+  n12.prb:
+    type: float
+    unit: "% PRB"
+    source: kpi
+    doc: >-
+      The sector's N12 coverage cell's PRB load. Read by the load-shift model (tools/interference.py);
+      no rule reads it yet.
+  cell.fault_active:
+    type: bool
+    source: tool:alarm_fault
+    doc: The cell has an active alarm.
+  cell.load_shift_safe:
+    type: bool
+    source: tool:interference
+    doc: >-
+      If this cell slept alone, on top of the cells already asleep, no N1 neighbour and not its own
+      coverage cell would pass $overload_threshold_pct. Awake cells only.
+  cell.must_be_on_air:
+    type: bool
+    source: catalog
+    doc: A certified cell_blocker dataset (e.g. the maintenance schedule) lists the cell as active now.
+  net.surge_imminent:
+    type: bool
+    source: tool:traffic_forecast
+    doc: A forecast step within the next 3 has load ≥ $surge_ratio × the current load.
+  net.surge_step:
+    type: int
+    unit: steps
+    source: tool:traffic_forecast
+    missing: null
+    doc: How many steps ahead the surge is; null when there is none or the forecast is off.
+  net.pricing_tier:
+    type: str
+    source: tool:energy_pricing
+    missing: ""
+    doc: off_peak, shoulder or peak.
+  net.peak_pricing:
+    type: bool
+    source: tool:energy_pricing
+    missing: false
+    doc: The electricity price is at its peak tier now.
+  net.throughput_mbps:
+    type: float
+    unit: Mbit/s
+    source: kpi
+    doc: The network's mean user throughput now.
+  net.intent_mbps:
+    type: float
+    unit: Mbit/s
+    source: intent
+    doc: The operator intent's minimum user throughput.

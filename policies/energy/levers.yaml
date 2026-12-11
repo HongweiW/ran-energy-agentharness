@@ -1,0 +1,41 @@
+# The ways a cell can save energy, and what each state of a lever costs.
+#
+# Step 2 of docs/ENERGY_SAVING_PLAN.md holds the one lever the harness uses
+# today. RF channel switching and bandwidth adaptation come in step 5.
+#
+# Power figures: EARTH macro cell (Auer et al. 2011) where marked, otherwise
+# ASSUMPTION. Replace the assumptions with the vendor's figures for the radio
+# units in the field. For one run, --ops <file> can override any of them with
+# the agent/ops.OpsConfig names given in the comments.
+
+version: 1
+
+levers:
+  carrier_sleep:
+    doc: >-
+      Switch the N1 capacity carrier off. Its users move to the sector's N12 coverage cell and to the
+      N1 neighbours.
+    cells: N1
+    apply:
+      viavi: real                  # RSG cell switch-off
+      mock: simulated              # mock_rsg, VIAVI-calibrated, network-level
+      ocudu: real                  # DU remote commands cell_deactivate / cell_activate
+    awake:
+      power_w: 130.0               # p_idle_w      EARTH P0, awake at zero load
+      load_slope_w: 94.0           # load_slope_w  EARTH, extra at 100 % load
+    states:
+      light:
+        power_w: 75.0              # p_light_w         EARTH sleep mode
+        capacity: 0.0
+        switch_kwh: 0.002          # light_switch_kwh  ASSUMPTION: one sleep/wake cycle
+        wake_steps: 0
+        doc: Carrier off, radio idle. Back on air within the step.
+      deep:
+        enabled: true              # deep_sleep        false = light sleep only
+        power_w: 20.0              # p_deep_w          ASSUMPTION: radio unit powered down
+        capacity: 0.0
+        switch_kwh: 0.011          # deep_switch_kwh   ASSUMPTION: radio boot ≈ 5 min at idle power
+        wake_steps: 1              # deep_wake_lead_steps  ASSUMPTION: on air one step after its wake
+        doc: >-
+          Radio unit powered down. Only inside $deep_sleep_window, and only when the forecast expects
+          the sleep to outlast the warm-up.

@@ -56,41 +56,48 @@ import pandas as pd
 import yaml
 
 from agent.energy_model import PowerModel, choose_depth, step_energy
+from agent.energy_policy import default_spec
 
 STEP_MINUTES = 15
+
+# Defaults: policies/energy (parameters.yaml, the stages in rules.yaml, the
+# carrier_sleep power in levers.yaml). policies/ops_commercial.yaml and
+# --ops files override them for one run.
+_SPEC = default_spec()
+_P = _SPEC.defaults()
+_POW = _SPEC.power()
 
 
 @dataclass(frozen=True)
 class OpsConfig:
-    """The ops layer's settings (policies/ops_commercial.yaml)."""
+    """The ops layer's settings. Defaults from policies/energy; each field is
+    explained there (parameters.yaml, rules.yaml stages, levers.yaml)."""
     name: str = "commercial"
-    # 1. change control
-    change_control: bool = True
-    sleep_entry_steps: int = 2            # a cell must qualify this many steps in a row
-    min_dwell_steps: int = 4              # no opposite switch within this many steps (1 h)
-    max_sleep_share_per_step: float = 0.25  # of the sleepable cells, per step (at least 1)
-    max_sleeps_per_site_per_step: int = 1
-    stagger_surge_wakes: bool = True
-    # 2. energy and sleep depth
-    energy_aware: bool = True
-    deep_sleep: bool = True
-    min_net_saving_kwh: float = 0.0       # hold a sleep that saves no more than this
-    forecast_horizon_steps: int = 96      # how far ahead to look for the sleep's end
-    p_idle_w: float = 130.0
-    load_slope_w: float = 94.0
-    p_light_w: float = 75.0
-    p_deep_w: float = 20.0
-    light_switch_kwh: float = 0.002
-    deep_switch_kwh: float = 0.011
-    deep_wake_lead_steps: int = 1
-    # deep sleep only in this window of hours [start, end), e.g. 22 → 7; the
-    # deep cells still asleep at its end drop to light sleep. [0, 24] = any time
-    deep_sleep_window: tuple = (22, 7)
-    # 3. verification and rollback
-    verification: bool = True
-    coverage_prb_max: float = 85.0        # a sleeping cell's own-sector coverage (N12) cell
-    sector_qos_floor: float = 1.0         # × intent: mean user throughput in the sector
-    quarantine_steps: int = 8             # no sleep for this many steps after a rollback (2 h)
+    # 1. change control (stage change_control)
+    change_control: bool = _SPEC.stage_enabled("change_control")
+    sleep_entry_steps: int = _P["sleep_entry_steps"]
+    min_dwell_steps: int = _P["min_dwell_steps"]
+    max_sleep_share_per_step: float = _P["max_sleep_share_per_step"]
+    max_sleeps_per_site_per_step: int = _P["max_sleeps_per_site_per_step"]
+    stagger_surge_wakes: bool = _SPEC.stage_enabled("stagger_wakes")
+    # 2. energy and sleep depth (stage sleep_depth; power: levers.yaml carrier_sleep)
+    energy_aware: bool = _SPEC.stage_enabled("sleep_depth")
+    deep_sleep: bool = _POW["deep_sleep"]
+    min_net_saving_kwh: float = _P["min_net_saving_kwh"]
+    forecast_horizon_steps: int = _P["forecast_horizon_steps"]
+    p_idle_w: float = _POW["p_idle_w"]
+    load_slope_w: float = _POW["load_slope_w"]
+    p_light_w: float = _POW["p_light_w"]
+    p_deep_w: float = _POW["p_deep_w"]
+    light_switch_kwh: float = _POW["light_switch_kwh"]
+    deep_switch_kwh: float = _POW["deep_switch_kwh"]
+    deep_wake_lead_steps: int = _POW["deep_wake_lead_steps"]
+    deep_sleep_window: tuple = _P["deep_sleep_window"]
+    # 3. verification and rollback (stage verification)
+    verification: bool = _SPEC.stage_enabled("verification")
+    coverage_prb_max: float = _P["coverage_prb_max"]
+    sector_qos_floor: float = _P["sector_qos_floor"]
+    quarantine_steps: int = _P["quarantine_steps"]
 
     def power_model(self) -> PowerModel:
         return PowerModel(p_idle_w=self.p_idle_w, load_slope_w=self.load_slope_w,
@@ -113,9 +120,7 @@ def load_ops(path: str | Path | None) -> OpsConfig | None:
     values.setdefault("name", Path(path).stem)
     cfg = replace(OpsConfig(), **values)
     cfg = replace(cfg, deep_sleep_window=tuple(cfg.deep_sleep_window))
-    if cfg.coverage_prb_max > 100 or cfg.sector_qos_floor <= 0 or cfg.max_sleep_share_per_step <= 0:
-        raise ValueError(f"{path}: coverage_prb_max ≤ 100, sector_qos_floor > 0 and "
-                         "max_sleep_share_per_step > 0 are required")
+    _SPEC.check_values({k: v for k, v in values.items() if k in _P}, str(path))   # bounds: parameters.yaml
     return cfg
 
 
@@ -129,6 +134,17 @@ class Shaped:
     wake_deferred: list[int]              # surge wakes left for a later step (stagger)
     depth: dict[int, str]                 # planned depth of each sleep
     expected_steps: int | None            # how long the forecast expects a sleep now to last
+    held_rule: dict[int, str] = field(default_factory=dict)     # cell -> rule id (rules.yaml stages)
+    forced_rule: dict[int, str] = field(default_factory=dict)
+
+    def rule_hits(self) -> dict[str, list[int]]:
+        """{rule id: cells} for the holds, staggered wakes and forced wakes of this step."""
+        hits: dict[str, list[int]] = {}
+        for c, rid in [*self.held_rule.items(), *self.forced_rule.items()]:
+            hits.setdefault(rid, []).append(c)
+        if self.wake_deferred:
+            hits["wake.stagger"] = list(self.wake_deferred)
+        return {k: sorted(v) for k, v in hits.items()}
 
     def lines(self) -> list[str]:
         """Prompt lines for the "### Pre-computed Action Guidance" section."""
@@ -283,14 +299,19 @@ class OpsLayer:
         cap = self._cap(len(cell_ids))
 
         held: dict[int, str] = {}
+        held_rule: dict[int, str] = {}
+
+        def hold(c: int, rule_id: str, why: str) -> None:
+            held[c], held_rule[c] = why, rule_id
+
         ok: list[int] = []
         for c in raw_sleep:
             if c in self.quarantine:
-                held[c] = f"quarantined until step {self.quarantine[c][0]} ({self.quarantine[c][1]})"
+                hold(c, "cc.quarantine", f"quarantined until step {self.quarantine[c][0]} ({self.quarantine[c][1]})")
             elif left := self._dwell_left(c, "wake"):
-                held[c] = f"dwell: woken {cfg.min_dwell_steps - left} step(s) ago, {left} more"
+                hold(c, "cc.dwell", f"dwell: woken {cfg.min_dwell_steps - left} step(s) ago, {left} more")
             elif cfg.change_control and self.streak[c] < cfg.sleep_entry_steps:
-                held[c] = f"hysteresis: qualified {self.streak[c]}/{cfg.sleep_entry_steps} steps"
+                hold(c, "cc.hysteresis", f"hysteresis: qualified {self.streak[c]}/{cfg.sleep_entry_steps} steps")
             else:
                 ok.append(c)
 
@@ -300,9 +321,10 @@ class OpsLayer:
 
         # Forced wakes: rollbacks, and deep cells whose warm-up is over
         forced = dict(self.rollback)
+        forced_rule = {c: "verify.rollback" for c in forced}
         for c, ready in self.warming.items():
             if ready <= self.step:
-                forced[c] = "deep warm-up done: back on air"
+                forced[c], forced_rule[c] = "deep warm-up done: back on air", "depth.warmup"
 
         # Planned wakes. Each sleeping cell has a deadline: the last step its
         # wake can be issued to be on air before the load passes surge_ratio ×
@@ -330,9 +352,11 @@ class OpsLayer:
             short = end_now - 1 < cfg.min_dwell_steps
             if need or short:
                 for c in ok:
-                    held[c] = ("wake ramp under way: no new sleeps" if need else
-                               f"sleep would end within the {cfg.min_dwell_steps}-step dwell "
-                               f"(load × {surge_ratio:g} in {end_now} steps)")
+                    if need:
+                        hold(c, "cc.wake_ramp", "wake ramp under way: no new sleeps")
+                    else:
+                        hold(c, "cc.short_sleep", f"sleep would end within the {cfg.min_dwell_steps}-step dwell "
+                                                  f"(load × {surge_ratio:g} in {end_now} steps)")
                 ok = []
 
         depth: dict[int, str] = {}
@@ -346,7 +370,8 @@ class OpsLayer:
                                           cfg.min_net_saving_kwh)
             if d is None:
                 for c in ok:
-                    held[c] = f"not worth it: asleep ~{expected * STEP_MINUTES} min saves {max(savings.values()):.3f} kWh"
+                    hold(c, "depth.not_worth",
+                         f"not worth it: asleep ~{expected * STEP_MINUTES} min saves {max(savings.values()):.3f} kWh")
                 ok = []
             else:
                 depth = {c: d for c in ok}
@@ -357,9 +382,9 @@ class OpsLayer:
             for c in sorted(ok, key=lambda c: (utilization.get(c, 0.0), c)):   # coldest first
                 site = self._site(c)
                 if len(chosen) >= cap:
-                    held[c] = f"rate limit: {cap} sleeps per step"
+                    hold(c, "cc.rate_limit", f"rate limit: {cap} sleeps per step")
                 elif per_site.get(site, 0) >= cfg.max_sleeps_per_site_per_step:
-                    held[c] = f"one change per site per step ({site})"
+                    hold(c, "cc.site_limit", f"one change per site per step ({site})")
                 else:
                     chosen.append(c)
                     per_site[site] = per_site.get(site, 0) + 1
@@ -367,7 +392,8 @@ class OpsLayer:
             depth = {c: depth[c] for c in ok if c in depth}
 
         self.shaped = Shaped(sleep=sorted(ok), wake=wake, forced_wake=forced, held=held,
-                             wake_deferred=deferred, depth=depth, expected_steps=expected)
+                             wake_deferred=deferred, depth=depth, expected_steps=expected,
+                             held_rule=held_rule, forced_rule=forced_rule)
         return self.shaped
 
     # ── 3. before Sim 1: wakes take their warm-up; dwell on the Planner's wakes
@@ -389,17 +415,19 @@ class OpsLayer:
                 kept.append(a)
                 continue
             if c in self.warming and c not in ready:
-                held.append({**a, "reason": f"deep warm-up in progress, on air at step {self.warming[c]}"})
+                held.append({**a, "reason": f"deep warm-up in progress, on air at step {self.warming[c]}",
+                             "rule_id": "depth.warmup"})
             elif self.depth.get(c) == "deep" and c not in ready and self.model.deep_wake_lead_steps > 0:
                 self.warming[c] = self.step + self.model.deep_wake_lead_steps
                 self._record.setdefault("deep_wakes_started", []).append(c)
                 if c in self._late or c in (urgent or set()) or c in self.rollback:
                     self._record.setdefault("late_wakes", []).append(c)   # needed now, on air later
-                held.append({**a, "reason": f"deep warm-up started, on air at step {self.warming[c]}"})
+                held.append({**a, "reason": f"deep warm-up started, on air at step {self.warming[c]}",
+                             "rule_id": "depth.warmup"})
             elif c not in harness_wakes and (left := self._dwell_left(c, "sleep")) \
                     and c not in self.rollback:
                 held.append({**a, "reason": f"dwell: asleep {self.cfg.min_dwell_steps - left} step(s), "
-                                            f"Planner wake held {left} more"})
+                                            f"Planner wake held {left} more", "rule_id": "cc.planner_wake_dwell"})
             else:
                 kept.append(a)
         if held:

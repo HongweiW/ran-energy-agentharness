@@ -139,7 +139,7 @@ The system is a fixed-pipeline tool-augmented agent harness. On each decision cy
 | Baseline A — rule-based | Deterministic threshold policy, no LLM |
 | Baseline B — open-loop LLM | Single LLM, no tools, no simulation test, no validator |
 | Baseline C — digital twin only | Dual-LLM + VIAVI RSG (current blueprint architecture) |
-| Proposed — full harness | Dual-LLM + VIAVI RSG + all five tools. Since 2026-12-11 `full_harness_vtzcycle.py` runs it with the commercial ops layer (`policies/ops_commercial.yaml`) and fails closed on LLM failures (`agent/safety.py`); `--legacy` reproduces the earlier runs ([`docs/ENERGY_SAVING_PLAN.md`](docs/ENERGY_SAVING_PLAN.md) step 1) |
+| Proposed — full harness | Dual-LLM + VIAVI RSG + all five tools. Since 2026-12-11 `full_harness_vtzcycle.py` runs it with the commercial ops layer (`agent/ops.py`, settings in `policies/energy/`) and fails closed on LLM failures (`agent/safety.py`); `--legacy` reproduces the earlier runs ([`docs/ENERGY_SAVING_PLAN.md`](docs/ENERGY_SAVING_PLAN.md) step 1) |
 | Ablation | Digital twin + one tool added at a time |
 | Discovery | Full harness, but the Planner chooses its datasets from the data catalog before the first cycle |
 | Tuned | Full harness with thresholds from `policies/tuned.yaml`, found by `experiments/tune_policy.py` |
@@ -164,10 +164,10 @@ The system is a fixed-pipeline tool-augmented agent harness. On each decision cy
 |---|---|
 | `generators/` | Synthetic dataset generators — run once to produce `data/synthetic/` |
 | `tools/` | Runtime tool API modules (historical KPI, forecast, faults, interference, pricing) |
-| `policies/` | Harness threshold files: `default.yaml` (built-in values) and tuned policies |
+| `policies/` | `energy/`: the energy-saving policy in one place: rules, parameters, inputs, levers, objective ([`policies/energy/README.md`](policies/energy/README.md); `python -m agent.energy_policy check / show / replay`). Also tuned threshold files (`tuned*.yaml`) and run-level override files |
 | `mock_rsg/` | Mock VIAVI RSG for tuning and tests; `viavi_calibration.json` fits it to logged VIAVI runs (`python -m mock_rsg.calibrate`) |
 | `data/catalog_policy.yaml` | Reviewed catalog fields (certified, safety-critical, decision use, role and column mapping), merged into the generated catalog |
-| `agent/` | Agent harness: context assembler, planner, validator, orchestration; data catalog, discovery and role readers (`roles.py`) |
+| `agent/` | Agent harness: context assembler, planner, validator, orchestration; the policy engine (`energy_policy/`), the LLM prompts as files (`prompts/`); data catalog, discovery and role readers (`roles.py`) |
 | `experiments/` | Experiment runners — one script per experimental condition |
 | `dashboard/` | Demo web page: replay, follow or launch runs on any backend (`python dashboard/server.py`) |
 | `profiles/` | Selectable 24 h traffic profiles (`TRAFFIC_PROFILE=<name>`; weekday is built in, `tools/traffic_profile.py`) |

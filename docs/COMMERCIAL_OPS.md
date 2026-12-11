@@ -1,7 +1,7 @@
 # Challenging the demo: three things a commercial energy-saving agent does differently
 
 Written overnight 2026-12-10/11 on branch `commercial-ops` (worktree `../ran-energy-agentharness-commercial`).
-Code: `agent/ops.py`, `agent/energy_model.py`, `policies/ops_commercial.yaml`, `experiments/ops_report.py`,
+Code: `agent/ops.py`, `agent/energy_model.py`, `policies/energy/` (since 2026-12-11; was `policies/ops_commercial.yaml`), `experiments/ops_report.py`,
 `experiments/ops_ab.py`, `tests/test_ops.py`. Results: `output/ops_ab/` (not in git).
 
 ## 1. What the demo does, seen by an operator
@@ -151,7 +151,7 @@ kWh reward now ranks `full_ops` above `full` in every case (mock weekday 0.43 vs
 
 ## 5. Assumptions and limits
 
-* Deep-sleep power (20 W), warm-up (1 step) and switching energies are assumptions (`policies/ops_commercial.yaml`).
+* Deep-sleep power (20 W), warm-up (1 step) and switching energies are assumptions (`policies/energy/levers.yaml`).
   TR 38.864 gives the shape (deeper = lower power, longer, costlier transition) for symbol-level sleep in ms, not for
   cell switch-off over hours. The kWh figures scale with them; the QoS and stability results do not depend on them.
 * The load-dependent power is assumed to move with the traffic to the absorbing cells (neither saved nor spent).
