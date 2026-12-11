@@ -111,15 +111,18 @@ def test_kwh_reward_counts_deep_sleep_and_keeps_the_old_reward_as_a_column():
     assert episode_metrics(deep, 5.0, objective="eur")["reward"] > 0
 
 
-def test_rule_validator_rejects_sleeps_only_below_intent():
-    """The tuner's code Validator reads the real prompt layout and vetoes sleeps only below intent."""
-    def msg(tp):
-        acts = [{"action": "sleep", "cell_id": 1}, {"action": "wake", "cell_id": 2}]
-        return [{"role": "user", "content": f"### Proposed Actions\n```json\n{json.dumps(acts)}\n```\n\n"
-                 f"### Simulation Results\navg_throughput={tp} Mbps  sleeping=3/42\n\n### Operator Intent\n5 Mbps\n"}]
-    assert json.loads(RuleValidator().invoke(msg(4.2)).content)["rejected"] == [
-        {"action": "sleep", "cell_id": 1, "reason": "Sim 1 throughput below intent"}]
-    assert json.loads(RuleValidator().invoke(msg(6.0)).content)["rejected"] == []
+def test_rule_validator_decides_on_the_data_not_the_prompt():
+    """The tuner's code Validator gets the Sim 1 KPIs and the actions (agent/validator.ValidatorInput), not
+    the prompt text, and vetoes sleeps only below intent, at the 2 decimals the prompt shows."""
+    from agent.energy_policy.actions import make
+    from agent.validator import validate
+    acts = [make("sleep", 1, "low"), make("wake", 2, "surge")]
+    for tp, vetoed in ((4.2, [1]), (6.0, []), (4.996, [])):       # 4.996 reads 5.00: not below 5
+        info = {}
+        _, rejected, raw, _ = validate(acts, "(any summary)", "5 Mbps", "", RuleValidator(),
+                                       sim_kpis={"avg_throughput_mbps": tp}, info=info)
+        assert [r["cell_id"] for r in rejected] == vetoed and info["format"] == "code"
+        assert json.loads(raw)["rejected"] == rejected
     assert FallbackPlanner().invoke([]).content == "[]"
 
 

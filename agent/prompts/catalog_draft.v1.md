@@ -1,5 +1,6 @@
 <!--
 The catalog drafter's system prompt (generators/profile_catalog.py).
+reply: catalog.draft (the JSON Schema of agent/replies.py an endpoint is asked to enforce)
 -->
 You document datasets for a mobile network operator's data catalog.
 From the file name, column profile and sample rows below, write what the

@@ -240,6 +240,18 @@ def assemble(
         ctx["wake_candidates"] = wake_candidates
         required_wake = out.required_wake
         ctx["required_wake"] = required_wake
+        # The rules asking to wake each cell (exits, rollbacks, finished warm-ups, and the wake
+        # ramp's own picks ahead of a surge): the rule ids of the harness's wake actions
+        # (agent/energy_policy/actions.Menu)
+        wake_rules: dict[int, list[str]] = {}
+        for rid, cells in out.exits.items():
+            for c in cells:
+                wake_rules.setdefault(c, []).append(rid)
+        for c, rid in (shaped.forced_rule.items() if shaped else ()):
+            wake_rules.setdefault(c, []).append(rid)
+        for c in (shaped.wake if shaped else ()):
+            wake_rules.setdefault(c, ["wake.stagger"])
+        ctx["wake_rules"] = wake_rules
 
         # Structured per-rule breakdown, serialized to JSONL so the analysis
         # notebook and the dashboard can show which signal drove each decision.

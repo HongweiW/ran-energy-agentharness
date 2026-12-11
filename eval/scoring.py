@@ -12,11 +12,9 @@ eval/compare_models.py tabulates.
 """
 from __future__ import annotations
 
-import json
-import re
 from typing import Any
 
-from agent.llm_json import find_json, is_action_list, is_decision
+from agent.replies import read_decision, read_planner
 
 
 # ── Planner scoring ───────────────────────────────────────────────────────────
@@ -77,9 +75,9 @@ def score_planner(
 
 
 def _is_format_valid(raw: str) -> bool:
-    """True if the response holds a JSON array of action objects, read the way
-    the harness reads it (agent/llm_json.py: after any reasoning)."""
-    return find_json(raw, is_action_list) is not None
+    """True if the response holds a Planner answer, read the way the harness
+    reads it (agent/replies.py: either Planner form, after any reasoning)."""
+    return read_planner(raw) is not None
 
 
 # ── Validator scoring ─────────────────────────────────────────────────────────
@@ -131,8 +129,8 @@ def score_validator(
 
 def _is_validator_format_valid(raw: str) -> bool:
     """True if the response holds a JSON object with approved and rejected,
-    read the way the harness reads it (agent/llm_json.py)."""
-    return find_json(raw, is_decision) is not None
+    read the way the harness reads it (agent/replies.py)."""
+    return read_decision(raw) is not None
 
 
 # ── Aggregate helpers ─────────────────────────────────────────────────────────

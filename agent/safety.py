@@ -6,12 +6,12 @@ as "no rejections", so every proposed sleep went through, and a Planner that
 did not answer was silently replaced by the harness's candidate list. Now a
 failed LLM is a fault (AGENTIC_PRODUCT_ROADMAP.md item 1):
 
-  Planner unreadable / timeout / error  → no new sleeps this step; the wakes
-                                          the harness itself asks for (surge,
-                                          QoS, must be on air, rollback) still go
-  Validator unreadable / timeout / error → every sleep rejected
-                                          ("validator_unavailable: <status>"),
-                                          wakes approved (they only add capacity)
+  Planner unreadable / cut_off / timeout / error
+      → no new sleeps this step; the wakes the harness itself asks for
+        (surge, QoS, must be on air, rollback) still go
+  Validator unreadable / cut_off / timeout / error
+      → every sleep rejected ("validator_unavailable: <status>"), wakes
+        approved (they only add capacity)
   N failed steps in a row               → degraded mode for M steps: no LLM
                                           calls, no new sleeps, harness wakes only;
                                           then the LLMs are tried again, and one

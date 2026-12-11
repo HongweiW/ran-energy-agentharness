@@ -60,8 +60,9 @@ def test_planner_sleeps_outside_the_candidates_are_rejected_and_its_subset_kept(
     ctx = {"sleep_candidates": [0, 1, 2], "wake_candidates": []}
     r, applied = _run([{"action": "sleep", "cell_id": 0}, {"action": "sleep", "cell_id": 4}], ctx)
     assert applied == [("sleep", 0)]                      # its own subset, not all candidates
-    assert r.rejected_actions == [{"action": "sleep", "cell_id": 4,
-                                   "reason": "guidance rule: not in the harness's sleep candidates"}]
+    assert r.rejected_actions == [{"action": "sleep", "cell_id": 4, "lever": "carrier_sleep", "state": "sleep",
+                                   "reason": "guidance rule: not in the harness's sleep candidates",
+                                   "rule_ids": [], "source": "planner", "rejected_by": "gr.only_candidates"}]
 
 
 def test_surge_wakes_the_planner_left_out_are_added():

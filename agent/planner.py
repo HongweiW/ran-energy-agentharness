@@ -17,6 +17,11 @@ planner.blueprint.md), sent to the LLM verbatim apart from planner.v2's
 changes experiment results and the eval baselines; they also quote section
 headings produced by agent/energy_policy/render.py. A new wording should be a
 new file and id.
+
+The reply each prompt asks for is named in its header (agent/prompts) and
+defined in agent/replies.py. plan() asks the endpoint to enforce it and reads
+the answer into the action form of agent/energy_policy/actions.py, from
+either Planner form (the sleep/wake shorthand or lever and state).
 """
 from __future__ import annotations
 
@@ -25,8 +30,8 @@ import json
 from langchain_openai import ChatOpenAI
 
 from agent.llm_call import call
-from agent.llm_json import find_json, is_action_list
 from agent.prompts import load, render
+from agent.replies import read_planner
 
 # Full-harness prompt (planner.v2): CASE A is the tool-guided path; CASE B
 # applies when agent/context.py builds no guidance section, i.e. a run with no
@@ -56,15 +61,13 @@ def prompt_id(system_prompt: str | None) -> str:
 
 
 def read_actions(text: str | None) -> list[dict] | None:
-    """The action list in the LLM response, or None when it has none.
+    """The actions in the LLM response, or None when it has none.
 
-    The last JSON array of objects, after any reasoning (agent/llm_json.py).
-    None (no answer) and [] (a deliberate "no actions") are different: the
-    harness fails closed on the first and acts on the second."""
-    actions = find_json(text, is_action_list)
-    if actions is None:
-        return None
-    return [a for a in actions if "action" in a and "cell_id" in a]
+    The last Planner answer after any reasoning (agent/replies.read_planner),
+    in the action form of agent/energy_policy/actions.py; items naming no
+    cell are dropped. None (no answer) and [] (a deliberate "no actions") are
+    different: the harness fails closed on the first and acts on the second."""
+    return read_planner(text)
 
 
 def _parse_actions(text: str) -> list[dict]:
@@ -79,14 +82,19 @@ def plan(
     llm: ChatOpenAI,
     sleep_candidates: list[int] | None = None,
     system_prompt: str | None = None,
+    reply: str | None = "planner.actions",
+    info: dict | None = None,
 ) -> tuple[list[dict], str, float]:
     """
     Ask the Planner LLM for sleep/wake actions for the current cycle.
 
     Returns (actions, raw_response, elapsed_seconds).
 
-    actions: [{"action": "sleep"|"wake", "cell_id": int, "reason": str}],
-    [] when the reply has no readable answer. raw_response is kept for the
+    actions: in the form of agent/energy_policy/actions.py ({"action":
+    "sleep"|"wake", "cell_id", "lever", "state", "reason", ...}), [] when the
+    reply has no readable answer. reply: the reply id the endpoint is asked
+    to enforce (agent/replies.py; None: plain text). info, when given, gets
+    "format": "json_schema" or "text", what the call actually used. raw_response is kept for the
     log and for eval/audit_parsing.py; when the call itself failed it is the
     marked text of agent/llm_call.py ("[llm-timeout] ...", "[llm-error] ..."),
     and agent/llm_call.status_of(raw, read_actions) tells the harness which
@@ -119,8 +127,10 @@ def plan(
 
     active_system_prompt = system_prompt if system_prompt is not None else SYSTEM_PROMPT
 
-    reply = call(llm, [
+    answer = call(llm, [
         {"role": "system",  "content": active_system_prompt},
         {"role": "user",    "content": user_message},
-    ])
-    return _parse_actions(reply.raw), reply.raw, reply.elapsed_s
+    ], reply=reply)
+    if info is not None:
+        info["format"] = answer.format
+    return _parse_actions(answer.raw), answer.raw, answer.elapsed_s

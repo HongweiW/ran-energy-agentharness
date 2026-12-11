@@ -144,11 +144,14 @@ stages:
       - {id: depth.not_worth, doc: "A sleep that would save no more than $min_net_saving_kwh is held."}
       - {id: depth.warmup, doc: A wake of a deep cell starts its warm-up; the cell is on air that many steps later.}
 
-# Rules on the Planner's answer (agent/harness.py, agent/safety.py). Fixed in
-# code and listed here so every rejection's rule_id can be looked up.
+# Rules in code on the actions (agent/harness.py, agent/energy_policy/actions.py,
+# agent/safety.py). Fixed in code and listed here so that every rule id in the
+# logs (an action's rule_ids, a rejected action's rejected_by) can be looked up.
 guardrails:
+  - {id: gr.on_menu, doc: "Every action must be on its cell's menu (agent/energy_policy/actions.py): a known cell, lever and state, a change of state, one action per cell and lever. Others are rejected in code."}
   - {id: gr.only_candidates, doc: The Planner may sleep only the cells in the SLEEP list.}
   - {id: gr.harness_wakes, doc: The wakes the rules ask for are added when the Planner leaves them out.}
+  - {id: gr.qos_wake, doc: "Below intent, the runner asks to wake every sleeping cell, fullest coverage cell first; the harness wakes them when the Planner proposes no sleep."}
   - {id: gr.certified, doc: No sleep on a cell a certified dataset lists; such a cell asleep is woken.}
   - {id: gr.load_shift_set, doc: The Planner's sleeps are checked together for overload (as set.load_shift).}
   - {id: gr.validator_veto, doc: "The Validator can reject sleeps, never wakes: a wake only adds capacity."}

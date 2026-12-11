@@ -783,7 +783,7 @@ def make_run_dir(condition_name: str, model_name: str) -> Path:
 def save_run_config(run_dir: Path, config: dict) -> None:
     """Write run_config.json to the run directory for provenance tracking.
 
-    Adds "backend" (viavi, mock or ocudu) and the data folder unless the
+    Adds "backend" (viavi, mock or ocudu), the data folder and "llm_structured" unless the
     caller set them: ocudu_rsg/build_data.py keeps only oCUDU runs, and
     mock_rsg/calibrate.py should only fit VIAVI ones."""
     config = dict(config)
@@ -799,6 +799,8 @@ def save_run_config(run_dir: Path, config: dict) -> None:
     config.setdefault("traffic_profile", active_name())
     if os.getenv("FORECAST_PROFILE", "").strip():      # the forecast-wrong stress test (experiments/ops_ab.py)
         config.setdefault("forecast_profile", os.environ["FORECAST_PROFILE"].strip())
+    from agent.llm_call import structured_mode
+    config.setdefault("llm_structured", structured_mode())   # LLM_STRUCTURED: auto | off (agent/llm_call.py)
     with open(run_dir / "run_config.json", "w") as f:
         json.dump(config, f, indent=2)
 

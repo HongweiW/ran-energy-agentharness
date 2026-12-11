@@ -37,6 +37,7 @@ from agent.llm_call import call  # noqa: E402
 from agent.prompts import load  # noqa: E402
 from agent.catalog import DATA_DIR, TOOL_SOURCES, profile_file, write_catalog  # noqa: E402
 from agent.llm_json import find_json  # noqa: E402
+from agent.replies import is_draft  # noqa: E402
 
 SKIP = {"catalog.yaml", "catalog_draft.yaml", "catalog_hard.yaml"}
 
@@ -52,7 +53,7 @@ def _samples(path: Path, n: int = 3) -> str:
 
 def _parse_draft(text: str) -> dict:
     """The last JSON object with a description or columns in the reply, else {}."""
-    return find_json(text, lambda v: isinstance(v, dict) and ("description" in v or "columns" in v)) or {}
+    return find_json(text, is_draft) or {}
 
 
 def draft_entry(path: Path, llm=None) -> dict:
@@ -67,7 +68,7 @@ def draft_entry(path: Path, llm=None) -> dict:
                 f"File: {path.name}\n\nProfile:\n{json.dumps(prof, indent=1, default=str)}\n\n"
                 f"Sample:\n{_samples(path)}"
             )},
-        ])
+        ], reply="catalog.draft")
         draft = _parse_draft(reply.raw)
     meanings = draft.get("columns") or {}
     entry = {

@@ -37,7 +37,6 @@ import json
 import logging
 import os
 import random
-import re
 import sys
 from dataclasses import replace
 from datetime import datetime
@@ -68,22 +67,22 @@ class FallbackPlanner:
 
 class RuleValidator:
     """Validator stand-in: the prompt's primary check as code. Rejects every
-    sleep action when the Sim 1 throughput is below the intent."""
+    sleep action when the Sim 1 throughput is below the intent.
+
+    A code validator: agent/validator.validate calls decide() with the data
+    (agent/validator.ValidatorInput), not with the prompt, so a change to the
+    prompt's layout cannot break it."""
     model_name = "rule-validator"
 
-    def invoke(self, messages):
-        """Parse the user message built by agent/validator.validate (Sim 1
-        throughput, intent, proposed actions) and reject every sleep when the
-        throughput is below intent. Raises if that message layout changes."""
-        text = messages[-1]["content"]
-        tp = float(re.search(r"### Simulation Results\s*\navg_throughput=([\d.]+)", text).group(1))
-        intent = float(re.search(r"### Operator Intent\s*\n([\d.]+)", text).group(1))
-        actions = json.loads(re.search(r"```json\n(.*?)\n```", text, re.DOTALL).group(1))
+    def decide(self, inp) -> dict:
+        """The decision on inp: every sleep rejected when the Sim 1 throughput,
+        to the 2 decimals the Validator's prompt shows, is below the intent."""
+        tp = float(f"{inp.sim_kpis['avg_throughput_mbps']:.2f}")
         rejected = [
             {"action": a["action"], "cell_id": a["cell_id"], "reason": "Sim 1 throughput below intent"}
-            for a in actions if a["action"] == "sleep"
-        ] if tp < intent else []
-        return _Reply(json.dumps({"approved": [], "rejected": rejected}))
+            for a in inp.actions if a["action"] == "sleep"
+        ] if tp < inp.intent_mbps else []
+        return {"approved": [], "rejected": rejected}
 
 
 def evaluate(policy: Policy, intents: list[float], iterations: int, objective: str,

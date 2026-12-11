@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from agent.llm_call import FAILED
 from tools.traffic_profile import load as load_profile
 
 # EARTH macro cell, one sector (W): P0 = 130 at zero load, Δp·Pmax = 4.7 × 20 at
@@ -138,7 +139,9 @@ def _actions(acts: list[dict], keys: list[str]) -> list[dict]:
     for a in acts or []:
         cid = a.get("cell_id")
         key = keys[cid] if isinstance(cid, int) and 0 <= cid < len(keys) else str(cid)
-        out.append({"action": a.get("action"), "cell_id": cid, "cell": key, "reason": a.get("reason", "")})
+        out.append({"action": a.get("action"), "cell_id": cid, "cell": key, "reason": a.get("reason", ""),
+                    # the rules behind an action and the rule that rejected one (logs from 2026-12-11 on)
+                    **{k: a[k] for k in ("rule_ids", "rejected_by", "source") if k in a}})
     return out
 
 
@@ -232,7 +235,7 @@ def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dic
         switches = sum(len(s["approved"]) for s in steps)
         sleep_frac = sum(s["asleep"] / s["sleepable"] for s in steps) / n
         llm_failed = sum(1 for s in steps
-                         if s["planner_status"] in ("unreadable", "timeout", "error") or s["validator_status"] in ("unreadable", "timeout", "error"))
+                         if s["planner_status"] in FAILED or s["validator_status"] in FAILED)
         metrics = {
             "steps": n,
             "mean_sleep_fraction": round(sleep_frac, 4),

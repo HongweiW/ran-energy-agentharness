@@ -60,6 +60,7 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
    | `CDSW_API_KEY` | Your CML API key |
    | `LLM_MODEL` | Model name as registered in the endpoint |
    | `AUTH_MODE` | `jwt` (CML workbench) or `api_key` (external) |
+   | `LLM_STRUCTURED` | optional: `auto` (default) asks the endpoint to enforce each reply's JSON Schema where it can; `off` asks for plain text |
 
 3. **Build the project** — `cdsw-build.sh` installs `requirements.txt` and the VIAVI ADK automatically.
 
@@ -167,7 +168,7 @@ The system is a fixed-pipeline tool-augmented agent harness. On each decision cy
 | `policies/` | `energy/`: the energy-saving policy in one place: rules, parameters, inputs, levers, objective ([`policies/energy/README.md`](policies/energy/README.md); `python -m agent.energy_policy check / show / replay`). Also tuned threshold files (`tuned*.yaml`) and run-level override files |
 | `mock_rsg/` | Mock VIAVI RSG for tuning and tests; `viavi_calibration.json` fits it to logged VIAVI runs (`python -m mock_rsg.calibrate`) |
 | `data/catalog_policy.yaml` | Reviewed catalog fields (certified, safety-critical, decision use, role and column mapping), merged into the generated catalog |
-| `agent/` | Agent harness: context assembler, planner, validator, orchestration; the policy engine (`energy_policy/`), the LLM prompts as files (`prompts/`); data catalog, discovery and role readers (`roles.py`) |
+| `agent/` | Agent harness: context assembler, planner, validator, orchestration; the policy engine (`energy_policy/`, with the action form and menu in `actions.py`), the LLM prompts as files (`prompts/`) and the reply schemas they ask for (`replies.py`); data catalog, discovery and role readers (`roles.py`) |
 | `experiments/` | Experiment runners — one script per experimental condition |
 | `dashboard/` | Demo web page: replay, follow or launch runs on any backend (`python dashboard/server.py`) |
 | `profiles/` | Selectable 24 h traffic profiles (`TRAFFIC_PROFILE=<name>`; weekday is built in, `tools/traffic_profile.py`) |

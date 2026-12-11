@@ -10,10 +10,19 @@ Per run, this reports:
   acting / own answer / fallback
       iterations with actions; of those, how many acted on the Planner's own
       answer and how many on the harness's fallback (told apart by the
-      actions' reasons, so this works on every log)
+      actions' source, or in logs before it by their reasons)
   sleep_vetoes
       sleep actions the Validator rejected (it can reject wakes too; the
-      harness ignores those)
+      harness ignores those). Logs before rejected_by count every rejected
+      sleep, whichever rule rejected it.
+  format, read_rate
+      how the replies were asked for (json_schema: the endpoint enforced the
+      reply's schema; text; code: a code stand-in), and the share of the
+      Planner's and Validator's replies the harness could read. Calls that
+      failed (timeout, error), were skipped, or hit the token limit before an
+      answer (cut_off, listed after the rate) are not counted: no complete
+      reply arrived. Logs with planner_status / validator_status are read by
+      those; older ones by parsing the raw replies again.
   unread (planner, validator), answers lost, vetoes lost
       only for runs that log the raw replies (from this fix on): replies the
       old parser could not read, and of those, Planner replies whose actions
@@ -36,8 +45,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from agent.planner import _parse_actions  # noqa: E402
-from agent.validator import _parse_decision  # noqa: E402
+from collections import Counter  # noqa: E402
+
+from agent.llm_call import ERROR_MARK, TIMEOUT_MARK  # noqa: E402
+from agent.planner import _parse_actions, read_actions  # noqa: E402
+from agent.validator import _parse_decision, read_decision  # noqa: E402
 
 
 def _old_actions(text: str) -> list[dict] | None:
@@ -84,7 +96,9 @@ def audit_run(run_dir: Path) -> dict | None:
     its = [json.loads(line) for line in open(path) if line.strip()]
     out = {"run": run_dir.name, "planner_calls": 0, "acting": 0, "own_answer": 0, "fallback": 0,
            "sleep_vetoes": 0, "raw_logged": "no", "planner_unread": "—", "answers_lost": "—",
-           "validator_unread": "—", "vetoes_lost": "—"}
+           "validator_unread": "—", "vetoes_lost": "—", "format": "—", "read_rate": "—"}
+    formats: Counter = Counter()
+    read = replies = cut = 0
     raw_logged = any("validator_raw" in it for it in its)
     if raw_logged:
         out.update(raw_logged="yes", planner_unread=0, answers_lost=0, validator_unread=0, vetoes_lost=0)
@@ -92,11 +106,16 @@ def audit_run(run_dir: Path) -> dict | None:
         if not (it.get("planner_elapsed_s") or 0) > 0:
             continue                                      # no Planner call (e.g. a rules baseline)
         out["planner_calls"] += 1
-        out["sleep_vetoes"] += sum(1 for r in it.get("rejected_actions") or [] if r.get("action") == "sleep")
+        out["sleep_vetoes"] += sum(1 for r in it.get("rejected_actions") or [] if r.get("action") == "sleep"
+                                   and r.get("rejected_by", "gr.validator_veto") == "gr.validator_veto")
+        for who in ("planner", "validator"):
+            if it.get(f"{who}_format"):
+                formats[it[f"{who}_format"]] += 1
         acts = it.get("proposed_actions") or []
         if acts:
             out["acting"] += 1
-            if all(str(a.get("reason", "")).startswith(FALLBACK_REASONS) for a in acts):
+            if all(a.get("source") == "harness" if "source" in a
+                   else str(a.get("reason", "")).startswith(FALLBACK_REASONS) for a in acts):
                 out["fallback"] += 1
             else:
                 out["own_answer"] += 1
@@ -118,6 +137,19 @@ def audit_run(run_dir: Path) -> dict | None:
             out["validator_unread"] += 1
             out["vetoes_lost"] += any(isinstance(r, dict) and r.get("action") == "sleep"
                                       for r in _parse_decision(v)["rejected"])
+        for who, text, reader in (("planner", reply, read_actions), ("validator", v, read_decision)):
+            st = it.get(f"{who}_status")
+            if st:                                       # the harness's own reading (2026-12-11 on)
+                replies += st in ("ok", "empty", "unreadable")
+                read += st in ("ok", "empty")
+                cut += st == "cut_off"
+            elif text and text != "[]" and not text.startswith((TIMEOUT_MARK, ERROR_MARK, "[degraded-mode]")):
+                replies += 1
+                read += reader(text) is not None
+    if formats:
+        out["format"] = "/".join(f"{k} {n}" for k, n in formats.most_common())
+    if raw_logged and replies:
+        out["read_rate"] = f"{100 * read / replies:.1f}% ({read}/{replies})" + (f", {cut} cut off" if cut else "")
     return out
 
 
@@ -131,7 +163,7 @@ def main():
     if not rows:
         sys.exit("No harness runs with Planner calls found.")
     cols = ["run", "planner_calls", "acting", "own_answer", "fallback", "sleep_vetoes", "raw_logged",
-            "planner_unread", "answers_lost", "validator_unread", "vetoes_lost"]
+            "planner_unread", "answers_lost", "validator_unread", "vetoes_lost", "format", "read_rate"]
     widths = [max(len(c), *(len(str(r[c])) for r in rows)) for c in cols]
     print("  ".join(c.ljust(w) for c, w in zip(cols, widths)))
     print("  ".join("-" * w for w in widths))
@@ -139,7 +171,10 @@ def main():
         print("  ".join(str(r[c]).ljust(w) for c, w in zip(cols, widths)))
     print("\nown_answer: iterations that acted on the Planner's own answer; fallback: on the harness's\n"
           "candidates because the Planner's answer was empty or unreadable. The unread and lost columns\n"
-          "need runs that log the raw replies (made after the parser fix).")
+          "need runs that log the raw replies (made after the parser fix). format: calls by how the reply\n"
+          "was asked for (json_schema enforced by the endpoint, text, code); read_rate: replies the harness\n"
+          "could read, of the Planner's and Validator's complete replies; cut off: replies that hit the token\n"
+          "limit before an answer (a larger LLM_MAX_TOKENS, not a schema, fixes those).")
 
 
 if __name__ == "__main__":

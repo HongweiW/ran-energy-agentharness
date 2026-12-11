@@ -9,11 +9,13 @@ fine. Instead: take the last complete JSON value of the expected shape,
 looking after the last </think> first and in the whole reply only if
 nothing is found there.
 
-Role in the blueprint: the single reply parser for every LLM in the project:
-Planner (agent/planner.py), Validator (agent/validator.py), discovery
-(agent/discovery.py), catalog drafting (generators/profile_catalog.py), and
-the parse-rate scoring in eval/scoring.py. Parsing failures look like bad
-decisions in the results, so all callers share this one tolerant reader.
+Role in the blueprint: the single reply parser for every LLM in the project,
+used through agent/replies.py (the reply schemas and their readers): Planner,
+Validator, discovery, catalog drafting, and the parse-rate scoring in
+eval/scoring.py. Where the endpoint enforces the reply's schema
+(agent/llm_call.py) the reply is the JSON value; elsewhere this tolerant
+reader finds it. Parsing failures look like bad decisions in the results, so
+all callers share it.
 """
 from __future__ import annotations
 

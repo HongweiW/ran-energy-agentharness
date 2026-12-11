@@ -6,7 +6,9 @@ The LLM system prompts, one file per prompt and version: agent/prompts/<id>.md.
     prompt_hash(text)                      # 12 hex characters, for the logs
 
 Each file starts with an HTML comment saying what the prompt is for; the
-comment is not sent. {{name}} names a parameter of
+comment is not sent. Its "reply: <id>" line names the reply the prompt asks
+for (agent/replies.py): the JSON Schema an endpoint is asked to enforce, so
+the enforced shape and the asked-for shape cannot drift apart. {{name}} names a parameter of
 policies/energy/parameters.yaml and is filled in with the run's value
 (formatted :g, so 85.0 is "85"). A new wording is a new file with a new id
 (planner.v3.md): a run log names the id, so old results stay explained.
@@ -24,6 +26,7 @@ from typing import Any
 
 PROMPTS_DIR = Path(__file__).parent
 _FIELD = re.compile(r"\{\{\s*([A-Za-z_]\w*)\s*\}\}")
+_REPLY = re.compile(r"^reply:\s*(\S+)", re.MULTILINE)
 
 
 @lru_cache(maxsize=None)
@@ -33,6 +36,15 @@ def load(prompt_id: str) -> str:
     if text.startswith("<!--"):
         text = text[text.index("-->\n") + 4:]
     return text
+
+
+@lru_cache(maxsize=None)
+def reply_of(prompt_id: str) -> str | None:
+    """The reply id the prompt's header names, or None."""
+    text = (PROMPTS_DIR / f"{prompt_id}.md").read_text()
+    head = text[:text.index("-->")] if text.startswith("<!--") else ""
+    m = _REPLY.search(head)
+    return m.group(1) if m else None
 
 
 def fields(prompt_id: str) -> set[str]:

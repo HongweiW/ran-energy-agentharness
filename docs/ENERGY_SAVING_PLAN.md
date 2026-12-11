@@ -280,6 +280,96 @@ the policy's value. Default runs are unchanged.
 - Code guardrail: an action must be on the cell's option menu.
 - Done when: 100 % parse rate on structured endpoints; an off-menu action is rejected in code.
 
+*Step 3 result (2026-12-11).* What was built:
+- **The action form** (`agent/energy_policy/actions.py`): `{action, cell_id, lever, state, reason, rule_ids, source}`.
+  `sleep` and `wake` are shorthands for `carrier_sleep`/`sleep` and `carrier_sleep`/`awake`. Simulators, logs,
+  old runs and prompts keep using them. A Planner reply may use either form.
+  - `rule_ids` come from the engine, never from the model. A sleep names its `enter` rules. A wake names the exit,
+    ops or guardrail rule that asked for it (`wake.surge`, `wake.certified`, `verify.rollback`, `depth.warmup`,
+    `wake.stagger` for the ramp's own picks, `gr.qos_wake`).
+  - `source` is `planner` or `harness`. A rejected action keeps its fields and names the rule that stopped it
+    (`rejected_by`).
+- **The menu** (`Menu`): what each cell may do this step.
+  - Off the menu, rejected in code (`gr.on_menu`): an unknown cell, lever, state or shorthand; an action that
+    changes nothing (sleeping a sleeping cell); a second action for the same cell and lever. A sleep outside the
+    SLEEP list stays `gr.only_candidates`.
+  - The harness used to drop no-ops silently. It now logs them as rejections.
+  - Two code rules now have ids in `rules.yaml`: `gr.on_menu` and `gr.qos_wake` (the runner's wakes when
+    throughput is below intent).
+- **Reply schemas** (`agent/replies.py`): one per reply (`planner.actions`, `planner.levers` for step 5,
+  `validator.decision`, `discovery.selection`, `catalog.draft`).
+  - They are written as plain JSON Schema, valid for OpenAI strict mode where possible.
+  - Each prompt file names its reply in its header (`reply: planner.actions`), so the enforced shape is the one the
+    prompt asks for.
+- **Enforced replies** (`agent/llm_call.call(..., reply=id)`): the client is bound to `response_format`
+  `json_schema`, which vLLM turns into guided decoding.
+  - If an endpoint refuses (HTTP 400/422), the call is repeated as plain text at once. The endpoint is then not
+    asked again, provided plain text worked.
+  - `LLM_STRUCTURED=off` asks for text; the mode is recorded in `run_config.json`.
+  - Each log row names `planner_format` and `validator_format` (`json_schema`, `text`, or `code`).
+  - A reply that hits the token limit before its answer gets its own status, `cut_off`. It is a failure like
+    `unreadable`, so the harness fails closed the same way, but its fix is a larger `LLM_MAX_TOKENS`, not a schema:
+    a reasoning model can spend the whole budget thinking. With a schema the OpenAI client raises on such a reply;
+    plain, it ends with `finish_reason: length`. Both read as `cut_off`. The audit leaves cut-offs out of the read
+    rate and counts them beside it.
+- **The prompts show the shorthand only.** The Validator sees `action`, `cell_id` and `reason`, as before. It can veto
+  only what was proposed: a rejection of a cell nobody proposed changes nothing, and a cell id given as a string
+  still counts.
+- **`RuleValidator` decides on data.** It gets a `ValidatorInput` (actions, Sim 1 KPIs, intent) through `decide()`
+  instead of parsing the prompt with regex. It rounds the throughput to the 2 decimals the prompt shows, so its
+  decisions are unchanged.
+- **Readers of the logs:**
+  - `eval/audit_parsing.py` gains `format` and `read_rate`.
+  - The eval scoring reads both Planner forms.
+  - The dashboard shows each action's rule ids and counts Validator vetoes by `rejected_by`. Before, it counted
+    load-shift and pre-check rejections as vetoes.
+  - The explainer's rule chain uses the real `Menu` instead of a copy of it, and its recorder asks for the schema
+    as runs do.
+
+Checks:
+- The 1,152 golden states give the same candidates, wakes, blocks and guidance text as step 2. The only new thing
+  is one context key (`wake_rules`).
+- `replay` of the 55 recorded runs matches at every step.
+- The stand-in matrix re-run gives the same results for all 42 runs. Every logged field of their 4,032 steps is
+  the same, apart from the new ones.
+- 127 existing tests pass, plus 16 new ones (`tests/test_structured.py`). Two existing tests changed on purpose: the
+  pinned rejection now has the new fields, and the `RuleValidator` test goes through `decide()`.
+- Renaming the guidance heading in `render.py` breaks one test only: the check that the prompts quote headings
+  the guidance still writes.
+- The explainer's `validator_veto` scenario on Nemotron passes, with both replies schema-enforced.
+
+Real-LLM check: mock, weekday, 5 Mbit/s, Nemotron-3-Nano on vLLM 0.12, 96 steps each, ops on. Days #1, #2 and both
+text days ran four at a time and were logged before `cut_off` existed; #3 and #4 ran with it.
+
+| Run | kWh saved | Switches | Ping-pong | QoS viol. | Complete replies read | Cut off | Off the menu |
+|---|---|---|---|---|---|---|---|
+| step 1 default (text) | 24.1 | 100 | 0 | 12.5 % | 123 / 123 | 0 | (dropped silently then) |
+| enforced #1 | 24.1 | 100 | 0 | 12.5 % | 122 / 122 | 1 † | 3 |
+| enforced #2 | 23.6 | 116 | 0 | 12.5 % | 127 / 127 | 0 | 1 |
+| enforced #3 | 23.9 | 112 | 0 | 12.5 % | 126 / 126 | 0 | 1 |
+| enforced #4 | 23.0 | 140 | 0 | 12.5 % | 130 / 130 | 1 | 0 |
+| text #1 (`LLM_STRUCTURED=off`) | 24.1 | 116 | 0 | 12.5 % | 127 / 127 | 0 | 0 |
+| text #2 (`LLM_STRUCTURED=off`) | 24.1 | 100 | 0 | 12.5 % | 121 / 121 | 2 † | 0 |
+
+† Logged as `unreadable`: empty replies, all three after 33.2 s. That is the token limit (4,096 tokens, all spent
+reasoning). Day #4 logs the same failure as `cut_off`.
+
+- Every complete reply was read, with and without enforcement. On this endpoint the tolerant reader was already
+  enough, so enforcement buys a guarantee on endpoints and models that write prose, not a measured gain here.
+- The eval fixtures (14 Planner and 4 Validator scenarios) score 1.000 in both modes: F1, format, risky rejected,
+  safe approved.
+- Energy, switches and QoS stay within the run-to-run spread of the LLM: the two text days alone differ by 16
+  switches. Day #4 acted on the Planner's own answer more often (35 steps against 27–31).
+- **Open: one artefact.** Five times in the enforced days, and never in the text days, the Planner proposed
+  "sleep cell 0" when there was nothing to sleep. The reasons read "sleep candidates empty" or "throughput guard
+  prevents sleeping". The model meant "no action", and the schema may have pushed it into writing one.
+  - Every one was rejected in code (3 `gr.on_menu`, 2 `gr.only_candidates`), so nothing reached the network.
+  - 30 replays of those prompts with the schema gave `[]` or real wakes, never this.
+  - Five in about 500 calls against none in about 370 is not enough to blame enforcement.
+  - The audit counts these rejections, so they can be watched.
+- Fix for cut-offs: a larger `LLM_MAX_TOKENS` for reasoning models (the default is 4,096). They were 3 of about 880
+  calls.
+
 **Step 4 — Richer cell state and Huawei-style rules (finding 2).**
 - `CellState` with UE counts, UL PRB, the capacity + coverage pair, service mix, coverage-band capability, co-coverage,
   5th-percentile throughput.
@@ -318,8 +408,8 @@ the policy's value. Default runs are unchanged.
 |---|---|---|---|---|
 | 0 | study and plan | S | done | |
 | 1 | fail closed, ops by default, wake-rule fix, kWh reward | M | done 2026-12-11 | 5da817d |
-| 2 | policy in one place (no behaviour change), prompts as files | M | done 2026-12-11 | |
-| 3 | structured actions with lever and state | M | todo | |
+| 2 | policy in one place (no behaviour change), prompts as files | M | done 2026-12-11 | b046808 |
+| 3 | structured actions with lever and state, enforced replies, menu guardrail | M | done 2026-12-11 | |
 | 4 | richer cell state, Huawei-style rules | L | todo | |
 | 5 | RF channel switching, bandwidth adaptation, symbol shutdown | L | todo | |
 | 6 | per-cell forecast and policy | M | todo | |

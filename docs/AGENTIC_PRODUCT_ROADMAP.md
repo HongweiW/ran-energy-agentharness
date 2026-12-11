@@ -20,7 +20,7 @@ build is in exceptions, intent and explanation.
 | # | Improvement | Priority | Effort | Depends on | Status |
 |---|---|---|---|---|---|
 | 1 | [Fail closed, not open](#1-fail-closed-not-open) | P0 | S | none | done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 1) |
-| 2 | [Structured outputs instead of regex over prose](#2-structured-outputs-instead-of-regex-over-prose) | P0 | M | none | step 4 (prompts as files, ids logged) done 2026-12-11 in `ENERGY_SAVING_PLAN.md` step 2; the rest is its step 3 |
+| 2 | [Structured outputs instead of regex over prose](#2-structured-outputs-instead-of-regex-over-prose) | P0 | M | none | done 2026-12-11: prompts as files (`ENERGY_SAVING_PLAN.md` step 2); reply schemas, enforced replies, structured Validator input (its step 3). Schemas are plain JSON Schema in `agent/replies.py`, not pydantic |
 | 3 | [Verification and rollback on by default](#3-verification-and-rollback-on-by-default) | P0 | S | none | done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 1) |
 | 4 | [A solver decides, the LLM handles exceptions](#4-a-solver-decides-the-llm-handles-exceptions) | P1 | L | 1, 2 | todo |
 | 5 | [Intent as a real interface](#5-intent-as-a-real-interface) | P1 | M | 2 | todo |
@@ -90,6 +90,13 @@ artefacts, so a prompt edit cannot silently break parsing or the evals.
 3. Pass the structured data between steps (dicts), not re-parsed text; render text only for the LLM prompt.
 4. Move prompts to `agent/prompts/<name>.v<N>.md`, load by id, log `prompt_id` per call in `iterations.jsonl`.
 5. Replace the regex in `RuleValidator` with the structured inputs.
+
+*Done 2026-12-11* (`ENERGY_SAVING_PLAN.md` steps 2 and 3): one schema per reply in `agent/replies.py`, named in
+each prompt file's header and enforced through `response_format` (guided JSON on vLLM), with `find_json` as the
+reader where an endpoint refuses; actions passed on as dicts in one form (`agent/energy_policy/actions.py`), the
+prompts showing them as before; `RuleValidator` decides on a `ValidatorInput` (actions, Sim 1 KPIs, intent), with no
+regex. The schemas are written as JSON Schema directly instead of pydantic models: the readers stay tolerant (one
+bad item does not void a reply), and the schema an endpoint enforces is the one a reader can check in the file.
 
 **Done when**
 - `eval/audit_parsing.py` reports 100 % parse rate on endpoints with structured output.

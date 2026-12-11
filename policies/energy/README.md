@@ -6,7 +6,7 @@ checked when the policy loads.
 
 | File | Holds |
 |---|---|
-| `rules.yaml` | The rules, in the order they apply: which cells may sleep (`enter`, `block`, `guards`, `together`), which must wake (`exit`), the operations stages after them, and the guardrails on the Planner's answer. Every rule has an id that the run log carries. |
+| `rules.yaml` | The rules, in the order they apply: which cells may sleep (`enter`, `block`, `guards`, `together`), which must wake (`exit`), the operations stages after them, and the guardrails in code on the actions. Every rule has an id that the run log carries, on each action and each rejection. |
 | `parameters.yaml` | Every number the rules use, with its unit, bounds (the safety floors) and whether the tuner may change it. |
 | `inputs.yaml` | What a rule can read about a cell (`cell.*`, `n1.*`, `n12.*`) or the network (`net.*`), and where each value comes from. |
 | `levers.yaml` | The ways to save energy and what each state costs: power, capacity, switching energy, time to come back. Only `carrier_sleep` (light and deep) for now. |
@@ -45,9 +45,25 @@ Every step in `iterations.jsonl` carries:
 - `policy_hash`: this folder's content plus the run's values; comments and layout do not change it
 - `planner_prompt`, `validator_prompt`, `prompt_hash`: the prompt ids and the text actually sent
 - `tool_blocks.rule_hits`: `{rule id: cells}` for every rule that acted that step
-- `rejected_actions` and `rejected_rules`: each rejected sleep with the guardrail or stage rule that stopped it
+- `proposed_actions` and `approved_actions`: each action with its `lever` and `state`, the `rule_ids` that put it on
+  the cell's menu, and its `source` (`planner` or `harness`). A sleep names the `enter` rules; a wake names the exit,
+  ops or guardrail rule that asked for it; a wake the Planner chose itself names none.
+- `rejected_actions`: each rejected action with `rejected_by`, the rule that stopped it, and `rejected_rules`, the same
+  as `{cell: rule id}`
+- `planner_format`, `validator_format`: `json_schema` when the endpoint enforced the reply's schema, else `text`
+  (`code` for a code validator)
 
-To answer "why did cell 3 not sleep at 01:15?", look up that step's `rule_hits` and find the rule ids listing cell 3.
+To answer "why did cell 3 sleep at 01:15?", read the action's `rule_ids`. For "why did it not sleep?", look up that
+step's `rule_hits` and `rejected_actions` for cell 3.
+
+## Actions and the menu
+
+An action is `{action, cell_id, lever, state, reason, rule_ids, source}` (`agent/energy_policy/actions.py`).
+`sleep` and `wake` are shorthands for `carrier_sleep`/`sleep` and `carrier_sleep`/`awake`; the prompts and the
+simulators use them, and a Planner reply may use either form. Each cell has a menu of what it may do this step. An
+action that is not on it is rejected in code (`gr.on_menu`): an unknown cell, lever or state, an action that changes
+nothing, or a second action for the same cell and lever. A sleep outside the SLEEP list is `gr.only_candidates`.
+Step 5 adds levers to `levers.yaml`, and with them more options on each cell's menu.
 
 ## Not yet here
 

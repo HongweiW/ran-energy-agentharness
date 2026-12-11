@@ -39,6 +39,7 @@ from agent.llm_call import call
 from agent.prompts import load
 from agent.catalog import CATALOG_PATH, catalog_prompt
 from agent.llm_json import find_json
+from agent.replies import is_selection
 from agent.context import ALL_TOOLS
 
 SYSTEM_PROMPT = load("discovery.v1")      # agent/prompts/discovery.v1.md
@@ -81,12 +82,7 @@ class DiscoveryResult:
         return "\n".join(lines)
 
 
-def _is_selection(value) -> bool:
-    """find_json filter: {"selected": [...]} or a bare list of names/objects."""
-    if isinstance(value, dict):
-        return isinstance(value.get("selected"), list)
-    return isinstance(value, list) and all(
-        isinstance(v, str) or (isinstance(v, dict) and "dataset" in v) for v in value)
+_is_selection = is_selection     # find_json filter (agent/replies.py)
 
 
 def _parse_selection(text: str) -> list[dict]:
@@ -164,7 +160,7 @@ def discover(
     reply = call(llm, [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user",   "content": user_message},
-    ])
+    ], reply="discovery.selection")
     raw, elapsed = reply.raw, reply.elapsed_s     # a failed call selects nothing; certified data is still kept
 
     result = resolve(_parse_selection(raw), catalog, enforce_safety)

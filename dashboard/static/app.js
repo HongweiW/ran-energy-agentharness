@@ -250,8 +250,12 @@ function networkMap(s) {
   return root;
 }
 
-function ruleRejected(s) { return s.rejected.filter(r => /^(guidance|certified) rule/.test(r.reason || '')); }
-function llmRejected(s) { return s.rejected.filter(r => !/^(guidance|certified) rule/.test(r.reason || '')); }
+// A Validator veto: rejected_by names it (logs from 2026-12-11 on); older logs are told apart by the reason
+const isVeto = r => r.rejected_by ? r.rejected_by === 'gr.validator_veto' : !/^(guidance|certified) rule/.test(r.reason || '');
+function ruleRejected(s) { return s.rejected.filter(r => !isVeto(r)); }
+function llmRejected(s) { return s.rejected.filter(isVeto); }
+// The rule ids of an action ([cs.awake, cs.prb_gate]) or of its rejection ([gr.only_candidates])
+const ruleTag = a => a.rejected_by ? ` [${a.rejected_by}]` : (a.rule_ids && a.rule_ids.length ? ` [${a.rule_ids.join(', ')}]` : '');
 const countBy = (list, a) => list.filter(x => x.action === a).length;
 
 function loopNodes(s, m) {
@@ -285,8 +289,8 @@ function eventList() {
   const out = [];
   for (let i = S.cur; i >= 0 && out.length < 60; i--) {
     const s = steps()[i];
-    for (const a of s.approved) out.push({ i, s, kind: a.action, text: `${a.action} ${a.cell}`, why: a.reason });
-    for (const r of s.rejected) out.push({ i, s, kind: 'rej', text: `rejected ${r.action} ${r.cell}`, why: r.reason });
+    for (const a of s.approved) out.push({ i, s, kind: a.action, text: `${a.action} ${a.cell}`, why: a.reason + ruleTag(a) });
+    for (const r of s.rejected) out.push({ i, s, kind: 'rej', text: `rejected ${r.action} ${r.cell}`, why: r.reason + ruleTag(r) });
   }
   if (!out.length) return h('div', { class: 'muted small', text: 'No cell has been switched yet.' });
   return h('div', { class: 'events' }, ...out.map(e => h('div', { class: 'ev', onclick: () => { S.cur = e.i; location.hash = '#/flow'; } },
@@ -491,7 +495,7 @@ function cellDecisions(key) {
 
 // ── agent flow view ─────────────────────────────────────────────────────────
 const NOT_LOGGED = '(not in this run\'s log: runs logged before 2026-12-10 do not keep this message)';
-const actText = list => list.length ? list.map(a => `${a.action.padEnd(5)} cell_id ${String(a.cell_id).padStart(2)}  ${a.cell}${a.reason ? `   — ${a.reason}` : ''}`).join('\n') : '(none)';
+const actText = list => list.length ? list.map(a => `${a.action.padEnd(5)} cell_id ${String(a.cell_id).padStart(2)}  ${a.cell}${a.reason ? `   — ${a.reason}` : ''}${ruleTag(a)}`).join('\n') : '(none)';
 const cellsText = cells => cells ? Object.entries(cells).map(([k, c]) => `${k.padEnd(10)} N1 ${c.asleep ? 'asleep ' : `${String(c.n1_prb).padStart(5)} %`}   N12 ${String(c.n12_prb).padStart(5)} %   ${c.qos.toFixed(2)} Mbit/s`).join('\n') : '';
 
 function flowModel(s, m) {
@@ -517,7 +521,7 @@ function flowModel(s, m) {
     }
     add('h', 'pl', 'Plan request', `intent ≥ ${m.intent_mbps} Mbit/s + KPIs${k === 'full' ? ' + tool context' : ''}`,
       `Operator intent: ≥ ${m.intent_mbps} Mbit/s per user\n\n${s.kpi_summary || cellsText(s.pre_cells)}${k === 'full' ? `\n\n${s.tool_context_text || '(tool context: see the Tool context message)'}` : ''}`);
-    const failed = st => ['unreadable', 'timeout', 'error'].includes(st);
+    const failed = st => ['unreadable', 'cut_off', 'timeout', 'error'].includes(st);
     const ops = s.ops || {};
     const rb = Object.entries(ops.rollback || {});
     if (rb.length || (ops.quarantined || []).length)

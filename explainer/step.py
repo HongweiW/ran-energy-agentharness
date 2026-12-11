@@ -26,6 +26,7 @@ since that loop runs a whole day and the explainer runs one step.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import logging
 import math
@@ -89,15 +90,25 @@ class RecordingLLM:
                              timeout=self.timeout)
         self.calls: list[dict] = []
         self.on_update = None        # callback(call) while streaming
+        self.response_format = None  # set by bind(): the reply schema the endpoint is asked to enforce
+
+    def bind(self, response_format=None, **_):
+        """The same recorder (same calls list) asking the endpoint to enforce a reply's JSON Schema,
+        as agent/llm_call.call does with ChatOpenAI."""
+        bound = copy.copy(self)
+        bound.response_format = response_format
+        return bound
 
     def invoke(self, msgs: list[dict]):
+        rf = self.response_format
         call = {"role": self.role, "endpoint": self.base, "model": self.model, "temperature": 0.1,
                 "max_tokens": self.max_tokens, "messages": msgs, "reasoning": "", "content": "",
-                "finish_reason": None, "usage": None, "elapsed_s": None, "t0": time.time()}
+                "finish_reason": None, "usage": None, "elapsed_s": None, "t0": time.time(),
+                "response_format": rf["json_schema"]["name"] if rf else None}
         self.calls.append(call)
         stream = self.client.chat.completions.create(
             model=self.model, messages=msgs, temperature=0.1, max_tokens=self.max_tokens,
-            stream=True, stream_options={"include_usage": True})
+            stream=True, stream_options={"include_usage": True}, **({"response_format": rf} if rf else {}))
         for chunk in stream:
             if chunk.usage:
                 call["usage"] = chunk.usage.model_dump()
@@ -357,7 +368,7 @@ def run(scenario_id: str, backend: str, out: Path) -> None:
         return acts, raw, el
 
     def sim1_w(actions_):
-        _emit_rules(trace, ctxbox, sleeping_ids, wake_cands, actions_)
+        _emit_rules(trace, ctxbox, sleeping_ids, wake_cands, actions_, cell_ids)
         _phase("sim1")
         with trace.stage("sim1", "Sim 1: digital-twin test", "net",
                          "twin" if backend == "ocudu" else "network") as st:
@@ -375,7 +386,7 @@ def run(scenario_id: str, backend: str, out: Path) -> None:
 
     def validate_w(**kw):
         if "rules" not in ctxbox:
-            _emit_rules(trace, ctxbox, sleeping_ids, wake_cands, kw["proposed_actions"])
+            _emit_rules(trace, ctxbox, sleeping_ids, wake_cands, kw["proposed_actions"], cell_ids)
         out_ = _run_validator(trace, real_validate, kw, validator_llm, ctxbox)
         ctxbox["validator"] = out_
         return out_
@@ -996,7 +1007,7 @@ def _run_planner(trace, real_plan, kw, llm, stages):
     return acts, raw, el
 
 
-def _emit_rules(trace, box, sleeping_ids, static_wake, final_actions) -> None:
+def _emit_rules(trace, box, sleeping_ids, static_wake, final_actions, cell_ids=None) -> None:
     """The harness's rules between the Planner and Sim 1, recomputed step by step."""
     if "rules" in box:
         return
@@ -1011,29 +1022,22 @@ def _emit_rules(trace, box, sleeping_ids, static_wake, final_actions) -> None:
         steps, rule_rejected = [], []
 
         before = list(proposed)
-        sset = set(sleeping_ids)
-        if proposed:
-            proposed = [a for a in proposed if (a["action"] == "sleep" and a["cell_id"] not in sset)
-                        or (a["action"] == "wake" and a["cell_id"] in sset)]
-        steps.append(("1. Drop no-ops", "sleep on an asleep cell / wake on an awake cell", before, list(proposed),
-                      ref_text(H, "# Strip invalid LLM actions", 0, 10)))
-
-        before = list(proposed)
-        if proposed and "sleep_candidates" in ctx:
-            allowed = set(ctx.get("sleep_candidates") or [])
-            rr = [{"action": "sleep", "cell_id": a["cell_id"], "reason": "guidance rule: not in the harness's sleep candidates"}
-                  for a in proposed if a["action"] == "sleep" and a["cell_id"] not in allowed]
+        if proposed:                       # the harness's own menu check (agent/energy_policy/actions.py)
+            from agent.energy_policy import default_spec
+            from agent.energy_policy.actions import Menu
+            cells = cell_ids if cell_ids is not None else sorted({a["cell_id"] for a in proposed} | set(sleeping_ids))
+            proposed, rr = Menu.build(default_spec(), ctx, cells, sleeping_ids, static_wake or ()).screen(proposed)
             rule_rejected += rr
-            proposed = [a for a in proposed if not (a["action"] == "sleep" and a["cell_id"] not in allowed)]
-        steps.append(("2. Guidance rule", f"a sleep must be in sleep_candidates {ctx.get('sleep_candidates')}", before,
-                      list(proposed), ref_text(H, "# Guidance rule:", 0, 14)))
+        steps.append(("1. Menu", "an action must be on its cell's menu: a known cell, lever and state, a change of "
+                      f"state, one per cell; a sleep must be in sleep_candidates {ctx.get('sleep_candidates')}",
+                      before, list(proposed), ref_text(H, "# The menu (agent/energy_policy/actions.py)", 0, 12)))
         answered = bool(proposed)
 
         before = list(proposed)
         cands = ctx.get("sleep_candidates")
         if not proposed and cands:
             proposed = [{"action": "sleep", "cell_id": c, "reason": "tool analysis"} for c in cands]
-        steps.append(("3. Sleep fallback", "nothing left and candidates exist → propose the candidates", before,
+        steps.append(("2. Sleep fallback", "nothing left and candidates exist → propose the candidates", before,
                       list(proposed), ref_text(H, "# Fallback: if the LLM proposes nothing", 0, 14)))
 
         before = list(proposed)
@@ -1043,7 +1047,7 @@ def _emit_rules(trace, box, sleeping_ids, static_wake, final_actions) -> None:
             if src:
                 reason = "surge imminent: proactive capacity restore" if tw else "QoS below intent: restoring capacity"
                 proposed = [{"action": "wake", "cell_id": c, "reason": reason} for c in src]
-        steps.append(("4. Wake fallback", "still nothing → surge wake candidates, else reactive (QoS) wake candidates",
+        steps.append(("3. Wake fallback", "still nothing → surge wake candidates, else reactive (QoS) wake candidates",
                       before, list(proposed), ref_text(H, "# Wake fallback:", 0, 20)))
 
         before = list(proposed)
@@ -1056,7 +1060,7 @@ def _emit_rules(trace, box, sleeping_ids, static_wake, final_actions) -> None:
                     if c not in have:
                         proposed.append({"action": "wake", "cell_id": c, "reason": reason})
                         have.add(c)
-        steps.append(("5. Add the wakes the harness asks for", "Planner answered → add surge wakes, and QoS wakes "
+        steps.append(("4. Add the wakes the harness asks for", "Planner answered → add surge wakes, and QoS wakes "
                       "when it proposed no sleep", before, list(proposed), ref_text(H, "# Wakes the harness asks for", 0, 12)))
 
         before = list(proposed)
@@ -1069,7 +1073,7 @@ def _emit_rules(trace, box, sleeping_ids, static_wake, final_actions) -> None:
             have = {a["cell_id"] for a in proposed if a["action"] == "wake"}
             proposed += [{"action": "wake", "cell_id": c, "reason": f"must be on air: {src[c]}"}
                          for c in ctx.get("required_wake") or [] if c not in have]
-        steps.append(("6. Certified-blocker rule", "no sleep on a cell a cell_blocker dataset lists; wake it if asleep",
+        steps.append(("5. Certified-blocker rule", "no sleep on a cell a cell_blocker dataset lists; wake it if asleep",
                       before, list(proposed), ref_text(H, "# Certified-blocker rule:", 0, 18)))
 
         def key(x):
