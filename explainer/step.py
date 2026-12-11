@@ -814,7 +814,7 @@ def _emit_tools(trace, ctx, block, kw, policy) -> None:
                            ref_text("tools/interference.py", "overloaded = [c for c", 0, 1),
                            "tools/interference.py; threshold from agent/policy.py",
                            "blocked from the sleep candidates; the Validator's INTERFERENCE rule checks it too"),
-                  text("Lines in the prompt", _paragraph(block, "**Inter-cell interference")),
+                  text("Lines in the prompt", _paragraph(block, "**Inter-cell load shift")),
                   code("tools/interference.query", ref_func(itf.query)))
         st["summary"] = f"OVERLOAD RISK: {blocked}" if blocked else "all safe"
 

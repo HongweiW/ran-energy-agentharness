@@ -98,7 +98,7 @@ SEMANTICS = {
     "interference": {
         "files": ["neighbor_graph.json", "load_shift_matrix.csv"],
         "description": "Neighbour relations between cells, and the share of a sleeping cell's "
-                       "load that each neighbour would absorb.",
+                       "load that each neighbour would absorb (the rest stays on its own coverage cell).",
         "concepts": ["cell", "neighbour", "load shift", "overload"],
         "columns": {
             "sleeping_cell":       "cell that goes to sleep",

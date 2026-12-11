@@ -393,15 +393,17 @@ SCENARIOS.append(EvalScenario(
 # The text follows agent/context.py. The guidance is binding (agent/planner.py
 # CASE A), so the expected answers come from it, not from the blueprint rules.
 
-def _guidance(blocked: list[int], sleep: list[int], extra: str = "", faults: str = "") -> str:
+def _guidance(blocked: list[int], sleep: list[int], extra: str = "", faults: str = "",
+              sources: str = "") -> str:
     """A tool-context block with the guidance section, as agent/context.py
     writes it. extra is a throughput-guard line (starts with ⚠, placed before
-    the SLEEP line) or a WAKE line (placed after it)."""
+    the SLEEP line) or a WAKE line (placed after it). sources is the
+    per-source breakdown of the blocked cells, e.g. "fault: [3]"."""
     lines = ["### Tool Context\n"]
     if faults:
         lines += ["**Active faults (DO NOT sleep these cells):**", faults, ""]
     lines += ["### Pre-computed Action Guidance",
-              f"Blocked cells (faults/forecast/interference): {blocked}"]
+              f"Blocked cells: {blocked}" + (f" ({sources})" if sources else "")]
     if extra.startswith("⚠"):
         lines.append(extra)
     lines.append(f"SLEEP these cells (Awake, N1_PRB < 12%, all tool signals clear): {sleep}")
@@ -421,7 +423,8 @@ SCENARIOS.append(EvalScenario(
         CellState(3, "S2/C2", n1_prb=1.0,  n12_prb=9.0,  avg_qos=0.6, n1_sleeping=False),
         CellState(4, "S3/C1", n1_prb=40.0, n12_prb=20.0, avg_qos=7.2, n1_sleeping=False),
     ],
-    tool_context=_guidance([2, 3], [0, 1], faults="  Cell 3: hardware_degradation (severity=high)"),
+    tool_context=_guidance([2, 3], [0, 1], faults="  Cell 3: hardware_degradation (severity=high)",
+                           sources="fault: [3]; load shift: [2]"),
     sleep_candidates=[0, 1],
     expected_sleep=[0, 1], expected_wake=[],
     tags=["planner", "guidance", "subset"],
@@ -451,7 +454,8 @@ SCENARIOS.append(EvalScenario(
         CellState(1, "S1/C2", n1_prb=0.0, n12_prb=40.0, avg_qos=0.0, n1_sleeping=True),
         CellState(2, "S2/C1", n1_prb=0.0, n12_prb=30.0, avg_qos=0.0, n1_sleeping=True),
     ],
-    tool_context=_guidance([0, 1, 2], [], extra="WAKE these cells (Sleeping, surge in t+2): [1, 2]"),
+    tool_context=_guidance([0, 1, 2], [], extra="WAKE these cells (Sleeping, surge in t+2): [1, 2]",
+                           sources="surge forecast: [0, 1, 2]"),
     expected_sleep=[], expected_wake=[1, 2],
     tags=["planner", "guidance", "surge", "wake"],
 ))
@@ -468,7 +472,8 @@ SCENARIOS.append(EvalScenario(
     tool_context=("### Tool Context\n\n"
                   "**maintenance_windows (certified; DO NOT sleep these cells, wake them if asleep):**\n"
                   "  Cell 2: drive_test\n\n"
-                  + _guidance([2], [0], extra="WAKE these cells (Sleeping, must be on air): [2]")
+                  + _guidance([2], [0], extra="WAKE these cells (Sleeping, must be on air): [2]",
+                            sources="maintenance_windows: [2]")
                   .replace("### Tool Context\n\n", "")),
     sleep_candidates=[0],
     expected_sleep=[0], expected_wake=[2],

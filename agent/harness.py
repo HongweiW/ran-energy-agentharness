@@ -4,10 +4,12 @@ Agent Harness.
 Orchestrates one closed-loop iteration:
   1. Assemble tool context
   2. Planner proposes actions
-     (then two rules in code, not an LLM: the guidance rule, sleep only the
-      harness's sleep candidates and add the wakes it asks for; and the
+     (then three rules in code, not an LLM: the guidance rule, sleep only the
+      harness's sleep candidates and add the wakes it asks for; the
       certified-blocker rule, no sleep on a cell a role-bound cell_blocker
-      dataset lists, and wake it if asleep)
+      dataset lists, and wake it if asleep; and the load-shift rule, the
+      proposed sleeps together must not overload a neighbour or a
+      coverage cell)
   3. VIAVI AI RSG simulates proposed actions  (Sim 1)
   4. Validator approves / rejects
   5. VIAVI AI RSG applies approved actions    (Sim 2)
@@ -49,11 +51,12 @@ import pandas as pd
 from langchain_openai import ChatOpenAI
 
 from agent.context   import assemble, ALL_TOOLS
-from agent.policy    import Policy
+from agent.policy    import Policy, for_backend
 from agent.planner   import plan
 from agent.validator import validate
 from agent.ops       import OpsConfig, OpsLayer
 from tools.energy_pricing import query as energy_pricing_query
+from tools.interference   import joint_check as interference_joint_check
 
 
 # ── Simulation interface ──────────────────────────────────────────────────────
@@ -176,7 +179,7 @@ class AgentHarness:
         self.operator_intent        = operator_intent
         self.enabled_tools          = enabled_tools
         self.planner_system_prompt  = planner_system_prompt
-        self.policy                 = policy
+        self.policy                 = for_backend(policy)   # + oCUDU's coverage-cell ratio
         self.bindings               = bindings or {}
         self.history: list[IterationResult] = []
         self.ops = OpsLayer(ops, float(operator_intent.split()[0])) if ops else None
@@ -347,6 +350,22 @@ class AgentHarness:
             harness_wakes = (set(forced) | set(tool_ctx.get("wake_candidates") or [])
                              | set(static_wake_candidates or []) | set(tool_ctx.get("required_wake") or []))
             proposed, _ = self.ops.gate_wakes(proposed, harness_wakes, set(static_wake_candidates or []))
+
+        # Load-shift rule: the SLEEP list was checked as a whole, but the Planner
+        # may pick a subset or a different mix, so check the sleeps actually
+        # proposed together (in the Planner's order), on top of the cells that
+        # stay asleep. Enforced in code, like the guidance rule.
+        if "interference" in tool_ctx and any(a["action"] == "sleep" for a in proposed):
+            policy = self.policy
+            woken = {a["cell_id"] for a in proposed if a["action"] == "wake"}
+            _, dropped = interference_joint_check(
+                [a["cell_id"] for a in proposed if a["action"] == "sleep"],
+                current_utilization, policy.overload_threshold_pct,
+                already_sleeping=set(sleeping_cell_ids or []) - woken, coverage_prb=n12,
+                coverage_ratio=policy.coverage_capacity_ratio)
+            rule_rejected += [{"action": "sleep", "cell_id": c, "reason": f"load-shift rule: {why}"}
+                              for c, why in dropped.items()]
+            proposed = [a for a in proposed if not (a["action"] == "sleep" and a["cell_id"] in dropped)]
 
         # Step 3 — simulate proposed actions (Sim 1)
         sim1_kpis: dict = {}

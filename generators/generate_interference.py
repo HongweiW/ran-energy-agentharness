@@ -5,13 +5,17 @@ Produces two artefacts:
   1. neighbor_graph.json  — adjacency list: which cells are neighbors of each cell
   2. load_shift_matrix.csv — if cell A sleeps, what fraction of its load shifts to each neighbor
 
-The load-shift fractions are derived from a synthetic distance-based signal
-strength model: closer neighbors absorb more of the sleeping cell's traffic.
+A sleeping capacity (N1) cell's users mostly stay in their own sector, on its
+coverage (N12) cell; only edge users move to a neighbouring N1 cell. So the
+neighbours together take --neighbour-share of the load (default 0.3, as in
+ocudu_rsg/topology.yaml), split by inverse distance: closer neighbours absorb
+more. The rest, 1 - the row sum, goes to the sector's own N12 cell, which has
+no row (the tool computes it).
 
 Role in the blueprint: the data behind tools/interference.py, which uses the
 load-shift matrix to block sleeps that would overload a neighbour.
 Independent of the other generators. A cell with no neighbour within the
-radius gets no matrix rows, so its sleep is always reported safe.
+radius gets no matrix rows: all its load goes to its own N12 cell.
 """
 import argparse
 import json
@@ -36,6 +40,7 @@ def generate(
     n_cells: int = 6,
     neighbor_radius_km: float = 4.0,
     seed: int = 42,
+    neighbour_share: float = 0.3,
 ) -> tuple[dict, pd.DataFrame]:
     """Return (neighbour graph {str(cell): [cells]}, load-shift matrix)."""
     rng       = np.random.default_rng(seed)
@@ -53,7 +58,8 @@ def generate(
         neighbor_graph[str(i)] = neighbors
 
     # Load-shift matrix: fraction of cell i's load absorbed by cell j when i sleeps
-    # Uses inverse-distance weighting; rows sum to 1 (all load redistributes)
+    # Inverse-distance weighting; a row sums to neighbour_share (the rest stays
+    # in the sector, on its N12 cell)
     rows = []
     for i in range(n_cells):
         neighbors = neighbor_graph[str(i)]
@@ -61,7 +67,7 @@ def generate(
             continue
         dists   = np.array([np.linalg.norm(positions[i] - positions[j]) for j in neighbors])
         weights = 1.0 / dists
-        weights = weights / weights.sum()
+        weights = weights / weights.sum() * neighbour_share
         for j, w in zip(neighbors, weights):
             rows.append(
                 {
@@ -81,6 +87,8 @@ def main():
     parser.add_argument("--n-cells",         type=int,   default=6)
     parser.add_argument("--neighbor-radius", type=float, default=4.0, help="km")
     parser.add_argument("--seed",            type=int,   default=42)
+    parser.add_argument("--neighbour-share", type=float, default=0.3,
+                        help="share of a sleeping cell's load its N1 neighbours take; the rest goes to its N12 cell")
     parser.add_argument("--out-dir",         type=Path,  default=OUT_DIR)
     args = parser.parse_args()
 
@@ -88,6 +96,7 @@ def main():
         n_cells=args.n_cells,
         neighbor_radius_km=args.neighbor_radius,
         seed=args.seed,
+        neighbour_share=args.neighbour_share,
     )
 
     args.out_dir.mkdir(parents=True, exist_ok=True)

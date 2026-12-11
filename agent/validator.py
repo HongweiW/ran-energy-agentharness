@@ -48,9 +48,10 @@ Respond with a JSON object only — no explanation, no markdown fences:
 Check every proposed SLEEP action against all three rules. Reject it if ANY rule applies:
   1. FAULT: the tool context lists an active fault on that cell, or lists the cell under
      "DO NOT sleep". Reject that cell, WHATEVER the simulated throughput.
-  2. INTERFERENCE: interference data in the tool context shows sleeping that cell causes
-     OVERLOAD RISK (a neighbour above 85% PRB). Reject that cell. Skip this rule if there is
-     no interference data.
+  2. INTERFERENCE: the inter-cell load shift data in the tool context marks that cell
+     OVERLOAD RISK (a neighbour or its own coverage cell above 85% PRB), or the guidance says
+     the cell is "held back by the combined load shift". Reject that cell. Skip this rule if
+     there is no load shift data.
   3. THROUGHPUT: the first line of the simulation results shows
      "avg_throughput=X.XX Mbps  sleeping=Y/Z". If X.XX is NUMERICALLY BELOW the operator
      threshold (e.g. 4.90 < 5), reject every sleep action. If X.XX is at or above the

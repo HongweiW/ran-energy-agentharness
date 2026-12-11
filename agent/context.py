@@ -39,6 +39,7 @@ from tools.historical_kpi    import query as historical_kpi_query
 from tools.traffic_prediction import query as traffic_forecast_query
 from tools.alarm_fault        import query as alarm_fault_query
 from tools.interference       import query as interference_query
+from tools.interference       import joint_check as interference_joint_check
 from tools.energy_pricing     import query as energy_pricing_query
 from agent.policy             import DEFAULT_POLICY, Policy
 from agent.roles              import blocked_cells
@@ -87,7 +88,8 @@ def assemble(
     sleep candidates (hysteresis, dwell, quarantine, rate limit, energy),
     staggers the surge wakes, picks each sleep's depth and adds forced wakes
     (rollbacks, finished deep warm-ups) as ctx["ops_forced_wake"].
-    n12_prb ({cell_id: coverage cell PRB %}) orders the staggered wakes.
+    n12_prb ({cell_id: coverage cell PRB %}) orders the staggered wakes and
+    lets the load-shift model check each sleeping cell's coverage cell.
 
     raw_context_dict  — structured data for logging / correlation analysis
     formatted_prompt_block — human-readable text injected into the LLM prompt
@@ -149,22 +151,29 @@ def assemble(
         lines.append("")
 
     if "interference" in enabled_tools:
-        # Pre-compute for all cells sleeping (worst case); planner uses this as a lookup
+        # Each awake cell alone, on top of the cells already asleep. Whether the
+        # candidates are safe together is checked in the guidance below.
         ctx["interference"] = {}
-        lines.append("**Inter-cell interference (if cell sleeps → neighbor load increase):**")
+        asleep_now = set(sleeping_cell_ids or [])
+        lines.append("**Inter-cell load shift (if this cell sleeps alone: PRB % of the N1 neighbours "
+                     "and of its own coverage (N12) cell after its load moves):**")
         for cid in cell_ids:
+            if cid in asleep_now:
+                continue
             result = interference_query(
                 sleeping_cells=[cid],
                 current_utilization=current_utilization,
                 overload_threshold_pct=policy.overload_threshold_pct,
+                already_sleeping=asleep_now,
+                coverage_prb=n12_prb,
+                coverage_ratio=policy.coverage_capacity_ratio,
             )
             ctx["interference"][cid] = result
-            if result["neighbor_load_pct"]:
-                impacts = ", ".join(
-                    f"Cell {n}→{v}%" for n, v in result["neighbor_load_pct"].items()
-                )
+            impacts = [f"Cell {n}→{v}%" for n, v in result["neighbor_load_pct"].items()]
+            impacts += [f"own N12→{v}%" for v in result["coverage_load_pct"].values()]
+            if impacts:
                 safe_tag = "SAFE" if result["safe"] else "OVERLOAD RISK"
-                lines.append(f"  Sleep Cell {cid}: {impacts}  [{safe_tag}]")
+                lines.append(f"  Sleep Cell {cid}: {', '.join(impacts)}  [{safe_tag}]")
         lines.append("")
 
     if "energy_pricing" in enabled_tools:
@@ -253,6 +262,19 @@ def assemble(
             and cid not in _sleeping_set
             and current_utilization.get(cid, 100.0) < _PRB_SLEEP_THRESHOLD
         )
+
+        # Combined load shift: each candidate passed the check alone, but load
+        # from several sleeping cells onto one neighbour adds up. Keep them
+        # lowest PRB first while the whole set (plus the cells already asleep)
+        # stays safe; the harness checks the Planner's actual sleeps the same way.
+        joint_blocked: dict[int, str] = {}
+        if "interference" in ctx and len(sleep_candidates) > 1:
+            kept, joint_blocked = interference_joint_check(
+                sorted(sleep_candidates, key=lambda c: (current_utilization.get(c, 0.0), c)),
+                current_utilization, policy.overload_threshold_pct,
+                already_sleeping=_sleeping_set, coverage_prb=n12_prb,
+                coverage_ratio=policy.coverage_capacity_ratio)
+            sleep_candidates = sorted(kept)
         ctx["sleep_candidates"] = sleep_candidates
 
         # Proactive wake candidates: sleeping cells that should wake before a surge.
@@ -283,6 +305,7 @@ def assemble(
             "fault_blocked":        sorted(fault_blocked),
             "forecast_blocked":     sorted(forecast_blocked),
             "interference_blocked": sorted(interference_blocked),
+            "interference_joint_blocked": sorted(joint_blocked),
             "throughput_blocked":   throughput_blocked,
             "sleep_candidates":     sleep_candidates,
             "wake_candidates":      wake_candidates,
@@ -296,7 +319,14 @@ def assemble(
         }
 
         lines.append("### Pre-computed Action Guidance")
-        lines.append(f"Blocked cells (faults/forecast/interference): {sorted(blocked)}")
+        sources = [("fault", fault_blocked), ("surge forecast", forecast_blocked),
+                   ("load shift", interference_blocked), ("combined load shift", joint_blocked),
+                   *role_blocked.items()]
+        by_source = "; ".join(f"{name}: {sorted(cells)}" for name, cells in sources if cells)
+        lines.append(f"Blocked cells: {sorted(blocked | set(joint_blocked))}"
+                     + (f" ({by_source})" if by_source else ""))
+        for cid, why in sorted(joint_blocked.items()):
+            lines.append(f"  Cell {cid} held back by the combined load shift: {why}")
         if throughput_blocked:
             lines.append(
                 f"⚠ THROUGHPUT GUARD: current tp={current_throughput_mbps:.2f} Mbps "

@@ -18,6 +18,7 @@ thresholds that produced it.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
@@ -39,8 +40,13 @@ class Policy:
     throughput_headroom: float = 1.1
     # A forecast step is a surge when its load ≥ current load × this
     surge_ratio: float = 1.5
-    # A sleep is unsafe if any neighbour would exceed this PRB %
+    # A sleep is unsafe if any neighbour, or its own coverage (N12) cell, would exceed this PRB %
     overload_threshold_pct: float = 85.0
+    # Not tuned (not in SEARCH_SPACE): a property of the network, N1 carrier
+    # capacity / N12 carrier capacity, used by the load-shift model to turn a
+    # sleeping N1 cell's PRB % into PRB % on its own coverage cell. 0 = no
+    # coverage-cell check; for_backend() fills it in for oCUDU.
+    coverage_capacity_ratio: float = 0.0
 
 
 DEFAULT_POLICY = Policy()
@@ -70,7 +76,26 @@ def check(policy: Policy) -> Policy:
             raise ValueError(f"policy {policy.name!r}: {key}={value} is outside [{lo}, {hi}]")
     if policy.prb_sleep_threshold_peak < policy.prb_sleep_threshold:
         raise ValueError(f"policy {policy.name!r}: prb_sleep_threshold_peak is below prb_sleep_threshold")
+    if policy.coverage_capacity_ratio < 0:
+        raise ValueError(f"policy {policy.name!r}: coverage_capacity_ratio must be ≥ 0 (0 = off)")
     return policy
+
+
+def for_backend(policy: Policy | None) -> Policy:
+    """The policy with coverage_capacity_ratio filled in for the RAN backend,
+    when it is 0 (off) and RAN_BACKEND=ocudu: there a sleeping N1 cell's users
+    move to its own sector's N12 cell (ocudu_rsg/traffic.py), so the ratio is
+    the topology's N1 / N12 DL capacity (4.0). Mock and VIAVI keep it off: the
+    mock spreads N12 load over the whole network, where a per-sector check
+    only blocks sleeps (tests/test_calibration.py). A ratio set in the policy
+    file is kept as it is."""
+    policy = policy or DEFAULT_POLICY
+    if policy.coverage_capacity_ratio > 0 or os.getenv("RAN_BACKEND", "").strip().lower() != "ocudu":
+        return policy
+    from ocudu_rsg.topology import load
+    layers = load().layers
+    ratio = float(layers["N1"]["dl_capacity_mbps"]) / float(layers["N12"]["dl_capacity_mbps"])
+    return replace(policy, coverage_capacity_ratio=round(ratio, 3))
 
 
 def load_policy(path: str | Path | None) -> Policy:
