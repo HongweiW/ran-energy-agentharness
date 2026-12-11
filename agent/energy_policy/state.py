@@ -36,7 +36,22 @@ COMPUTED = frozenset({
     "n1.capacity", "opt.capacity", "opt.saving_w",
     # per-cell forecast and policy (plan step 6): the cell's own forecast, the sector's users' throughput
     "cell.surge_imminent", "cell.surge_step", "cell.throughput_mbps", "net.sector_median_mbps",
+    # the exceptions (plan step 7): the harness's record of the run so far, and alarms on sleeping cells
+    "net.rollbacks", "net.repeat_rollbacks", "net.precheck_rejected", "net.forecast_confident",
+    "net.faults_on_sleeping", "net.new_faults_on_sleeping",
 })
+MAJOR_ALARMS = frozenset({"high", "critical"})     # severities that need a person on a sleeping cell
+
+
+def alarmed_asleep(faults: dict, asleep) -> set[int]:
+    """Sleeping cells with an active major alarm (net.new_faults_on_sleeping, the exception x.alarm_asleep)."""
+    return {c for c in asleep if (faults.get(c) or {}).get("active")
+            and str((faults.get(c) or {}).get("severity", "")).lower() in MAJOR_ALARMS}
+
+
+# the harness's record (agent/harness.py) -> input
+HARNESS_INPUTS = {"rollbacks": "net.rollbacks", "repeat_rollbacks": "net.repeat_rollbacks",
+                  "precheck_rejected": "net.precheck_rejected", "forecast_confident": "net.forecast_confident"}
 
 # per_site KPI key (experiments/common._compute_kpis) -> input
 KPI_INPUTS = {"n1_ues": "n1.ues", "n12_ues": "n12.ues", "n1_ul_prb": "n1.ul_prb", "n12_ul_prb": "n12.ul_prb",
@@ -63,6 +78,7 @@ class State:
     levers: dict[int, dict[str, str]] = field(default_factory=dict)
     # each cell's sector name (per_site key), for the overrides (plan step 6); {} when unknown
     names: dict[int, str] = field(default_factory=dict)
+    hour: float | None = None       # the step's local hour, for overrides with hours
 
     def get(self, cell: int | None, name: str) -> Any:
         src = self.net if name.startswith("net.") else self.cells.get(cell, {})
@@ -83,7 +99,7 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
                 n12_prb: dict[int, float] | None, enabled_tools, tool_data: dict[str, Any],
                 role_blocked: dict[str, list[int]] | None, throughput_mbps: float | None,
                 intent_mbps: float | None, kpi_cells: dict[int, dict] | None = None,
-                names: dict[int, str] | None = None,
+                names: dict[int, str] | None = None, harness: dict | None = None, hour: float | None = None,
                 service: dict[int, dict] | None = None) -> State:
     """The step's inputs. tool_data holds the answers of the enabled tools under
     their names (alarm_fault, interference, traffic_forecast, energy_pricing),
@@ -145,7 +161,14 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
     median = (sectors[len(sectors) // 2] if len(sectors) % 2 else
               (sectors[len(sectors) // 2 - 1] + sectors[len(sectors) // 2]) / 2) if sectors else throughput_mbps
     put(net, "net.sector_median_mbps", median, median is not None)
+    for key, name in HARNESS_INPUTS.items():
+        put(net, name, (harness or {}).get(key), (harness or {}).get(key) is not None)
+    put(net, "net.faults_on_sleeping", sum(1 for c in asleep if (faults.get(c) or {}).get("active")),
+        "alarm_fault" in on)
+    before = (harness or {}).get("alarms_asleep")
+    put(net, "net.new_faults_on_sleeping", len(alarmed_asleep(faults, asleep) - set(before or ())),
+        "alarm_fault" in on and before is not None)
     levers = {c: dict(k["n1_levers"]) for c, k in (kpi_cells or {}).items() if k and k.get("n1_levers")}
     return State(list(cell_ids), cells, net, dict(utilization), asleep, n12_prb,
                  {k: list(v) for k, v in (role_blocked or {}).items()}, "interference" in on, levers,
-                 dict(names or {}))
+                 dict(names or {}), hour)

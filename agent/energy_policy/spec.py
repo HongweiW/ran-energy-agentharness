@@ -131,6 +131,14 @@ class Override:
     enabled: bool
     doc: str
     source: str
+    hours: tuple | None = None      # (start, end) local hours, end exclusive; start > end wraps midnight
+
+    def applies_at(self, hour: float | None) -> bool:
+        """Inside the override's hours (always, when it has none or the hour is unknown)."""
+        if self.hours is None or hour is None:
+            return True
+        a, b = self.hours
+        return a <= hour < b if a <= b else (hour >= a or hour < b)
 
 
 @dataclass
@@ -158,6 +166,8 @@ class Spec:
     cl_restore: list = field(default_factory=list)
     # overrides/ (plan step 6): per-sector parameter values, in file order
     overrides: list = field(default_factory=list)
+    # exceptions (plan step 7): the triggers that hand a step to the Planner agent
+    exceptions: list = field(default_factory=list)
 
     # ── values ──────────────────────────────────────────────────────────────
     def defaults(self) -> dict[str, Any]:
@@ -175,15 +185,17 @@ class Spec:
             return [r for r in rules if r.group is None or values.get(r.group, self.params[r.group].value)]
         return replace(self, enter=on(self.enter), block=on(self.block), guards=on(self.guards),
                        exits=on(self.exits), cl_allow=on(self.cl_allow), cl_block=on(self.cl_block),
-                       cl_restore=on(self.cl_restore))
+                       cl_restore=on(self.cl_restore), exceptions=on(self.exceptions))
 
-    def cell_params(self, values: dict[str, Any], sector: str | None) -> dict[str, Any] | None:
+    def cell_params(self, values: dict[str, Any], sector: str | None,
+                    hour: float | None = None) -> dict[str, Any] | None:
         """The parameter values for one sector (its per_site key, e.g. gNB02/C2): `values` with every
         enabled override naming it applied in file order, an override with a group only while its
-        switch is on; None when none applies (the network's values hold)."""
+        switch is on, one with hours only inside them (hour: the step's local hour); None when none
+        applies (the network's values hold)."""
         out = None
         for o in self.overrides:
-            if (sector in o.sectors and o.enabled
+            if (sector in o.sectors and o.enabled and o.applies_at(hour)
                     and (o.group is None or values.get(o.group, self.params[o.group].value))):
                 out = {**(out or values), **o.params}
         return out
@@ -191,7 +203,7 @@ class Spec:
     def all_rules(self) -> tuple:
         """Every condition rule: carrier_sleep's, then capacity_levers'."""
         return (*self.enter, *self.block, *self.guards, *self.exits, *self.cl_allow, *self.cl_block,
-                *self.cl_restore)
+                *self.cl_restore, *self.exceptions)
 
     def groups(self) -> dict[str, list[str]]:
         """{switch parameter: [rule ids it switches]}."""
@@ -397,10 +409,10 @@ def load_spec(folder: str | Path | None = None) -> Spec:
         if scope not in SCOPES:
             errors.append(f"{where}: name must be <scope>.<name> with scope in {sorted(SCOPES)}")
         src = str((d or {}).get("source", ""))
-        if not (src in ("kpi", "intent", "catalog") or (src.startswith("tool:") and src[5:] in TOOLS)
+        if not (src in ("kpi", "intent", "catalog", "harness") or (src.startswith("tool:") and src[5:] in TOOLS)
                 or (src.startswith("dataset:") and src[8:] in DATASETS) or src == "lever"):
-            errors.append(f"{where}: source {src!r} must be kpi, intent, catalog, tool:<tool>, dataset:<dataset> "
-                          f"or lever (opt.* only)")
+            errors.append(f"{where}: source {src!r} must be kpi, intent, catalog, harness, tool:<tool>, "
+                          f"dataset:<dataset> or lever (opt.* only)")
         elif (src == "lever") != (scope == "opt"):
             errors.append(f"{where}: opt.* inputs, and only they, have source lever")
         if (d or {}).get("type") not in INPUT_TYPES:
@@ -505,6 +517,32 @@ def load_spec(folder: str | Path | None = None) -> Spec:
             if any(i.startswith("opt.") for i in r.expr.inputs):
                 errors.append(f"rules.yaml: {r.id} reads opt.*, which only capacity_levers.allow rules can")
 
+    # exceptions (plan step 7): network-wide triggers that hand a step to the Planner agent
+    ex_raw = rules_raw.get("exceptions") or {}
+    exceptions: list[Rule] = []
+    ex_group = ex_raw.get("group")
+    if ex_group is not None and (ex_group not in params or params[ex_group].kind != "bool"):
+        errors.append(f"rules.yaml: exceptions group {ex_group!r} must name a true/false parameter")
+    if set(ex_raw) - {"group", "rules"}:
+        errors.append(f"rules.yaml: exceptions has unknown keys {sorted(set(ex_raw) - {'group', 'rules'})}")
+    for d in ex_raw.get("rules") or []:
+        where = f"rules.yaml: exceptions {d.get('id')}"
+        unknown = set(d) - {"id", "when", "say", "doc"}
+        if unknown:
+            errors.append(f"{where}: unknown keys {sorted(unknown)}")
+        claim(d.get("id"), "exception", d.get("doc", ""), where)
+        try:
+            e = compile_expr(str(d.get("when", "")))
+            say = compile_say(" ".join(str(d["say"]).split())) if d.get("say") else None
+        except ExprError as ex:
+            errors.append(f"{where}: {ex}")
+            continue
+        refs_ok(e, where, set(derived), net_only=True)
+        for se in (say.exprs if say else ()):
+            refs_ok(se, f"{where} say", set(derived), net_only=True)
+        exceptions.append(Rule(d["id"], "exception", e, say, "", " ".join(str(d.get("doc", "")).split()),
+                               group=ex_group))
+
     together = []
     for d in cs.get("together") or []:
         claim(d.get("id"), "together", d.get("doc", ""), "rules.yaml: together")
@@ -566,7 +604,8 @@ def load_spec(folder: str | Path | None = None) -> Spec:
         raise PolicyError("\n".join(errors))
     spec = Spec(folder, raw, params, constraints, inputs, derived, sections["enter"], sections["block"],
                 sections["guards"], together, sections["exit"], stages, guardrails, levers, obj, ids,
-                cl_allow=cl["allow"], cl_block=cl["block"], cl_restore=cl["restore"], overrides=overrides)
+                cl_allow=cl["allow"], cl_block=cl["block"], cl_restore=cl["restore"], overrides=overrides,
+                exceptions=exceptions)
     spec.check_values(spec.defaults(), "parameters.yaml")
     for o in overrides:
         spec.check_values({**spec.defaults(), **o.params}, f"overrides/{o.source}")
@@ -582,6 +621,7 @@ def _overrides(folder: Path, params: dict, errors: list[str]) -> list[Override]:
         sectors: [gNB02/C2, gNB02/C3]     # per_site keys; one the backend does not have is ignored
         params: {prb_sleep_threshold: 5.0, surge_ratio: 1.2}
         group: per_cell                    # optional: only while this switch is on
+        hours: [7, 22]                     # optional: only from 07:00 to 22:00 ([22, 6] wraps midnight)
         enabled: true                      # optional, default true
     """
     out = []
@@ -592,7 +632,7 @@ def _overrides(folder: Path, params: dict, errors: list[str]) -> list[Override]:
         except yaml.YAMLError as e:
             errors.append(f"{where}: not valid YAML: {e}")
             continue
-        unknown = set(d) - {"name", "doc", "sectors", "params", "group", "enabled"}
+        unknown = set(d) - {"name", "doc", "sectors", "params", "group", "enabled", "hours"}
         if unknown:
             errors.append(f"{where}: unknown keys {sorted(unknown)}")
         sectors = d.get("sectors") or []
@@ -614,9 +654,15 @@ def _overrides(folder: Path, params: dict, errors: list[str]) -> list[Override]:
             errors.append(f"{where}: group {group!r} must name a true/false parameter in parameters.yaml")
         if not isinstance(d.get("enabled", True), bool):
             errors.append(f"{where}: enabled must be true or false")
+        hours = d.get("hours")
+        if hours is not None and not (isinstance(hours, list) and len(hours) == 2
+                                      and all(isinstance(h, (int, float)) and 0 <= h <= 24 for h in hours)
+                                      and hours[0] != hours[1]):
+            errors.append(f"{where}: hours must be [start, end], two different hours from 0 to 24")
+            hours = None
         out.append(Override(str(d.get("name") or path.stem), tuple(sectors if isinstance(sectors, list) else ()),
                             dict(vals), group, bool(d.get("enabled", True)), " ".join(str(d.get("doc", "")).split()),
-                            path.name))
+                            path.name, tuple(hours) if hours else None))
     return out
 
 

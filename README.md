@@ -128,6 +128,17 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
        --intent "5 Mbps" --policy policies/per_cell.yaml
    python -m experiments.ops_ab --conditions full_ops per_cell --profiles stadium_local
    python -m agent.energy_policy learn output/<run>        # propose overrides for troubled sectors
+
+   # The agentic layer: the solver decides normal steps with no LLM call; a step
+   # where an exception rule holds (QoS shortfall, rollback, new alarm on a
+   # sleeping cell, forecast miss) goes to the Planner agent with tools; sub-agents
+   # explain every step and investigate repeat rollbacks (off by default):
+   # policies/energy/README.md "Solver and exceptions"
+   USE_MOCK_RSG=1 python experiments/full_harness_vtzcycle.py --intent "5 Mbps" \
+       --policy policies/agentic.yaml --agents explainer,investigator
+   python -m agent.subagents.explainer output/<run>        # the day's NOC report
+   python -m agent.energy_policy author "keep downtown above 10 Mbit/s by day" --runs output/<run>
+   python -m eval.gate                 # prompts, policy and wiring, offline; --local adds the agent eval
    ```
 
 ### Local

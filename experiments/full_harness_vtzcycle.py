@@ -91,6 +91,7 @@ def run(
     ops=None,
     safety: SafetyConfig | None = None,
     planner_prompt: str | None = None,
+    agents: frozenset[str] | set[str] = frozenset(),
 ) -> list[dict]:
     """Run n_iterations 15-minute steps of the closed loop; return the log rows.
 
@@ -102,6 +103,7 @@ def run(
 
     ops / safety / planner_prompt: None means no ops layer, fail closed and
     the current Planner prompt (the CLI's --legacy passes the old ones).
+    agents: the sub-agents switched on (agent/subagents: explainer, investigator).
     """
     # llm / validator_llm let the policy tuner pass stand-ins instead of endpoints
     llm           = llm or get_llm(model)
@@ -121,6 +123,7 @@ def run(
         ops=ops,
         safety=safety,
         planner_system_prompt=planner_prompt,
+        agents=agents,
     )
 
     # midnight today (or the resumed run's); iterations advance virtually
@@ -195,6 +198,17 @@ def run(
     return summary
 
 
+SUBAGENTS = frozenset({"explainer", "investigator"})
+
+
+def parse_agents(text: str) -> frozenset[str]:
+    """--agents explainer,investigator -> the set; an unknown name stops the run."""
+    names = frozenset(n.strip() for n in (text or "").split(",") if n.strip())
+    if names - SUBAGENTS:
+        raise SystemExit(f"--agents: unknown {sorted(names - SUBAGENTS)}; known: {sorted(SUBAGENTS)}")
+    return names
+
+
 def main():
     """CLI: resolve tools/discovery/policy, name the condition, record
     run_config.json and run. The condition label encodes the variant
@@ -236,6 +250,10 @@ def main():
         "--legacy", action="store_true",
         help="Reproduce the runs made before 2026-12-11: no ops layer, --fallback permissive, "
              "Planner prompt planner.v1.",
+    )
+    parser.add_argument(
+        "--agents", default="",
+        help="Sub-agents to switch on, comma-separated (agent/subagents): explainer, investigator.",
     )
     add_resume_arg(parser)
     args, _ = parser.parse_known_args()
@@ -310,7 +328,7 @@ def main():
         args.validator_model, run_dir=run_dir,
         planner_model_id=planner_id, validator_model_id=validator_id, policy=policy,
         bindings=discovery.bindings if discovery is not None else None, resume=resume, ops=ops,
-        safety=safety, planner_prompt=planner_prompt)
+        safety=safety, planner_prompt=planner_prompt, agents=parse_agents(args.agents))
 
 
 if __name__ == "__main__":

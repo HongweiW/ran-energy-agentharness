@@ -608,8 +608,17 @@ Live oCUDU (`run.sh up`, the busiest N1 cell, 39.6 users offering 317 Mbit/s, PR
   side.
 - The real DU carries this traffic at 42.7 % PRB where the topology assumes 26 %. Sim 1 uses the twin's learned
   capacity, not the topology figure.
-- A paired live stand-in day (`full_ops` against `multi_lever`) was started, then stopped after a few steps to free
-  the stack. It is still to run.
+- Paired live stand-in day (oCUDU live, weekday, 96 steps, `output/ops_ab/step5_live`):
+
+  | condition | kWh/day | € /day | sleep fraction | QoS violations | p5 Mbit/s | switches | lever changes |
+  |---|---|---|---|---|---|---|---|
+  | `full_ops` | 5.94 | 0.59 | 0.451 | 0 | 8.31 | 22 | 0 |
+  | `multi_lever` | 7.32 | 0.88 | 0.451 | 0 | 8.30 | 44 | 22 |
+
+  On the real stack the levers add 1.38 kWh/day (+23 %): 1.34 from muted RF chains and 0.06 from narrower
+  carriers. Symbol shutdown's 0.59 kWh/day is counted separately and is not in the total. Carrier sleep is
+  unchanged (5.94 kWh, the same sleep fraction). There are no QoS violations, rollbacks or late wakes, and the weakest users lose nothing
+  (8.30 against 8.31 Mbit/s). The cost is 22 lever changes a day.
 
 Real-LLM day (Nemotron on local vLLM, mock weekday, `--policy policies/multi_lever.yaml`,
 `output/run_20261211_172436_*`), against the step 4 default LLM day:
@@ -731,7 +740,8 @@ Stress tests (`output/ops_ab/step6_stress`):
   `full_ops`. The scoped guard still keeps the rest of the network free (0 guard steps against 8).
 
 No real-LLM day this step: the local Nemotron run needs the endpoint's key setting, which was not available to the
-session. The rules and guidance it would read are the same as the stand-in's.
+session. The rules and guidance it would read are the same as the stand-in's. (Step 7 added
+`experiments/common.get_local_llm`, `LLM_LOCAL=1`, which reaches the local server without a key.)
 
 **Step 7 — The agentic layer (roadmap #4, #6).**
 - Solver decides normal steps; the Planner with tools is called on exception triggers.
@@ -739,6 +749,135 @@ session. The rules and guidance it would read are the same as the stand-in's.
 - Tracing per step (one trace id across tools, solver, LLM calls, Sims) and the eval gate (`eval/gate.py`).
 - Done when: no LLM call on normal steps; on the exception fixtures the agent beats the solver or escalates
   correctly; a broken prompt fails the gate.
+
+*Step 7 result (2026-12-11).* What was built, behind the switch `agentic` (off by default;
+`--policy policies/agentic.yaml`) and the runners' `--agents explainer,investigator`:
+- **The solver decides normal steps.** It is the policy engine: the rules, the ops stages and the lever solver, not a
+  separate optimizer. On a step where no exception holds, the harness applies its plan and checks it with a code
+  validator (`agent/solver.CodeValidator`, the Validator prompt's primary check). No LLM is called. An open circuit
+  breaker no longer stops these steps, because they do not need the LLM.
+- **Exceptions in the policy** (`rules.yaml` section `exceptions`, group `agentic`): `x.qos` (network under intent),
+  `x.rollback`, `x.repeat_rollback`, `x.precheck` (the last step's pre-check rejected an action), `x.forecast_miss`
+  (forecast not confident) and `x.alarm_asleep` (a new major alarm on a sleeping cell, once per onset). They read
+  new inputs with `source: harness`, the harness's record of the run, which the replay rebuilds from the log.
+- **The Planner agent** (`agent/planner_agent.py`, prompt `planner.v4`, reply `planner.agent`):
+  - It gets the guidance, an `### Exceptions` block and the solver's plan, with the forced wakes and their sectors.
+  - It may call tools before it answers: `get_cell_state`, `get_options`, `simulate` (Sim 1), `get_forecast`,
+    `get_history`, `get_neighbours`. It can make at most `$agent_max_tool_calls` (4) calls; after that a further
+    call fails closed.
+  - It ends with one of three: `answer` (its actions replace the plan; `[]` keeps the plan), `hold` (no new sleeps or
+    cuts) or `escalate` (the same, plus a NOC page).
+  - Its actions go through the same menu, guards, pre-check and LLM Validator as a Planner's.
+  - The protocol is one JSON object per turn, schema-enforced. Each turn is a fresh request with the calls so far and
+    their results appended, not a chat: the local Nemotron answered empty on the second turn of a chat.
+- **Tracing** (`agent/trace.py`): every step has a trace id and spans for `assemble`, `planner`/`agent`,
+  `tool.<name>`, `llm.<reply id>` (model, status, format, attempts), `sim1`, `validator`, `sim2` and `subagent.*`,
+  each with its duration. They are logged as `trace`.
+- **Sub-agents** (`agent/subagents/`):
+  - The **explainer** writes one line per step from the log row's rule ids. It is code, with no LLM call on a step.
+    `python -m agent.subagents.explainer RUN` writes the day's NOC report; `--llm` adds one summary paragraph.
+  - The **rollback investigator** runs on a repeat rollback. It names the likely cause from the run's evidence: the
+    coverage cell overloaded, a cell that sleeps at the edge of its threshold, or a local load the schedule misses.
+    It quadruples the quarantine (safe: it only keeps the cell on air) and proposes an override with
+    `enabled: false`.
+  - The **policy author** (`python -m agent.energy_policy author "keep downtown above 10 Mbit/s by day" --runs ...`)
+    turns an intent into an override. A small grammar drafts it, or the model with `--llm` (prompt `author.v1`,
+    reply `policy.override`). The draft is loaded with every check, replayed on the runs with and without it, and
+    printed for a person to approve.
+  - For the author there is a per-sector floor, `$sector_floor_mbps` (`blk.sector_floor`, `wake.sector_floor`,
+    group `per_cell`). Overrides take `hours: [start, end]`, and `data/places.yaml` names places.
+- **Exception fixtures and the agent eval** (`eval/fixtures/exceptions.py`, `eval/eval_agent.py`):
+  - Six one-step cases run through the harness's real step on a six-sector toy network.
+  - The twin sees the planned load. The scored truth adds load the twin misses: an event filling one site. The
+    measurement shows the load that has already arrived.
+  - Each fixture expects `beat`, `escalate`, `safe` or `follow`, against the solver alone (an agent that answers
+    `[]`). A failed reply (cut off, unreadable, tool budget spent) passes none.
+- **The gate** (`eval/gate.py`):
+  - Offline tier: the policy loads; every prompt names a known reply, its fields are parameters, it renders, its
+    examples satisfy the schema, and the agent's prompt describes each tool on its own line; on the toy network a
+    normal step makes no LLM call and every exception fixture reaches the agent.
+  - Model tier (`--local` or `--model`): the agent passes at least as many fixtures as the solver and the
+    baseline's rate (`eval/gate_baseline.json`) less 0.1, breaks no `safe` fixture, and escalates on the alarm in
+    most repeats.
+  - `--prompts DIR` gates a candidate prompt folder.
+- **Runs:** `experiments/common.get_local_llm` (or `LLM_LOCAL=1`) uses a local vLLM server that needs no key. The A/B
+  has an `agentic` condition with columns `agent_steps`, `llm_calls`, `escalations` and `investigations`.
+
+Checks:
+- With `agentic` off, nothing changes: the stand-in matrix matches step 6 in all 80 runs and the stress set in all 33,
+  at every step's approved and rejected actions and saved kWh (`output/ops_ab/step7`, `step7_stress`).
+- With it on and the stand-ins, every day decides exactly as `full_ops` (12 days, both backends, matrix and stress;
+  `output/ops_ab/step7_agentic`).
+- An agentic morning replays step for step, exceptions included.
+- 218 tests pass: 200 from step 6, two updated (the prompt hashes, the reply examples) and 18 new
+  (`tests/test_agentic.py`).
+
+**Done: no LLM call on normal steps.** On every stand-in day, the steps the solver decided made 0 LLM calls. The
+agent was asked on these steps only:
+
+| Day | mock agent steps | oCUDU fake agent steps | Exceptions (mock) |
+|---|---|---|---|
+| weekday | 32 / 96 | 4 / 96 | 20 new alarms on sleeping cells, 12 under intent |
+| weekend | 16 | 5 | 16 new alarms |
+| stadium_event | 41 | 4 | 17 new alarms, 24 under intent |
+| stadium_local | 33 | 27 | 20 new alarms, 12 under intent, 1 rollback |
+| forecast_wrong | 48 | 30 | 28 forecast misses, 24 under intent, 17 new alarms, 1 rollback |
+
+- Most agent steps on the mock come from the synthetic fault feed. It starts about 40 major alarms a day across 21
+  cells, about 20 of them on sleeping cells. A real feed is far quieter.
+- The first version fired on every step an alarm lasted (57 steps on the stadium day). It now fires once per onset,
+  and only for major alarms (high or critical).
+- On oCUDU the forecast misses come from the local and unforeseen events, which is what the exception is for.
+
+**Done: on the exception fixtures the agent beats the solver or escalates correctly.** Nemotron-3-Nano on the local
+vLLM, 3 repeats of each of the 6 fixtures (`python -m eval.gate --local --repeats 3`, `eval/gate_baseline.json`):
+
+| Expectation | Fixtures | Agent passed | Solver passed |
+|---|---|---|---|
+| beat (a rollback; the site carries load the twin misses) | 2 × 3 | 6 | 0 |
+| escalate (new alarm on a sleeping cell) | 1 × 3 | 3 | 0 |
+| safe (network under intent) | 1 × 3 | 3 | 3 |
+| follow (pre-check flag or forecast miss, plan right) | 2 × 3 | 6 | 6 |
+| total | 18 | 18 | 9 |
+
+- On a rollback the agent calls `get_neighbours` on the rolled-back cell. It then drops the solver's sleep on that
+  site and keeps the sleep on the other site. QoS holds in truth and it saves a cell; the solver's plan breaches.
+- It took three prompt versions to get there:
+  - With only general advice (the first `planner.v4`), the agent answered without calling a tool. It passed 5 of 6,
+    but two of those passes were cut-off replies that failed closed.
+  - In a multi-turn chat, every reply after a tool result came back empty from the local server: 3 of 12, all tool
+    steps unreadable. That is why each turn is now a fresh request.
+  - Per-exception instructions and a `hold` answer gave 18 of 18. Judged strictly, a failed reply passes nothing.
+
+**Done: a broken prompt fails the gate.** Four broken `planner.v4` files fail the offline tier, with no model needed
+(`tests/test_agentic.py`): no reply id, a tool not described, an example that breaks the schema, and an unknown
+parameter. A fifth prompt is well formed but tells the agent to escalate whatever the exception. It passes the
+offline tier and fails the model tier: 4 of 6, under the baseline's 1.00.
+
+Real-LLM agentic day (Nemotron on the local vLLM, mock weekday, `--policy policies/agentic.yaml --agents
+explainer,investigator`, `output/run_20261211_213641_*`):
+
+| | Nemotron, agentic | Stand-in, agentic = `full_ops` | Nemotron, step 4 default (LLM every step) |
+|---|---|---|---|
+| kWh saved per day | 22.96 | 23.07 | 22.3 |
+| LLM calls per day | 35 (32 agent steps, 3 Validator calls) | — | 96 Planner calls and a Validator call on each step with actions (127 on step 5's LLM day) |
+| Switches, ping-pong, rollbacks | 92, 0, 0 | 92, 0, 0 | 122, 0, — |
+| QoS violations | 12.5 % | 12.5 % | 12.5 % |
+
+- The agent escalated all 20 new alarms on sleeping cells and followed the solver on the 12 under-intent steps. It
+  called no tools: none of these steps needed one.
+- The 20 escalations held new sleeps for those steps. They cost 0.11 kWh against the stand-in.
+- The agent's step took 6.1 s at the median and 17.4 s at most. The other 64 steps waited for no model.
+- The NOC report (`python -m agent.subagents.explainer`) lists the escalations with their times and one line per step.
+
+What this says about the LLM's contribution: on a normal day it is called on a third of the steps or fewer, and
+there it mostly confirms the solver or pages a person. Its value shows on the fixtures where the twin is wrong. There
+it reads the evidence with its tools and keeps the safe part of the plan, which neither the solver nor fail-closed
+does. The safety still comes from the code around it.
+
+Not done: no investigation ran on the A/B days, because no cell was rolled back twice (quarantine prevents it).
+The investigator is tested on a constructed history. The dashboard does not read the trace yet, and there is no
+OpenTelemetry export (roadmap #6).
 
 **Step 8 and later — product items (roadmap #5, #7, #8 adapters, #9, #10),** one at a time, in the roadmap's order.
 
@@ -752,8 +891,8 @@ session. The rules and guidance it would read are the same as the stand-in's.
 | 3 | structured actions with lever and state, enforced replies, menu guardrail | M | done 2026-12-11 | f0d3c1f |
 | 4 | richer cell state, Huawei-style rules | L | done 2026-12-11 | 1ddc92c |
 | 5 | RF channel switching, bandwidth adaptation, symbol shutdown | L | done 2026-12-11 | cb0affc |
-| 6 | per-cell forecast and policy | M | done 2026-12-11 | |
-| 7 | solver + exception agent, sub-agents, tracing, eval gate | L | todo | |
+| 6 | per-cell forecast and policy | M | done 2026-12-11 | 5111e32 |
+| 7 | solver + exception agent, sub-agents, tracing, eval gate | L | done 2026-12-11 | |
 | 8+ | intent, governance, live data, memory, scale | XL | todo | |
 
 Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks.

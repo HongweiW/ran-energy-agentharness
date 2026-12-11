@@ -9,7 +9,11 @@ The replies the LLMs give, defined once: a JSON Schema per reply, and the reader
   validator.decision   validator.v1                     {"approved": [{"action", "cell_id"}],
                                                          "rejected": [{"action", "cell_id", "reason"}]}
   validator.levers     validator.v2                     the same, action "sleep" | "wake" | "set"
+  planner.agent        planner.v4 (the agent, $agentic)  {"tool": str, "cell_id": int, "actions": [lever actions],
+                                                         "reason": str}: one turn of agent/planner_agent.py
   discovery.selection  discovery.v1                     {"selected": [{"dataset": str, "reason": str}]}
+  policy.override      author.v1                        {"name", "sectors": [str], "params": [{"name", "value"}],
+                                                         "hours": [num], "doc", "unclear"}
   catalog.draft        catalog_draft.v1                 {"description": str, "concepts": [str], "columns": {str: str}}
 
 A prompt file names its reply in its header ("reply: planner.actions", agent/prompts), so the schema an
@@ -30,6 +34,7 @@ from agent.energy_policy import default_spec
 from agent.energy_policy.actions import normalize
 from agent.energy_policy.levers import lever_states
 from agent.llm_json import find_json, is_action_list, is_decision
+from agent.planner_agent import TOOLS as AGENT_TOOLS, is_agent_reply
 
 
 @dataclass(frozen=True)
@@ -87,6 +92,13 @@ REPLIES: dict[str, Reply] = {r.id: r for r in [
               "cell_id": _INT, "lever": {"type": "string", "enum": sorted(_LEVERS)},
               "state": {"type": "string", "enum": _STATES}, "reason": _STR})}}),
           _is_lever_reply),
+    Reply("planner.agent",
+          _obj({"tool": {"type": "string", "enum": list(AGENT_TOOLS)}, "cell_id": _INT,
+                "actions": {"type": "array", "items": _obj({
+                    "cell_id": _INT, "lever": {"type": "string", "enum": sorted(_LEVERS)},
+                    "state": {"type": "string", "enum": _STATES}, "reason": _STR})},
+                "reason": _STR}),
+          is_agent_reply),
     Reply("validator.decision",
           _obj({"approved": {"type": "array", "items": _obj({"action": _SHORT, "cell_id": _INT})},
                 "rejected": {"type": "array", "items": _obj({"action": _SHORT, "cell_id": _INT, "reason": _STR})}}),
@@ -98,6 +110,11 @@ REPLIES: dict[str, Reply] = {r.id: r for r in [
     Reply("discovery.selection",
           _obj({"selected": {"type": "array", "items": _obj({"dataset": _STR, "reason": _STR})}}),
           is_selection),
+    Reply("policy.override",
+          _obj({"name": _STR, "sectors": {"type": "array", "items": _STR},
+                "params": {"type": "array", "items": _obj({"name": _STR, "value": {"type": "number"}})},
+                "hours": {"type": "array", "items": {"type": "number"}}, "doc": _STR, "unclear": _STR}),
+          lambda v: isinstance(v, dict) and isinstance(v.get("sectors"), list) and "params" in v),
     Reply("catalog.draft",
           {"type": "object", "properties": {"description": _STR, "concepts": {"type": "array", "items": _STR},
                                             "columns": {"type": "object", "additionalProperties": _STR}},

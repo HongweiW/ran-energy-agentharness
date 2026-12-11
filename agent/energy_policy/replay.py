@@ -38,7 +38,8 @@ import pandas as pd
 
 FIELDS = ("sleep_candidates", "wake_candidates", "required_wake", "ops_forced_wake", "ops_held",
           "ops_wake_deferred", "lever_plan", "lever_reduced",     # these two: plan step 5, $multi_lever
-          "cell_surge")                                           # plan step 6, $per_cell
+          "cell_surge",                                           # plan step 6, $per_cell
+          "exceptions")                                           # plan step 7, $agentic
 
 
 def env_for_run(cfg: dict) -> dict[str, str]:
@@ -90,7 +91,7 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
     None for no ops layer, or "recorded" for the run's own. Returns the report dict."""
     from agent.context import assemble
     from agent.energy_policy import default_spec
-    from agent.energy_policy.state import full_carrier_load
+    from agent.energy_policy.state import alarmed_asleep, full_carrier_load
     from agent.ops import OpsLayer
     from agent.policy import for_backend
     from tools.energy_pricing import query as price_query
@@ -107,7 +108,7 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
     intent = float(str(cfg.get("intent", "5")).split()[0])
     layer = OpsLayer(ops_cfg, intent) if ops_cfg else None
     forecaster = None                    # the per-cell forecast ($per_cell, plan step 6), as the harness keeps it
-    if policy.per_cell:
+    if policy.per_cell or policy.agentic:
         from tools.traffic_prediction import CellForecaster
         forecaster = CellForecaster(band=policy.forecast_band, tol=policy.forecast_tol, window=policy.forecast_window)
 
@@ -115,6 +116,9 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
     totals = {k: [0, 0] for k in ("sleep_candidates", "wake_candidates", "ops_held")}   # logged, replayed
     examples: list[dict] = []
     compared = skipped = 0
+    rolled_before: set[int] = set()      # the harness's record for the exceptions ($agentic), from the log
+    precheck_last = 0
+    alarms_asleep: set[int] = set()
     for r in rows:
         pre = r.get("pre_kpis") or {}
         per_site = pre.get("per_site") or {}
@@ -132,11 +136,22 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
             layer.begin_step(r["iteration"], ts, pre, sleeping)
         if forecaster:
             forecaster.observe(ts, pre.get("ue_reports"))
+        record = None
+        if policy.agentic:
+            rolled = {int(c) for c in (r.get("ops") or {}).get("rollback") or {}}
+            record = {"rollbacks": len(rolled), "repeat_rollbacks": len(rolled & rolled_before),
+                      "precheck_rejected": precheck_last,
+                      "forecast_confident": forecaster.confident if forecaster else None,
+                      "alarms_asleep": set(alarms_asleep)}
+            rolled_before |= rolled
+        precheck_last = sum(1 for x in r.get("rejected_actions") or [] if x.get("rejected_by") == "verify.precheck")
         ctx, text = assemble(timestamp=ts, cell_ids=cell_ids, current_utilization=util,
                              enabled_tools=frozenset(r.get("tools_used") or []), sleeping_cell_ids=sleeping,
                              current_throughput_mbps=pre.get("avg_throughput_mbps"), intent_mbps=intent,
                              policy=policy, bindings=None, ops=layer, n12_prb=n12, spec=spec,
-                             kpi_cells=kpi_cells, forecaster=forecaster, names=dict(enumerate(keys)))
+                             kpi_cells=kpi_cells, forecaster=forecaster, names=dict(enumerate(keys)),
+                             harness=record)
+        alarms_asleep = alarmed_asleep(ctx.get("alarm_fault") or {}, sleeping)
         tb_log, tb_new = r.get("tool_blocks") or {}, ctx.get("tool_blocks") or {}
         if tb_log.get("role_blocked"):
             skipped += 1                 # certified datasets: not in the log, not replayed

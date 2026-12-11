@@ -37,12 +37,16 @@ SPEC = default_spec()
 EXAMPLES = {
     "planner.actions": [{"action": "sleep", "cell_id": 2, "reason": "low load"}],
     "planner.levers": {"actions": [{"cell_id": 2, "lever": "carrier_sleep", "state": "sleep", "reason": "x"}]},
+    "planner.agent": {"tool": "simulate", "cell_id": 0, "reason": "",
+                      "actions": [{"cell_id": 2, "lever": "carrier_sleep", "state": "sleep", "reason": "x"}]},
     "validator.decision": {"approved": [{"action": "sleep", "cell_id": 2}],
                            "rejected": [{"action": "sleep", "cell_id": 3, "reason": "fault"}]},
     "validator.levers": {"approved": [{"action": "set", "cell_id": 2}],
                          "rejected": [{"action": "sleep", "cell_id": 3, "reason": "fault"}]},
     "discovery.selection": {"selected": [{"dataset": "faults", "reason": "safety"}]},
     "catalog.draft": {"description": "d", "concepts": ["cell"], "columns": {"cell_id": "the cell"}},
+    "policy.override": {"name": "n", "sectors": ["S1/C1"], "params": [{"name": "sector_floor_mbps", "value": 10}],
+                        "hours": [7, 22], "doc": "d", "unclear": ""},
 }
 
 

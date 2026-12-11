@@ -1,0 +1,73 @@
+"""
+One trace per decision step (plan step 7): a trace id shared by everything the step does (the tools, the
+solver, the LLM calls, Sim 1 and Sim 2, the sub-agents), and a span per part with its duration and a few
+attributes.
+
+    with step_trace(iteration) as tr:          # agent/harness.py, once per step
+        with span("sim1", actions=3):
+            ...
+    row["trace"] = tr.as_dict()                # {"trace_id", "spans": [{"name", "ms", ...}]}
+
+span() outside a step trace does nothing, so the parts can be called alone (tests, the replay, the explainer
+web app). The trace id goes into the log row; an LLM call's span carries the prompt id, the reply format and
+the status, so a slow or failed call is found by its trace id.
+"""
+from __future__ import annotations
+
+import contextvars
+import time
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any, Iterator
+
+_CURRENT: contextvars.ContextVar["Trace | None"] = contextvars.ContextVar("agent_trace", default=None)
+
+
+@dataclass
+class Trace:
+    trace_id: str
+    step: int
+    spans: list[dict] = field(default_factory=list)
+    _t0: float = field(default_factory=time.perf_counter)
+
+    def as_dict(self) -> dict:
+        return {"trace_id": self.trace_id, "step": self.step,
+                "ms": round((time.perf_counter() - self._t0) * 1000, 1), "spans": list(self.spans)}
+
+    def count(self, prefix: str) -> int:
+        """Spans whose name starts with prefix (e.g. "llm." for the LLM calls)."""
+        return sum(1 for s in self.spans if s["name"].startswith(prefix))
+
+
+def current() -> Trace | None:
+    return _CURRENT.get()
+
+
+@contextmanager
+def step_trace(step: int, trace_id: str | None = None) -> Iterator[Trace]:
+    """The trace of one step; spans opened inside it are recorded on it."""
+    tr = Trace(trace_id or uuid.uuid4().hex[:16], step)
+    token = _CURRENT.set(tr)
+    try:
+        yield tr
+    finally:
+        _CURRENT.reset(token)
+
+
+@contextmanager
+def span(name: str, **attrs: Any) -> Iterator[dict]:
+    """A timed part of the current step. The yielded dict takes more attributes while the span runs
+    (e.g. the status of an LLM call). Nothing is recorded outside a step trace."""
+    tr = _CURRENT.get()
+    rec: dict = {"name": name, **attrs}
+    t0 = time.perf_counter()
+    try:
+        yield rec
+    except Exception as e:
+        rec["error"] = type(e).__name__
+        raise
+    finally:
+        if tr is not None:
+            rec["ms"] = round((time.perf_counter() - t0) * 1000, 1)
+            tr.spans.append(rec)

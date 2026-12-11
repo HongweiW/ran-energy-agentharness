@@ -84,7 +84,7 @@ def env_for(spec: Spec, state: State, params: dict[str, Any], cell: int | None =
 def cell_env(spec: Spec, state: State, params: dict[str, Any], cell: int, cache: dict) -> Env:
     """env_for one cell, with its sector's overrides (spec.cell_params): such a cell gets its own
     derived values, computed with its own parameters."""
-    own = spec.cell_params(params, state.names.get(cell)) if spec.overrides else None
+    own = spec.cell_params(params, state.names.get(cell), state.hour) if spec.overrides else None
     return env_for(spec, state, params, cell, cache) if own is None else env_for(spec, state, own, cell, {})
 
 
@@ -235,3 +235,15 @@ def evaluate_levers(spec: Spec, state: State, params: dict[str, Any]) -> LeverOu
     skipped = {k: sorted(set(v)) for k, v in skipped.items()}
     return LeverOutcome(current, allowed, not_met, blocked, restore, full_option(spec),
                         tuple(r.id for r in spec.cl_allow), skipped)
+
+
+def evaluate_exceptions(spec: Spec, state: State, params: dict[str, Any]) -> dict[str, str]:
+    """{exception rule id: its say text} for the exceptions that hold this step (plan step 7); {} while
+    their switch ($agentic) is off. A rule whose input is unavailable does not hold."""
+    spec = spec.active(params)
+    env = env_for(spec, state, params, None, {})
+    out = {}
+    for r in spec.exceptions:
+        if _holds(r, env):
+            out[r.id] = r.say.render(env) if r.say else r.id
+    return out

@@ -47,7 +47,7 @@ from agent.policy             import DEFAULT_POLICY, Policy
 from agent.roles              import blocked_cells
 from agent.energy_policy        import Spec, default_spec, params_for
 from agent.energy_policy.render import guidance_lines, lever_lines
-from agent.energy_policy.rules  import evaluate, evaluate_levers
+from agent.energy_policy.rules  import evaluate, evaluate_exceptions, evaluate_levers
 from agent.energy_policy.solver import solve as solve_levers
 from agent.energy_policy.state  import build_state
 
@@ -60,6 +60,12 @@ ALL_TOOLS = frozenset([
     "interference",
     "energy_pricing",
 ])
+
+
+def _hour(timestamp) -> float:
+    """The step's local hour (13.25 at 13:15), for the overrides with hours."""
+    t = pd.Timestamp(timestamp)
+    return t.hour + t.minute / 60
 
 
 def assemble(
@@ -78,6 +84,7 @@ def assemble(
     kpi_cells: dict[int, dict] | None = None,
     forecaster=None,
     names: dict[int, str] | None = None,
+    harness: dict | None = None,
 ) -> tuple[dict[str, Any], str]:
     """
     Build the tool context for one cycle.
@@ -232,7 +239,8 @@ def assemble(
         spec = spec or default_spec()
         params = params_for(policy, spec=spec)
         if params.get("per_cell") and forecaster is not None and "traffic_forecast" in enabled_tools:
-            own = {c: spec.cell_params(params, (names or {}).get(c)) for c in cell_ids} if spec.overrides else {}
+            own = ({c: spec.cell_params(params, (names or {}).get(c), _hour(timestamp)) for c in cell_ids}
+                   if spec.overrides else {})
             by_cell = {c: float(p["surge_ratio"]) for c, p in own.items() if p and "surge_ratio" in p}
             ctx["cell_forecast"] = forecaster.query(timestamp, cell_ids, horizon=3, surge_ratio=policy.surge_ratio,
                                                     surge_ratio_by_cell=by_cell)
@@ -260,8 +268,14 @@ def assemble(
                             sleeping=sleeping_cell_ids, n12_prb=n12_prb, enabled_tools=enabled_tools,
                             tool_data=ctx, role_blocked=role_blocked if bindings else None,
                             throughput_mbps=current_throughput_mbps, intent_mbps=intent_mbps,
-                            kpi_cells=kpi_cells, service=service, names=names)
+                            kpi_cells=kpi_cells, service=service, names=names, harness=harness,
+                            hour=_hour(timestamp))
         out = evaluate(spec, state, params)
+        # The exceptions (plan step 7, $agentic): a step where one holds goes to the Planner agent
+        exceptions = evaluate_exceptions(spec, state, params)
+        if params.get("agentic"):
+            ctx["exceptions"] = exceptions
+            ctx["policy_state"] = state     # the agent's tools read the cells from it
         sleep_candidates, wake_candidates = out.candidates, out.planned_wake
         ctx["sleep_candidates"] = sleep_candidates
 
@@ -342,6 +356,7 @@ def assemble(
             **({"ops_held": sorted(shaped.held), "ops_forced_wake": sorted(shaped.forced_wake),
                 "ops_wake_deferred": shaped.wake_deferred} if shaped else {}),
             "rule_hits":            hits,
+            **({"exceptions": sorted(exceptions)} if params.get("agentic") else {}),
             # rules that could not be checked for want of data (the backend does not measure the input)
             **({"rule_skipped": {**out.skipped, **(lever_out.skipped if lever_out else {})}}
                if out.skipped or (lever_out and lever_out.skipped) else {}),
@@ -353,6 +368,8 @@ def assemble(
 
         lines += guidance_lines(spec, out, state, params, sleep=sleep_candidates, wake=wake_candidates,
                                 required=required_wake, shaped=shaped)
+        if params.get("agentic") and exceptions:
+            lines[-1:-1] = ["### Exceptions", *(f"  {rid}: {say}" for rid, say in exceptions.items()), ""]
         if lever_out is not None:
             lines[-1:-1] = lever_lines(spec, lever_out, lever_plan, state, params)
 

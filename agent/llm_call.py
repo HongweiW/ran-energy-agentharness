@@ -128,6 +128,17 @@ def _cut_off(exc: Exception) -> str | None:
 
 def call(llm, messages: list[dict], *, reply: str | None = None, timeout_s: float | None = None,
          retries: int | None = None, backoff_s: float = 1.0) -> LLMReply:
+    """_call in a span of the step's trace (agent/trace.py): llm.<reply id>, with the model, the
+    status, the format and the attempts."""
+    from agent.trace import span
+    with span(f"llm.{reply or 'text'}", model=str(getattr(llm, "model_name", "") or type(llm).__name__)) as sp:
+        out = _call(llm, messages, reply=reply, timeout_s=timeout_s, retries=retries, backoff_s=backoff_s)
+        sp.update(status=out.status, format=out.format, attempts=out.attempts)
+        return out
+
+
+def _call(llm, messages: list[dict], *, reply: str | None = None, timeout_s: float | None = None,
+          retries: int | None = None, backoff_s: float = 1.0) -> LLMReply:
     """Invoke llm on messages within timeout_s, retrying errors (not timeouts).
 
     reply: the id of the expected reply (agent/replies.py), whose schema the

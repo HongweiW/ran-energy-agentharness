@@ -151,6 +151,10 @@ kWh reward now ranks `full_ops` above `full` in every case (mock weekday 0.43 vs
    71–83 of 96 steps) and the Validator never rejected. The value of the agentic part is in explaining and handling
    the exceptions; the safety comes from the code around it. That is the commercial architecture, and the demo should
    say so.
+   *Built in plan step 7 (`agentic`):* the solver now decides normal steps with no LLM call. The Planner agent with
+   tools is asked only when an exception rule holds: 32 of 96 steps on the mock weekday, 35 LLM calls against
+   about 127. On exception fixtures where the twin misses a site's load, it keeps the safe part of the plan where
+   the solver breaches (18 of 18 against 9 of 18, Nemotron-3-Nano), and it escalates new alarms on sleeping cells.
 
 ## 5. Assumptions and limits
 

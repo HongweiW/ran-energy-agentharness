@@ -105,6 +105,13 @@ carrier_sleep:
       doc: >-
         The sector's users are already under intent × $throughput_headroom: the network guard, for one
         sector. Its capacity cell stays on air while the rest of the network may sleep.
+    - id: blk.sector_floor
+      when: $sector_floor_mbps > 0 and cell.throughput_mbps < $sector_floor_mbps
+      group: per_cell
+      label: sector under its own floor
+      doc: >-
+        The sector has a floor of its own ($sector_floor_mbps, set per sector by an override, e.g. one the
+        policy author wrote from "keep downtown above 10 Mbit/s by day") and its users are under it.
     - id: blk.load_shift
       when: not cell.load_shift_safe
       label: load shift
@@ -183,6 +190,11 @@ carrier_sleep:
       as: planned
       group: per_cell
       say: Sleeping, surge forecast for this cell
+    - id: wake.sector_floor
+      when: cell.asleep and $sector_floor_mbps > 0 and cell.throughput_mbps < $sector_floor_mbps
+      as: planned
+      group: per_cell
+      say: "Sleeping, sector under its own floor ({$sector_floor_mbps:g} Mbit/s)"
     - id: wake.certified
       when: cell.asleep and cell.must_be_on_air
       as: required
@@ -252,6 +264,40 @@ capacity_levers:
     - id: cl.restore_qos
       when: n1.capacity < 1 and net.throughput_mbps < net.intent_mbps
       say: throughput below intent
+
+# Exceptions (group agentic; plan step 7): with $agentic on, the solver's plan
+# is applied without an LLM call on a normal step; a step where one of these
+# holds goes to the Planner agent with tools, and to the LLM Validator. They
+# read only net.* inputs and parameters.
+exceptions:
+  group: agentic
+  rules:
+    - id: x.qos
+      when: net.throughput_mbps < net.intent_mbps
+      say: "users at {net.throughput_mbps:.2f} Mbit/s, under the intent"
+      doc: The network is under intent. The solver can only wake; whether to wake, where, or hold is a judgement.
+    - id: x.rollback
+      when: net.rollbacks > 0
+      say: "{net.rollbacks} cell(s) rolled back this step"
+      doc: A sleep the pre-check passed breached its sector. Something the twin did not see.
+    - id: x.repeat_rollback
+      when: net.repeat_rollbacks > 0
+      say: "{net.repeat_rollbacks} cell(s) rolled back again"
+      doc: The same cell breached twice. The rollback investigator looks at it; the agent decides what to do now.
+    - id: x.precheck
+      when: net.precheck_rejected > 0
+      say: "the pre-check rejected {net.precheck_rejected} action(s) at the last step"
+      doc: The plan and the twin disagreed at the last step.
+    - id: x.forecast_miss
+      when: not net.forecast_confident
+      say: the forecast missed the measured load recently
+      doc: The schedule the plan relies on is wrong today. Deep sleep is already refused; the rest needs judgement.
+    - id: x.alarm_asleep
+      when: net.new_faults_on_sleeping > 0
+      say: "a new major alarm on {net.new_faults_on_sleeping} sleeping cell(s)"
+      doc: >-
+        A sleeping cell has a new active alarm; waking it may not bring it back. Escalate or wake its neighbours.
+        Once per onset: an alarm that lasts is the NOC's after the first step.
 
 # The operations layer (agent/ops.py), after the rules, in this order. Off
 # for a run with --ops none. A stage can be switched off here or with --ops,

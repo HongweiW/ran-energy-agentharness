@@ -173,6 +173,7 @@ PROMPT_HASHES = {   # the text each id sends with the default parameters; a new 
     "catalog_draft.v1": "5e20dc862cad", "discovery.v1": "c284068879de", "planner.blueprint": "1e5c7f1bf0d0",
     "planner.v1": "b612590de444", "planner.v2": "ff0ae83bfe7d", "validator.v1": "cd6efb60abb4",
     "planner.v3": "a527bf716d55", "validator.v2": "dd60483cc549",    # the capacity levers (plan step 5)
+    "planner.v4": "6426e96cfabe", "author.v1": "2a5d1d7d798c",              # the agentic layer (plan step 7)
 }
 
 

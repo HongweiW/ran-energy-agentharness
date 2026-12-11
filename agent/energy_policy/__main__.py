@@ -83,7 +83,7 @@ def _summary(spec: Spec) -> str:
     return (f"{len(spec.params)} parameters ({n_tune} tunable), {len(spec.inputs)} inputs, "
             f"rules: {len(spec.enter)} enter, {len(spec.block)} block, {len(spec.guards)} guards, "
             f"{len(spec.together)} together, {len(spec.exits)} exit; capacity_levers: {len(spec.cl_allow)} allow, "
-            f"{len(spec.cl_block)} block, {len(spec.cl_restore)} restore; stages: {stages}; "
+            f"{len(spec.cl_block)} block, {len(spec.cl_restore)} restore; exceptions: {len(spec.exceptions)}; stages: {stages}; "
             f"levers: {', '.join(spec.levers)}; objective: {spec.objective['objective']}")
 
 
@@ -303,7 +303,38 @@ def main(argv: list[str] | None = None) -> int:
     lr.add_argument("runs", nargs="+")
     lr.add_argument("--min-events", type=int, default=2)
     lr.add_argument("--out", default=None, help="write the proposal here (default: print it)")
+    au = sub.add_parser("author", help="turn an intent in words into an override, checked and replayed")
+    au.add_argument("intent", help='e.g. "keep downtown above 10 Mbit/s by day"')
+    au.add_argument("--runs", nargs="*", default=[], help="recorded runs to replay the proposal on")
+    au.add_argument("--llm", action="store_true", help="draft with the LLM (author.v1) instead of the grammar")
+    au.add_argument("--out", default=None, help="write the proposal (enabled: false) here")
     args = ap.parse_args(argv)
+
+    if args.cmd == "author":
+        from agent.subagents.author import author
+        llm = None
+        if args.llm:
+            from experiments.common import get_llm
+            llm = get_llm()
+        res = author(args.intent, args.runs, llm)
+        if "override" not in res:
+            print(f"not expressible ({res['drafter']}): {res.get('unclear')}")
+            return 1
+        text = ("# Proposed by python -m agent.energy_policy author; review, move to "
+                "policies/energy/overrides/ and set enabled: true\n"
+                + yaml.safe_dump(res["override"], sort_keys=False, allow_unicode=True))
+        print(text)
+        if res.get("unclear"):
+            print(f"not expressed: {res['unclear']}")
+        if res.get("errors"):
+            print("REFUSED by the policy checks:\n  " + "\n  ".join(res["errors"]))
+            return 1
+        for r in res.get("replay") or []:
+            print(f"replay {r['run']}: sleep candidates {r['sleep_candidates'][0]} -> {r['sleep_candidates'][1]}, "
+                  f"wakes {r['wake_candidates'][0]} -> {r['wake_candidates'][1]} (cell-steps, per_cell on)")
+        if args.out:
+            Path(args.out).write_text(text)
+        return 0
 
     if args.cmd == "learn":
         proposal = learn(args.runs, args.min_events)

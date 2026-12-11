@@ -223,3 +223,15 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def agentic_counts(rows: list[dict]) -> dict:
+    """The agentic layer's day (plan step 7): steps the agent decided (an exception held), LLM calls (the
+    trace's llm.* spans), escalations to the NOC, rollback investigations."""
+    return {
+        "agent_steps": sum(1 for r in rows if r.get("mode") == "agent"),
+        "llm_calls": sum(1 for r in rows for sp in (r.get("trace") or {}).get("spans", [])
+                         if sp["name"].startswith("llm.")),
+        "escalations": sum(1 for r in rows if (r.get("agent") or {}).get("escalate")),
+        "investigations": sum(len((r.get("investigation") or {}).get("cells", [])) for r in rows),
+    }

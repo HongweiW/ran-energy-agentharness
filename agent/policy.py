@@ -72,6 +72,10 @@ class Policy:
     forecast_band: float = _P["forecast_band"]
     forecast_tol: float = _P["forecast_tol"]
     forecast_window: int = _P["forecast_window"]
+    sector_floor_mbps: float = _P["sector_floor_mbps"]
+    # the agentic layer (plan step 7): the solver decides normal steps, the Planner agent the exceptions
+    agentic: bool = _P["agentic"]
+    agent_max_tool_calls: int = _P["agent_max_tool_calls"]
 
 
 DEFAULT_POLICY = Policy()

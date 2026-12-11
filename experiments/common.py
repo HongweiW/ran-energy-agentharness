@@ -70,7 +70,10 @@ def get_llm(model: str | None = None, api_base: str | None = None,
     keeps runs close to repeatable. LLM_MAX_TOKENS (default 4096) caps the
     reply: a reasoning model that thinks in the content needs more.
 
-    timeout: seconds per request (default LLM_TIMEOUT or 120); reasoning models can need more."""
+    timeout: seconds per request (default LLM_TIMEOUT or 120); reasoning models can need more.
+    LLM_LOCAL=1 in the environment: get_local_llm instead (a local server that needs no key)."""
+    if os.getenv("LLM_LOCAL", "").strip() == "1":
+        return get_local_llm(model, api_base, timeout)
     load_dotenv(find_dotenv(), override=True)
     auth_mode = os.getenv("AUTH_MODE", "jwt").strip().lower()
 
@@ -102,6 +105,22 @@ def get_llm(model: str | None = None, api_base: str | None = None,
     )
 
 
+def get_local_llm(model: str | None = None, api_base: str | None = None,
+                  timeout: float | None = None) -> ChatOpenAI:
+    """A local vLLM server that needs no key (MWC27 scripts/llm.sh: Nemotron at http://localhost:8000/v1),
+    whatever .env says: model None takes the first model the server lists. The same settings as
+    get_llm otherwise."""
+    import json as _json
+    import urllib.request
+    base = (api_base or os.getenv("LOCAL_LLM_URL", "") or "http://localhost:8000/v1").rstrip("/")
+    if not model:
+        with urllib.request.urlopen(f"{base}/models", timeout=5) as r:
+            model = _json.load(r)["data"][0]["id"]
+    return ChatOpenAI(model=model, openai_api_key="EMPTY", openai_api_base=base, temperature=0.1,
+                      max_tokens=int(os.getenv("LLM_MAX_TOKENS", "4096")),
+                      request_timeout=timeout or float(os.getenv("LLM_TIMEOUT", "120")))
+
+
 def get_validator_llm(model: str | None = None, api_base: str | None = None) -> ChatOpenAI | None:
     """Return a separate LLM for the Validator, or None if no validator config is set.
 
@@ -112,8 +131,8 @@ def get_validator_llm(model: str | None = None, api_base: str | None = None) -> 
     load_dotenv(find_dotenv(), override=True)
     resolved_model    = (model    or os.getenv("VALIDATOR_MODEL",   "")).strip()
     resolved_api_base = (api_base or os.getenv("VALIDATOR_API_URL", "")).strip()
-    if not resolved_model:
-        return None
+    if not resolved_model or (os.getenv("LLM_LOCAL", "").strip() == "1" and not model):
+        return None             # LLM_LOCAL: the Validator uses the Planner's local model unless named
     return get_llm(model=resolved_model, api_base=resolved_api_base or None)
 
 

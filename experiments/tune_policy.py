@@ -44,6 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from agent.solver import CodeValidator  # noqa: E402
 from agent.policy import DEFAULT_POLICY, POLICIES_DIR, SEARCH_SPACE, Policy, check, save_policy, tunable_params  # noqa: E402
 from experiments.common import OUTPUT_DIR, connect_scenario  # noqa: E402
 from experiments.reward import QOS_WEIGHT, SWITCH_WEIGHT, episode_metrics  # noqa: E402
@@ -65,25 +66,15 @@ class FallbackPlanner:
         return _Reply("[]")
 
 
-class RuleValidator:
-    """Validator stand-in: the prompt's primary check as code. Rejects every
-    sleep action, and every capacity cut (a lever action that reduces
-    capacity, plan step 5), when the Sim 1 throughput is below the intent.
+class RuleValidator(CodeValidator):
+    """Validator stand-in: the prompt's primary check as code (agent/solver.CodeValidator, which the
+    agentic layer uses on normal steps). Rejects every sleep action, and every capacity cut (a lever
+    action that reduces capacity, plan step 5), when the Sim 1 throughput is below the intent.
 
     A code validator: agent/validator.validate calls decide() with the data
     (agent/validator.ValidatorInput), not with the prompt, so a change to the
     prompt's layout cannot break it."""
     model_name = "rule-validator"
-
-    def decide(self, inp) -> dict:
-        """The decision on inp: every sleep and capacity cut rejected when the Sim 1
-        throughput, to the 2 decimals the Validator's prompt shows, is below the intent."""
-        tp = float(f"{inp.sim_kpis['avg_throughput_mbps']:.2f}")
-        rejected = [
-            {"action": a["action"], "cell_id": a["cell_id"], "reason": "Sim 1 throughput below intent"}
-            for a in inp.actions if a["action"] == "sleep" or a.get("reduces_capacity")
-        ] if tp < inp.intent_mbps else []
-        return {"approved": [], "rejected": rejected}
 
 
 def evaluate(policy: Policy, intents: list[float], iterations: int, objective: str,

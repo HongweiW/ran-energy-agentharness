@@ -54,6 +54,8 @@ def main() -> None:
     p.add_argument("--policy", default=None,
                    help="policy YAML for the full conditions (e.g. policies/user_aware.yaml); "
                         "full_tuned defaults to policies/tuned_calibrated.yaml")
+    p.add_argument("--agents", default="",
+                   help="sub-agents to switch on, comma-separated: explainer, investigator (plan step 7)")
     p.add_argument("--pace", type=float, default=0.0,
                    help="seconds to wait after each logged step, so a fast run can be watched live")
     a = p.parse_args()
@@ -102,7 +104,7 @@ def main() -> None:
     else:
         from agent.ops import config_dict, load_ops
         from agent.policy import load_policy
-        from experiments.full_harness_vtzcycle import run
+        from experiments.full_harness_vtzcycle import parse_agents, run
         policy_path = a.policy or ("policies/tuned_calibrated.yaml" if a.condition == "full_tuned" else None)
         policy = load_policy(str(PROJECT_ROOT / policy_path) if policy_path else None)
         kwargs = {}
@@ -112,10 +114,13 @@ def main() -> None:
             config.update(planner="FallbackPlanner", validator="RuleValidator")
         ops = load_ops(a.ops or PROJECT_ROOT / "policies" / "ops_commercial.yaml") \
             if a.condition == "full_ops" else None
+        agents = parse_agents(a.agents)
         save_run_config(run_dir, {**config, "policy": policy_path or "default",
-                                  **({"ops": config_dict(ops)} if ops else {})})
+                                  **({"ops": config_dict(ops)} if ops else {}),
+                                  **({"agents": sorted(agents)} if agents else {})})
         run(scenario, a.intent, a.iterations, condition_name=a.condition, run_dir=run_dir,
-            planner_model_id=model, validator_model_id=model, policy=policy, verbose=False, ops=ops, **kwargs)
+            planner_model_id=model, validator_model_id=model, policy=policy, verbose=False, ops=ops,
+            agents=agents, **kwargs)
     print(f"✓ Results saved to {run_dir}", flush=True)
 
 

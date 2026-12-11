@@ -70,8 +70,11 @@ from agent.llm_call  import FAILED, status_of
 from agent.safety    import CircuitBreaker, SafetyConfig
 from agent.energy_policy import default_spec, params_for
 from agent.energy_policy.actions import Menu, make, rejected as rejected_action, as_cell_id
-from agent.energy_policy.state import full_carrier_load
+from agent.energy_policy.state import alarmed_asleep, full_carrier_load
 from agent.prompts   import prompt_hash, render, reply_of
+from agent.planner_agent import AgentTools, run_agent, solver_plan_text
+from agent.solver    import CodeValidator
+from agent.trace     import span, step_trace
 from tools.energy_pricing import query as energy_pricing_query
 from tools.interference   import joint_check as interference_joint_check
 
@@ -132,6 +135,12 @@ class IterationResult:
     rejected_rules:     dict = field(default_factory=dict)   # rejected cell -> rule id
     planner_format:     str = ""     # json_schema | text: how the reply was asked for (agent/llm_call.py)
     validator_format:   str = ""     # json_schema | text | code (a code validator's decide())
+    # the agentic layer (plan step 7)
+    mode:               str = ""     # llm (before step 7) | solver (normal step, no LLM) | agent (an exception)
+    exceptions:         dict = field(default_factory=dict)   # exception rule id -> its text
+    agent:              dict = field(default_factory=dict)   # tool calls, escalation, turns
+    trace:              dict = field(default_factory=dict)   # agent/trace.py: trace id and spans
+    subagents:          dict = field(default_factory=dict)   # explainer line, investigation (agent/subagents)
 
     def to_dict(self) -> dict:
         """JSON-safe log row. Keys are read by the analysis notebook and
@@ -171,6 +180,11 @@ class IterationResult:
             "validator_format":     self.validator_format,
             "fallback_mode":        self.fallback_mode,
             **({"ops": self.ops} if self.ops else {}),
+            **({"mode": self.mode} if self.mode else {}),
+            **({"exceptions": self.exceptions} if self.exceptions else {}),
+            **({"agent": self.agent} if self.agent else {}),
+            **({"trace": self.trace} if self.trace else {}),
+            **(self.subagents or {}),
         }
 
 
@@ -215,6 +229,7 @@ class AgentHarness:
         bindings: dict[str, dict] | None = None,
         ops: OpsConfig | None = None,
         safety: SafetyConfig | None = None,
+        agents: frozenset[str] | set[str] = frozenset(),
     ):
         """Wire the loop together.
 
@@ -233,6 +248,8 @@ class AgentHarness:
         loop without it.
         safety: how LLM failures are handled (agent/safety.py); None is
         fail-closed with the default breaker.
+        agents: the sub-agents switched on (agent/subagents: "explainer",
+        "investigator"); the policy author runs offline.
         """
         self.llm                    = llm
         self.validator_llm          = validator_llm or llm
@@ -251,9 +268,10 @@ class AgentHarness:
         # system prompts rendered with them (agent/prompts)
         self.spec                   = default_spec()
         self.params                 = params_for(self.policy, ops, self.spec)
-        # The per-cell forecast ($per_cell, plan step 6): one per run, it tracks its own error
+        # The per-cell forecast ($per_cell, plan step 6): one per run, it tracks its own error.
+        # The agentic layer ($agentic) reads its confidence (the exception x.forecast_miss).
         self.cell_forecaster = None
-        if self.params.get("per_cell"):
+        if self.params.get("per_cell") or self.params.get("agentic"):
             from tools.traffic_prediction import CellForecaster
             self.cell_forecaster = CellForecaster(band=float(self.params["forecast_band"]),
                                                   tol=float(self.params["forecast_tol"]),
@@ -270,11 +288,29 @@ class AgentHarness:
         # The replies the prompts ask for (agent/replies.py), enforced where the endpoint can
         self.planner_reply          = None if self.planner_prompt_id == "custom" else reply_of(self.planner_prompt_id)
         self.validator_reply        = reply_of(self.validator_prompt_id)
-        self.prompt_hash            = prompt_hash(self.planner_text + "\n\n" + self.validator_text)
+        # The agentic layer (plan step 7): the solver and a code validator on normal steps, the Planner
+        # agent (planner.v4, with tools) and the LLM Validator on the steps an exception rule holds
+        self.agentic                = bool(self.params.get("agentic"))
+        self.code_validator         = CodeValidator()
+        self.agent_text             = render("planner.v4", self.params) if self.agentic else ""
+        self.agents                 = frozenset(agents or ())
+        self._rolled_back: set[int] = set()     # every cell rolled back so far in this run
+        self._precheck_last         = 0         # actions the ops pre-check rejected at the last step
+        self._alarms_asleep: set[int] = set()   # sleeping cells with an alarm at the last step
+        self.prompt_hash            = prompt_hash(self.planner_text + "\n\n" + self.validator_text
+                                                  + ("\n\n" + self.agent_text if self.agentic else ""))
         self.policy_hash            = self.spec.hash({"params": self.params, "policy": self.policy.name,
                                                       "ops": asdict(ops) if ops else None})
 
-    def run_iteration(
+    def run_iteration(self, iteration: int, timestamp: pd.Timestamp, *args, **kwargs) -> IterationResult:
+        """One decision cycle (_step, its arguments below), inside a trace of its own (agent/trace.py):
+        one trace id across the tools, the solver, the LLM calls and the Sims, logged with the step."""
+        with step_trace(iteration) as tr:
+            result = self._step(iteration, timestamp, *args, **kwargs)
+        result.trace = tr.as_dict()
+        return result
+
+    def _step(
         self,
         iteration: int,
         timestamp: pd.Timestamp,
@@ -300,6 +336,11 @@ class AgentHarness:
         Side effects: up to two simulator calls (Sim 1, Sim 2) and up to two
         LLM calls. Returns the IterationResult; post_kpis is the Sim 2 KPI
         dict, or {} when nothing was approved.
+
+        With $agentic on (plan step 7) a step where no exception rule holds
+        makes no LLM call: the solver's plan, a code validator. A step where
+        one holds goes to the Planner agent (more LLM calls, one per tool
+        turn; the agent's simulate tool calls Sim 1) and the LLM Validator.
         """
         t_start = time.time()
 
@@ -317,46 +358,91 @@ class AgentHarness:
             current_utilization = full_carrier_load(current_utilization, kpi_cells)
         if self.cell_forecaster is not None:
             self.cell_forecaster.observe(timestamp, (pre_kpis or {}).get("ue_reports"))
+        if self.params.get("per_cell"):
             # The reactive QoS wakes, scoped ($per_cell): when the shortfall is local (the median
             # sector meets the intent), only the sleeping cells of the slow sectors
             static_wake_candidates = scope_qos_wakes(static_wake_candidates, kpi_cells, intent_mbps)
 
-        # Step 1 — assemble tool context
-        tool_ctx, tool_block = assemble(
-            timestamp=timestamp,
-            cell_ids=cell_ids,
-            current_utilization=current_utilization,
-            enabled_tools=self.enabled_tools,
-            sleeping_cell_ids=sleeping_cell_ids,
-            current_throughput_mbps=current_throughput_mbps,
-            intent_mbps=intent_mbps,
-            policy=self.policy,
-            bindings=self.bindings,
-            ops=self.ops,
-            n12_prb=n12,
-            kpi_cells=kpi_cells,
-            forecaster=self.cell_forecaster,
-            names=names,
-        )
+        # The harness's record of the run so far, for the exception rules ($agentic): this step's
+        # rollbacks, the cells rolled back before, the last step's pre-check, the forecast's tracking
+        record, subagents = None, {}
+        if self.agentic:
+            rolled = set(self.ops.rollback) if self.ops else set()
+            repeat = sorted(rolled & self._rolled_back)
+            self._rolled_back |= rolled
+            record = {"rollbacks": len(rolled), "repeat_rollbacks": len(repeat),
+                      "precheck_rejected": self._precheck_last,
+                      "forecast_confident": self.cell_forecaster.confident if self.cell_forecaster else None,
+                      "alarms_asleep": set(self._alarms_asleep)}
+            if repeat and "investigator" in self.agents:
+                from agent.subagents.investigator import investigate
+                with span("subagent.investigator", cells=len(repeat)):
+                    subagents["investigation"] = investigate(repeat, self.history, self.ops, names or {},
+                                                             iteration, intent_mbps)
 
-        # Step 2 — planner proposes actions (unless the circuit breaker is open)
-        degraded = self.breaker.degraded(iteration)
+        # Step 1 — assemble tool context
+        with span("assemble"):
+            tool_ctx, tool_block = assemble(
+                timestamp=timestamp,
+                cell_ids=cell_ids,
+                current_utilization=current_utilization,
+                enabled_tools=self.enabled_tools,
+                sleeping_cell_ids=sleeping_cell_ids,
+                current_throughput_mbps=current_throughput_mbps,
+                intent_mbps=intent_mbps,
+                policy=self.policy,
+                bindings=self.bindings,
+                ops=self.ops,
+                n12_prb=n12,
+                kpi_cells=kpi_cells,
+                forecaster=self.cell_forecaster,
+                names=names,
+                harness=record,
+            )
+
+        # Step 2 — planner proposes actions (unless the circuit breaker is open). With $agentic on: the
+        # solver on a normal step (no LLM, so an open breaker does not stop it), the agent on an exception.
+        exceptions = tool_ctx.get("exceptions") or {}
+        if self.agentic:
+            self._alarms_asleep = alarmed_asleep(tool_ctx.get("alarm_fault") or {}, sleeping_cell_ids or [])
+        mode = ("agent" if exceptions else "solver") if self.agentic else "llm"
+        degraded = self.breaker.degraded(iteration) and mode != "solver"
         planner_info: dict = {}
+        agent_info: dict = {}
         if degraded:
             proposed, t_plan, planner_status = [], 0.0, "skipped"
             planner_raw = (f"[degraded-mode] circuit breaker open until step {self.breaker.open_until}: "
                            f"Planner not asked, no new sleeps")
+        elif mode == "solver":
+            proposed, t_plan, planner_status = [], 0.0, "solver"
+            planner_raw = "[solver] normal step: no exception rule holds, no LLM call"
+        elif mode == "agent":
+            tools = AgentTools(state=tool_ctx["policy_state"], ctx=tool_ctx,
+                               menu=Menu.build(self.spec.active(self.params), tool_ctx, cell_ids,
+                                               sleeping_cell_ids, static_wake_candidates or ()),
+                               sim_test=self.sim_test_fn, history=self.history, names=names or {},
+                               intent_mbps=intent_mbps, ops=self.ops, forecaster=self.cell_forecaster)
+            message = (f"{tool_block}\n\n### Current Network KPIs\n{kpi_summary}\n\n"
+                       f"### Operator Intent\n{self.operator_intent}\n\n"
+                       f"### The solver's plan\n{solver_plan_text(tool_ctx)}\n\n"
+                       f"Reply with one JSON object.")
+            with span("agent", exceptions=sorted(exceptions)):
+                proposed, planner_raw, t_plan, planner_status, agent_info = run_agent(
+                    self.llm, tools, system_prompt=self.agent_text, user_message=message,
+                    max_calls=int(self.params["agent_max_tool_calls"]))
+            planner_info["format"] = agent_info.get("format", "")
         else:
-            proposed, planner_raw, t_plan = plan(
-                kpi_summary=kpi_summary,
-                operator_intent=self.operator_intent,
-                tool_context_block=tool_block,
-                llm=self.llm,
-                sleep_candidates=tool_ctx.get("sleep_candidates"),
-                system_prompt=self.planner_text,
-                reply=self.planner_reply,
-                info=planner_info,
-            )
+            with span("planner"):
+                proposed, planner_raw, t_plan = plan(
+                    kpi_summary=kpi_summary,
+                    operator_intent=self.operator_intent,
+                    tool_context_block=tool_block,
+                    llm=self.llm,
+                    sleep_candidates=tool_ctx.get("sleep_candidates"),
+                    system_prompt=self.planner_text,
+                    reply=self.planner_reply,
+                    info=planner_info,
+                )
             planner_status = status_of(planner_raw, read_actions)
         llm_reply = planner_raw   # kept in the log even when a fallback replaces the actions
         # Fail closed: a Planner with no usable answer means no new sleeps this
@@ -366,6 +452,12 @@ class AgentHarness:
             proposed = []
             planner_raw = (f"[safe-mode] Planner reply {planner_status}: no new sleeps, harness wakes only"
                            f"{_reply_note(llm_reply)}")
+        # The agent escalated to the NOC, or held: like fail-closed, no new sleeps or cuts, the harness's wakes go
+        escalated = planner_status == "escalated"
+        hold = planner_failed or escalated or planner_status == "held"
+        if escalated or planner_status == "held":
+            why = agent_info.get("escalate") or agent_info.get("hold")
+            planner_raw += f"\n[{planner_status}] {why}: no new sleeps or cuts, harness wakes only"
 
         # The menu (agent/energy_policy/actions.py): an action must be on it, or
         # it is rejected in code. Off the menu: an unknown cell, lever or state;
@@ -392,12 +484,14 @@ class AgentHarness:
         # (from tool pre-analysis for full_harness, or from static PRB rules for
         # baseline_digital_twin), use those directly.
         fallback_candidates = tool_ctx.get("sleep_candidates") or static_sleep_candidates
-        if not proposed and fallback_candidates and not planner_failed:
+        if not proposed and fallback_candidates and not hold:
             candidates = fallback_candidates
             source = "tool analysis" if tool_ctx.get("sleep_candidates") else "blueprint PRB rule: N1_PRB < 12%"
             proposed = [harness("sleep", cid, source) for cid in candidates]
-            planner_raw = (f"[fallback] LLM returned []; using {len(proposed)} candidates: {candidates}"
-                           f"{_reply_note(llm_reply)}")
+            planner_raw = ((f"[solver] no LLM call; using {len(proposed)} candidates: {candidates}"
+                            if mode == "solver" else
+                            f"[fallback] LLM returned []; using {len(proposed)} candidates: {candidates}")
+                           + ("" if mode == "solver" else _reply_note(llm_reply)))
 
         # Wake fallback: tool-derived surge warning takes priority over reactive
         # QoS-based wake, since it acts before throughput has already dropped.
@@ -411,7 +505,8 @@ class AgentHarness:
                     if tool_wake else "QoS below intent: restoring capacity"
                 )
                 proposed = [harness("wake", cid, reason) for cid in wake_source]
-                cause = f"safe mode, Planner {planner_status}" if planner_failed else "LLM returned []"
+                cause = (f"safe mode, Planner {planner_status}" if planner_failed else
+                         planner_status if hold else "solver" if mode == "solver" else "LLM returned []")
                 planner_raw = (
                     f"[{'surge' if tool_wake else 'qos'}-wake-fallback] {cause}; "
                     f"waking {len(proposed)} cells: {wake_source}{_reply_note(llm_reply)}"
@@ -440,7 +535,7 @@ class AgentHarness:
             restoring = set(levers.get("restoring") or [])
             add = [dict(a) for a in levers["plan"]
                    if (a["cell_id"], a["lever"]) not in have and a["cell_id"] not in switched
-                   and (a["cell_id"] in restoring or (not planner_answered and not planner_failed))]
+                   and (a["cell_id"] in restoring or (not planner_answered and not hold))]
             for a in add:
                 why = menu.why_not(a)
                 if why:
@@ -450,7 +545,7 @@ class AgentHarness:
             if add:
                 proposed, more = menu.screen_levers(proposed)
                 rule_rejected += more
-                if not planner_answered and not planner_failed and any(a.get("reduce") for a in add):
+                if not planner_answered and not hold and any(a.get("reduce") for a in add):
                     plan_keys = tool_ctx.get("tool_blocks", {}).get("lever_plan", {})
                     planner_raw += f"\n[lever-plan] harness applies the solver's capacity plan: {plan_keys}"
 
@@ -503,18 +598,22 @@ class AgentHarness:
         # Step 3 — simulate proposed actions (Sim 1)
         sim1_kpis: dict = {}
         if proposed:
-            sim1_summary, sim1_kpis = self.sim_test_fn(proposed)
+            with span("sim1", actions=len(proposed)):
+                sim1_summary, sim1_kpis = self.sim_test_fn(proposed)
         else:
             sim1_summary = "No actions proposed — simulation skipped."
 
         # Ops layer: pre-check each sleep's sector on the Sim 1 prediction;
         # if one is rejected, test the rest again so the Validator sees them
+        self._precheck_last = 0
         if self.ops and proposed:
             proposed, pre_rejected = self.ops.precheck(proposed, sim1_kpis)
+            self._precheck_last = len(pre_rejected)
             if pre_rejected:
                 rule_rejected += [rejected_action(r, "verify.precheck", r["reason"]) for r in pre_rejected]
                 if proposed:
-                    sim1_summary, sim1_kpis = self.sim_test_fn(proposed)
+                    with span("sim1", actions=len(proposed), after="precheck"):
+                        sim1_summary, sim1_kpis = self.sim_test_fn(proposed)
                 else:
                     sim1_summary = "All proposed actions failed the verification pre-check — simulation skipped."
 
@@ -524,17 +623,18 @@ class AgentHarness:
             validator_approved, rejected, t_val, validator_status = [], [], 0.0, "skipped"
             validator_raw = "[degraded-mode] Validator not asked"
         else:
-            validator_approved, rejected, validator_raw, t_val = validate(
-                proposed_actions=proposed,
-                sim_result_summary=sim1_summary,
-                operator_intent=self.operator_intent,
-                tool_context_block=tool_block,
-                llm=self.validator_llm,
-                system_prompt=self.validator_text,
-                sim_kpis=sim1_kpis,
-                reply=self.validator_reply,
-                info=validator_info,
-            )
+            with span("validator", code=mode == "solver"):
+                validator_approved, rejected, validator_raw, t_val = validate(
+                    proposed_actions=proposed,
+                    sim_result_summary=sim1_summary,
+                    operator_intent=self.operator_intent,
+                    tool_context_block=tool_block,
+                    llm=self.code_validator if mode == "solver" else self.validator_llm,
+                    system_prompt=self.validator_text,
+                    sim_kpis=sim1_kpis,
+                    reply=self.validator_reply,
+                    info=validator_info,
+                )
             validator_status = status_of(validator_raw, read_decision) if proposed else "skipped"
         # Fail closed: no usable Validator answer rejects every sleep and every capacity cut (wakes
         # and restores stay approved)
@@ -577,7 +677,8 @@ class AgentHarness:
 
         # Step 5 — apply approved actions (Sim 2)
         if approved:
-            sim2_summary, post_kpis = self.sim_apply_fn(approved)
+            with span("sim2", actions=len(approved)):
+                sim2_summary, post_kpis = self.sim_apply_fn(approved)
         else:
             sim2_summary = "No actions approved — nothing applied."
             post_kpis    = {}
@@ -619,7 +720,17 @@ class AgentHarness:
             rejected_rules=rule_of,
             planner_format=planner_info.get("format", ""),
             validator_format=validator_info.get("format", ""),
+            mode=mode if self.agentic else "",
+            exceptions=dict(exceptions),
+            agent=({"status": planner_status, "turns": agent_info.get("turns", 0),
+                    "tool_calls": agent_info.get("tool_calls", []),
+                    **{k: agent_info[k] for k in ("escalate", "hold") if agent_info.get(k)}}
+                   if mode == "agent" else {}),
+            subagents=subagents,
         )
+        if "explainer" in self.agents:
+            from agent.subagents.explainer import explain_step
+            result.subagents["explanation"] = explain_step(result.to_dict(), self.spec)
         self.history.append(result)
         return result
 

@@ -6,12 +6,12 @@ checked when the policy loads.
 
 | File | Holds |
 |---|---|
-| `rules.yaml` | The rules, in the order they apply: which cells may sleep (`enter`, `block`, `guards`, `together`), which must wake (`exit`), the operations stages after them, and the guardrails in code on the actions. Every rule has an id that the run log carries, on each action and each rejection. |
+| `rules.yaml` | The rules, in the order they apply: which cells may sleep (`enter`, `block`, `guards`, `together`), which must wake (`exit`), the operations stages after them, the guardrails in code on the actions, and the `exceptions` that hand a step to the Planner agent (plan step 7). Every rule has an id that the run log carries, on each action and each rejection. |
 | `parameters.yaml` | Every number the rules use, with its unit, bounds (the safety floors) and whether the tuner may change it, and the true/false switches (`user_aware`, `widen_gate_at_peak`). |
 | `inputs.yaml` | What a rule can read about a cell (`cell.*`, `n1.*`, `n12.*`) or the network (`net.*`), and where each value comes from: the measurement, a tool, a certified dataset, a synthetic dataset or the intent. |
 | `levers.yaml` | The ways to save energy and what each state costs: power, capacity, switching energy, time to come back. Only `carrier_sleep` (light and deep) for now. |
 | `objective.yaml` | What a run is scored on (kWh by default) and the penalty weights. |
-| `overrides/` | Parameter values for some sectors only (plan step 6), one file each; `stadium_sectors.yaml` ships switched off. |
+| `overrides/` | Parameter values for some sectors only (plan step 6), one file each, optionally only between two hours; `stadium_sectors.yaml` ships switched off. |
 
 ## Read it
 
@@ -58,6 +58,8 @@ not in the file. A safety rule (`fixed: true`) cannot be in a group.
   it the lever prompts `planner.v3` / `validator.v2`. See "Capacity levers" below.
 - `per_cell` (off by default) switches the per-cell forecast and what reads it (plan step 6). See "Per-cell forecast
   and policy" below.
+- `agentic` (off by default) switches the `exceptions` section (plan step 7): the solver decides normal steps without
+  an LLM, the Planner agent the exceptions. See "Solver and exceptions" below.
 
 Users, uplink PRB and the sector's 5th-percentile user throughput come from the measurement (mock: modelled;
 oCUDU: the users the traffic emulation places on each cell, uplink modelled). The service mix (voice, priority and
@@ -120,6 +122,8 @@ What reads it:
   nothing changes.
 - `blk.slow_sector`: a sector whose users are under intent × `$throughput_headroom` keeps its capacity cell on air.
   This is the throughput guard for one sector.
+- `blk.sector_floor` and `wake.sector_floor`: a sector with a floor of its own (`$sector_floor_mbps`, 0 = none, set
+  per sector by an override) keeps its capacity cell on air, or wakes it, while its users are under it.
 - `guard.throughput` holds every cell only when the shortfall is not local, that is when the median sector is under
   the floor too (`net.sector_median_mbps`).
 - The reactive QoS wakes (all sleeping cells when the network is under intent) go only to the slow sectors when the
@@ -136,6 +140,7 @@ name: stadium sectors
 sectors: [gNB02/C2, gNB02/C3]      # per_site keys; a name the backend does not have is ignored
 params: {surge_ratio: 1.2, prb_sleep_threshold: 5.0}
 group: per_cell                     # optional: only while this switch is on
+hours: [7, 22]                      # optional: only from 07:00 to 22:00; [22, 6] wraps midnight
 enabled: true                       # optional, default true
 ```
 
@@ -146,6 +151,45 @@ enabled: true                       # optional, default true
   late or refused by the pre-check at least twice get half the default PRB entry. The proposal is written with
   `enabled: false` and the evidence in its doc, for a person to review. Steps where most sectors had such an event
   count for none: that is the network's problem.
+- `python -m agent.energy_policy author "keep downtown above 10 Mbit/s by day" --runs output/<run> ...` writes one
+  from an intent in words (plan step 7, `agent/subagents/author.py`): a floor for the place's sectors
+  (`data/places.yaml` names places), with its hours. `--llm` drafts with the model instead of the grammar, for other
+  wordings. Either way the draft is loaded with every check, replayed on the runs with and without it, and printed
+  with `enabled: false`; a person moves it into `overrides/` and switches it on.
+
+## Solver and exceptions
+
+With `agentic` on (`--policy policies/agentic.yaml`), the rules above are the solver. On a step where none of the
+`exceptions` rules holds, the harness applies the solver's plan (the SLEEP and WAKE lists, the lever plan) and checks
+it with a code validator. It makes no LLM call. On a step where one holds, the Planner agent (prompt `planner.v4`,
+`agent/planner_agent.py`) gets the guidance, an `### Exceptions` block and the solver's plan. It may call tools before
+it answers: `get_cell_state`, `get_options`, `simulate` (Sim 1), `get_forecast`, `get_history`, `get_neighbours`,
+`escalate`. It can call at most `$agent_max_tool_calls` (4) of them. Its answer goes through the same menu, guards,
+pre-check and LLM Validator as a Planner's. `[]` means the solver's plan applies. `escalate` holds new sleeps and cuts
+for the step, while the harness's wakes still go.
+
+| Exception | When | Why it needs a judgement |
+|---|---|---|
+| `x.qos` | the network is under intent | wake where, or hold |
+| `x.rollback` | a cell was rolled back this step | the twin missed load in that sector |
+| `x.repeat_rollback` | a cell rolled back before is rolled back again | its site may carry load the twin does not see |
+| `x.precheck` | the pre-check rejected an action at the last step | the plan and the twin disagreed |
+| `x.forecast_miss` | the forecast stopped tracking the measured users | the schedule is wrong today |
+| `x.alarm_asleep` | a sleeping cell has an active alarm | a person is needed |
+
+The inputs come from the harness's record of the run (`source: harness`): `net.rollbacks`, `net.repeat_rollbacks`,
+`net.precheck_rejected` and `net.forecast_confident`. `net.faults_on_sleeping` comes from the alarm tool.
+
+The sub-agents run when a run names them (`--agents explainer,investigator`):
+- the **explainer** (`agent/subagents/explainer.py`) writes one line per step from the rule ids. This is code, so it
+  makes no LLM call. `python -m agent.subagents.explainer output/<run>` writes the day's NOC report (`--llm` adds a
+  summary paragraph, one call);
+- the **rollback investigator** (`agent/subagents/investigator.py`) runs on a repeat rollback. It reads the run's
+  evidence and names the likely cause: coverage cell overloaded, a cell that sleeps at the edge, or a local load. It
+  keeps the cell in quarantine four times longer and proposes an override (`enabled: false`) for a person.
+
+`python -m eval.gate` checks prompts, the policy and this wiring offline, and with `--local` scores the agent on the
+exception fixtures (`eval/fixtures/exceptions.py`) against the solver.
 
 ## In the log
 
@@ -169,6 +213,11 @@ Every step in `iterations.jsonl` carries:
   switching), `lever_switch_kwh` and `symbol_kwh`. Every ops run has `by_lever` and `symbol_kwh`.
 - with the per-cell forecast: `tool_blocks.cell_surge` (`{cell: steps to its surge}`), `forecast_confident` and
   `forecast_error`; `ue_reports` (users measured) for the network and per sector in `pre_kpis` / `post_kpis`.
+- `trace`: the step's trace id and its spans (`assemble`, `planner` or `agent`, `tool.<name>`, `llm.<reply id>`,
+  `sim1`, `validator`, `sim2`, `subagent.*`), each with its duration in ms. An LLM span has the model, status, reply
+  format and attempts.
+- with `agentic` on: `mode` (`solver` or `agent`), `exceptions` (`{rule id: text}`), `agent` (status, turns,
+  `tool_calls`, `escalate`), `tool_blocks.exceptions`; `explanation` and `investigation` when those sub-agents run.
 
 To answer "why did cell 3 sleep at 01:15?", read the action's `rule_ids`. For "why did it not sleep?", look up that
 step's `rule_hits` and `rejected_actions` for cell 3.
@@ -186,4 +235,5 @@ With `multi_lever` on, a capacity-lever action is `action: set` with its lever a
 
 Capacity levers on the N12 coverage cells (they absorb the sleeping cells' users, so a cut there needs the load-shift
 check to know it); power back-off and cell DTX/DRX; a per-cell forecast learned from each cell's own history (the p50
-is the calendar for now); overrides for clusters of sectors and for levers. See `docs/ENERGY_SAVING_PLAN.md`.
+is the calendar for now); overrides for clusters of sectors and for levers; native tool calling for the agent (it
+uses a JSON turn protocol that works on any endpoint). See `docs/ENERGY_SAVING_PLAN.md`.

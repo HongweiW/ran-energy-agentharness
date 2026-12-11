@@ -1,0 +1,6 @@
+# Named places -> sectors (per_site keys), for the policy author (agent/subagents/author.py): it turns
+# "keep downtown above 10 Mbit/s by day" into an override for these sectors. A name the backend does not
+# have is ignored when the override is applied. The mock names its 6 sectors S<site>/C<n>; oCUDU and VIAVI
+# name 21 gNB<site>/C<n>. Assumed areas until an operator's site list replaces them.
+downtown: [gNB01/C1, gNB01/C2, gNB01/C3, gNB03/C1, gNB03/C2, gNB03/C3, S1/C1, S1/C2, S1/C3]
+stadium: [gNB02/C2, gNB02/C3, S2/C2, S2/C3]

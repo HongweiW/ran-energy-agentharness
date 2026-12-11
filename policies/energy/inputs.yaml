@@ -11,6 +11,8 @@
 #   dataset:<d> a synthetic dataset read directly (tools/service_mix.py), only
 #              while a rule group that needs it is switched on
 #   intent     the operator intent
+#   harness    the harness's own record of the run so far: rollbacks, last step's
+#              pre-check, the forecast's confidence (plan step 7)
 # When the source is off or has no value for a cell, the input takes
 # `missing` if one is given. Otherwise it is unavailable, and a rule that
 # needs it does not fire. That is how disabling a tool switches its rules off.
@@ -102,6 +104,40 @@ inputs:
       The median over the sectors of their users' mean throughput (sectors with users measured); the
       network mean when the backend does not report users per sector. Below the floor while the mean is
       too, the shortfall is not local to a few sectors.
+  net.rollbacks:
+    type: int
+    unit: cells
+    source: harness
+    doc: Cells the ops layer's verification rolled back this step (their sector breached).
+  net.repeat_rollbacks:
+    type: int
+    unit: cells
+    source: harness
+    doc: Cells rolled back this step that had been rolled back before in this run.
+  net.precheck_rejected:
+    type: int
+    unit: actions
+    source: harness
+    doc: Actions the ops pre-check rejected on Sim 1 at the last step.
+  net.forecast_confident:
+    type: bool
+    source: harness
+    doc: >-
+      The forecast tracked the measured users over the last $forecast_window steps
+      (tools/traffic_prediction.CellForecaster); kept by the harness while $per_cell or $agentic is on.
+  net.faults_on_sleeping:
+    type: int
+    unit: cells
+    source: tool:alarm_fault
+    doc: Sleeping cells with an active alarm, which nobody would see until they wake.
+  net.new_faults_on_sleeping:
+    type: int
+    unit: cells
+    source: tool:alarm_fault
+    doc: >-
+      Sleeping cells with a major alarm (severity high or critical) that was not on a sleeping cell at the last
+      step: an alarm's onset (or a cell put to sleep with one), once, not every step it lasts. Needs the
+      harness's record ($agentic).
   net.intent_mbps:
     type: float
     unit: Mbit/s
