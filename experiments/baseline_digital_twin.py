@@ -26,6 +26,7 @@ import os
 import pandas as pd
 
 from agent.harness   import AgentHarness
+from agent.safety import PERMISSIVE
 from agent.context   import ALL_TOOLS
 from agent.planner   import BLUEPRINT_SYSTEM_PROMPT
 from experiments.common import get_llm, get_current_kpis, connect_scenario, make_run_dir, save_results, make_sim_fns, _kpi_to_text, apply_job_arguments
@@ -52,6 +53,7 @@ def run(
         operator_intent=operator_intent,
         enabled_tools=frozenset(),          # no additional tools
         planner_system_prompt=BLUEPRINT_SYSTEM_PROMPT,
+        safety=PERMISSIVE,                      # the blueprint as it was: fails open (agent/safety.py)
     )
 
     ts = pd.Timestamp.now().normalize()  # start of today; iterations advance virtually

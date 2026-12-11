@@ -33,6 +33,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from agent.llm_call import call  # noqa: E402
 from agent.catalog import DATA_DIR, TOOL_SOURCES, profile_file, write_catalog  # noqa: E402
 from agent.llm_json import find_json  # noqa: E402
 
@@ -67,14 +68,14 @@ def draft_entry(path: Path, llm=None) -> dict:
     prof = profile_file(path)
     draft = {}
     if llm is not None:
-        reply = llm.invoke([
+        reply = call(llm, [
             {"role": "system", "content": DRAFT_PROMPT},
             {"role": "user", "content": (
                 f"File: {path.name}\n\nProfile:\n{json.dumps(prof, indent=1, default=str)}\n\n"
                 f"Sample:\n{_samples(path)}"
             )},
         ])
-        draft = _parse_draft(str(reply.content))
+        draft = _parse_draft(reply.raw)
     meanings = draft.get("columns") or {}
     entry = {
         "description": str(draft.get("description", "")),

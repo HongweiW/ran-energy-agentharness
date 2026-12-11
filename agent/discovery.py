@@ -31,11 +31,11 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import time
 from dataclasses import asdict, dataclass, field
 
 from langchain_openai import ChatOpenAI
 
+from agent.llm_call import call
 from agent.catalog import CATALOG_PATH, catalog_prompt
 from agent.llm_json import find_json
 from agent.context import ALL_TOOLS
@@ -165,21 +165,19 @@ def discover(
 ) -> DiscoveryResult:
     """Ask the LLM to choose datasets from the catalog, then resolve() them.
 
-    One blocking LLM call. The raw reply and its latency are stored on the
-    result for the log.
+    One LLM call (agent/llm_call.call: time budget, retries). The raw reply
+    and its latency are stored on the result for the log.
     """
     user_message = (
         f"### Operator Intent\n{operator_intent} minimum per-user throughput\n\n"
         f"### Data Catalog\n{catalog_prompt(catalog)}\n\n"
         f"Respond with the JSON selection."
     )
-    t0 = time.time()
-    response = llm.invoke([
+    reply = call(llm, [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user",   "content": user_message},
     ])
-    elapsed = time.time() - t0
-    raw = str(response.content)
+    raw, elapsed = reply.raw, reply.elapsed_s     # a failed call selects nothing; certified data is still kept
 
     result = resolve(_parse_selection(raw), catalog, enforce_safety)
     result.raw = raw

@@ -131,7 +131,7 @@ def main():
     parser.add_argument("--train-intents",   type=float, nargs="+", default=[4.0, 5.0])
     parser.add_argument("--holdout-intents", type=float, nargs="+", default=[3.0, 6.0])
     parser.add_argument("--iterations",      type=int,   default=96, help="Steps per episode (96 = 24 h)")
-    parser.add_argument("--objective",       choices=["energy", "cost"], default="energy")
+    parser.add_argument("--objective",       choices=["energy", "cost", "kwh", "eur"], default="energy")
     parser.add_argument("--qos-weight",      type=float, default=QOS_WEIGHT)
     parser.add_argument("--switch-weight",   type=float, default=SWITCH_WEIGHT)
     parser.add_argument("--seed",            type=int,   default=0)

@@ -21,11 +21,10 @@ code stand-in used for tuning; change both together.
 from __future__ import annotations
 
 import json
-import re
-import time
 
 from langchain_openai import ChatOpenAI
 
+from agent.llm_call import call
 from agent.llm_json import find_json, is_decision
 
 SYSTEM_PROMPT = """\
@@ -67,14 +66,25 @@ NEVER reject based on:
 """
 
 
-def _parse_decision(text: str) -> dict:
-    """The decision in the LLM response: the last JSON object with approved
-    and rejected, after any reasoning (agent/llm_json.py)."""
-    d = find_json(text, is_decision) or {}
+def read_decision(text: str | None) -> dict | None:
+    """The decision in the LLM response, or None when it has none.
+
+    The last JSON object with approved and rejected, after any reasoning
+    (agent/llm_json.py). None means the Validator gave no readable answer;
+    the harness then rejects every sleep (fails closed) instead of reading
+    "no rejections" into it."""
+    d = find_json(text, is_decision)
+    if d is None:
+        return None
     return {
         "approved": d.get("approved", []) if isinstance(d.get("approved"), list) else [],
         "rejected": d.get("rejected", []) if isinstance(d.get("rejected"), list) else [],
     }
+
+
+def _parse_decision(text: str) -> dict:
+    """read_decision() with no answer read as empty lists: for callers that only need the lists."""
+    return read_decision(text) or {"approved": [], "rejected": []}
 
 
 def validate(
@@ -90,8 +100,10 @@ def validate(
     Returns (approved_actions, rejected_actions, raw_response, elapsed_seconds).
 
     No proposals means no LLM call: returns ([], [], "[]", 0.0). An
-    unreadable reply gives empty approved/rejected lists, which the harness's
-    veto-only rule turns into "approve everything".
+    unreadable reply gives empty approved/rejected lists; the harness tells
+    it apart with agent/llm_call.status_of(raw, read_decision) and, unless
+    run permissively, rejects every sleep. A failed call returns the marked
+    raw text of agent/llm_call.py.
     """
     if not proposed_actions:
         return [], [], "[]", 0.0
@@ -105,13 +117,9 @@ def validate(
         f"Respond with the approve/reject JSON object."
     )
 
-    t0       = time.time()
-    response = llm.invoke([
+    reply = call(llm, [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user",   "content": user_message},
     ])
-    elapsed  = time.time() - t0
-    raw      = response.content
-
-    decision = _parse_decision(raw)
-    return decision["approved"], decision["rejected"], raw, elapsed
+    decision = _parse_decision(reply.raw)
+    return decision["approved"], decision["rejected"], reply.raw, reply.elapsed_s

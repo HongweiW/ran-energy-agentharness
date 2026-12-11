@@ -21,6 +21,12 @@ and rolls back breaching sleeps, shapes the guidance (change control, sleep
 depth, staggered wakes), gives deep cells their warm-up, pre-checks each
 sleep's sector on the Sim 1 prediction, and logs kWh and € per step.
 
+LLM failures fail closed (agent/safety.py): an unreadable, timed-out or
+failed Planner means no new sleeps that step; the same from the Validator
+rejects every sleep; repeated failures open a circuit breaker (degraded mode,
+no LLM calls). safety=SafetyConfig(fallback="permissive") keeps the old
+fail-open behaviour for reproducing earlier runs.
+
 The `enabled_tools` parameter controls which tools are active,
 enabling ablation experiments without changing any other code.
 
@@ -52,9 +58,11 @@ from langchain_openai import ChatOpenAI
 
 from agent.context   import assemble, ALL_TOOLS
 from agent.policy    import Policy, for_backend
-from agent.planner   import plan
-from agent.validator import validate
+from agent.planner   import plan, prompt_id, read_actions
+from agent.validator import validate, read_decision
 from agent.ops       import OpsConfig, OpsLayer
+from agent.llm_call  import FAILED, status_of
+from agent.safety    import CircuitBreaker, SafetyConfig
 from tools.energy_pricing import query as energy_pricing_query
 from tools.interference   import joint_check as interference_joint_check
 
@@ -103,6 +111,12 @@ class IterationResult:
     post_kpis:          dict[str, Any] = field(default_factory=dict)
     tool_context_text:  str = ""     # the tool block the Planner and Validator read
     ops:                dict = field(default_factory=dict)   # the ops layer's record (agent/ops.py)
+    planner_status:     str = ""     # ok | empty | unreadable | timeout | error | skipped (agent/llm_call.py)
+    validator_status:   str = ""     # ok | unreadable | timeout | error | skipped
+    degraded_mode:      bool = False # circuit breaker open: no LLM asked, no new sleeps (agent/safety.py)
+    safety_events:      list = field(default_factory=list)
+    planner_prompt:     str = ""     # prompt id (agent/planner.PROMPT_IDS)
+    fallback_mode:      str = ""     # safe | permissive
 
     def to_dict(self) -> dict:
         """JSON-safe log row. Keys are read by the analysis notebook and
@@ -129,6 +143,12 @@ class IterationResult:
             "total_elapsed_s":      round(self.total_elapsed_s,    2),
             "pre_kpis":             self.pre_kpis,
             "post_kpis":            self.post_kpis,
+            "planner_status":       self.planner_status,
+            "validator_status":     self.validator_status,
+            "degraded_mode":        self.degraded_mode,
+            "safety_events":        self.safety_events,
+            "planner_prompt":       self.planner_prompt,
+            "fallback_mode":        self.fallback_mode,
             **({"ops": self.ops} if self.ops else {}),
         }
 
@@ -155,6 +175,7 @@ class AgentHarness:
         policy: Policy | None = None,
         bindings: dict[str, dict] | None = None,
         ops: OpsConfig | None = None,
+        safety: SafetyConfig | None = None,
     ):
         """Wire the loop together.
 
@@ -170,7 +191,9 @@ class AgentHarness:
         policy: thresholds from policies/*.yaml (None = defaults).
         bindings: role-bound datasets chosen by discovery (agent/roles.py).
         ops: the operations layer's config (agent/ops.py); None runs the
-        loop as before.
+        loop without it.
+        safety: how LLM failures are handled (agent/safety.py); None is
+        fail-closed with the default breaker.
         """
         self.llm                    = llm
         self.validator_llm          = validator_llm or llm
@@ -183,6 +206,8 @@ class AgentHarness:
         self.bindings               = bindings or {}
         self.history: list[IterationResult] = []
         self.ops = OpsLayer(ops, float(operator_intent.split()[0])) if ops else None
+        self.safety                 = safety or SafetyConfig()
+        self.breaker                = CircuitBreaker(self.safety)
 
     def run_iteration(
         self,
@@ -237,16 +262,30 @@ class AgentHarness:
             n12_prb=n12,
         )
 
-        # Step 2 — planner proposes actions
-        proposed, planner_raw, t_plan = plan(
-            kpi_summary=kpi_summary,
-            operator_intent=self.operator_intent,
-            tool_context_block=tool_block,
-            llm=self.llm,
-            sleep_candidates=tool_ctx.get("sleep_candidates"),
-            system_prompt=self.planner_system_prompt,
-        )
+        # Step 2 — planner proposes actions (unless the circuit breaker is open)
+        degraded = self.breaker.degraded(iteration)
+        if degraded:
+            proposed, t_plan, planner_status = [], 0.0, "skipped"
+            planner_raw = (f"[degraded-mode] circuit breaker open until step {self.breaker.open_until}: "
+                           f"Planner not asked, no new sleeps")
+        else:
+            proposed, planner_raw, t_plan = plan(
+                kpi_summary=kpi_summary,
+                operator_intent=self.operator_intent,
+                tool_context_block=tool_block,
+                llm=self.llm,
+                sleep_candidates=tool_ctx.get("sleep_candidates"),
+                system_prompt=self.planner_system_prompt,
+            )
+            planner_status = status_of(planner_raw, read_actions)
         llm_reply = planner_raw   # kept in the log even when a fallback replaces the actions
+        # Fail closed: a Planner with no usable answer means no new sleeps this
+        # step; the harness's own wakes below still go (agent/safety.py)
+        planner_failed = self.safety.fail_closed and (degraded or planner_status in FAILED)
+        if planner_failed and not degraded:
+            proposed = []
+            planner_raw = (f"[safe-mode] Planner reply {planner_status}: no new sleeps, harness wakes only"
+                           f"{_reply_note(llm_reply)}")
 
         # Strip invalid LLM actions: sleep on already-sleeping cells and wake on
         # already-awake cells are no-ops that inflate n_proposed and confuse the
@@ -278,7 +317,7 @@ class AgentHarness:
         # (from tool pre-analysis for full_harness, or from static PRB rules for
         # baseline_digital_twin), use those directly.
         fallback_candidates = tool_ctx.get("sleep_candidates") or static_sleep_candidates
-        if not proposed and fallback_candidates:
+        if not proposed and fallback_candidates and not planner_failed:
             candidates = fallback_candidates
             source = "tool analysis" if tool_ctx.get("sleep_candidates") else "blueprint PRB rule: N1_PRB < 12%"
             proposed = [
@@ -303,8 +342,9 @@ class AgentHarness:
                     {"action": "wake", "cell_id": cid, "reason": reason}
                     for cid in wake_source
                 ]
+                cause = f"safe mode, Planner {planner_status}" if planner_failed else "LLM returned []"
                 planner_raw = (
-                    f"[{'surge' if tool_wake else 'qos'}-wake-fallback] LLM returned []; "
+                    f"[{'surge' if tool_wake else 'qos'}-wake-fallback] {cause}; "
                     f"waking {len(proposed)} cells: {wake_source}{_reply_note(llm_reply)}"
                 )
 
@@ -385,14 +425,24 @@ class AgentHarness:
                 else:
                     sim1_summary = "All proposed actions failed the verification pre-check — simulation skipped."
 
-        # Step 4 — validator approves / rejects
-        validator_approved, rejected, validator_raw, t_val = validate(
-            proposed_actions=proposed,
-            sim_result_summary=sim1_summary,
-            operator_intent=self.operator_intent,
-            tool_context_block=tool_block,
-            llm=self.validator_llm,
-        )
+        # Step 4 — validator approves / rejects (not asked in degraded mode)
+        if degraded:
+            validator_approved, rejected, t_val, validator_status = [], [], 0.0, "skipped"
+            validator_raw = "[degraded-mode] Validator not asked"
+        else:
+            validator_approved, rejected, validator_raw, t_val = validate(
+                proposed_actions=proposed,
+                sim_result_summary=sim1_summary,
+                operator_intent=self.operator_intent,
+                tool_context_block=tool_block,
+                llm=self.validator_llm,
+            )
+            validator_status = status_of(validator_raw, read_decision) if proposed else "skipped"
+        # Fail closed: no usable Validator answer rejects every sleep (wakes stay approved)
+        if self.safety.fail_closed and (degraded or validator_status in FAILED):
+            why = "degraded mode" if degraded else validator_status
+            rejected = [{"action": "sleep", "cell_id": a["cell_id"], "reason": f"validator_unavailable: {why}"}
+                        for a in proposed if a["action"] == "sleep"]
         # Veto-only semantics: approved = proposed minus explicitly rejected.
         # This is robust against the model omitting safe actions from "approved".
         #
@@ -438,6 +488,12 @@ class AgentHarness:
             post_kpis=post_kpis,
             tool_context_text=tool_block,
             ops=ops_record,
+            planner_status=planner_status,
+            validator_status=validator_status,
+            degraded_mode=degraded,
+            safety_events=self.breaker.record(iteration, [planner_status, validator_status]),
+            planner_prompt=prompt_id(self.planner_system_prompt),
+            fallback_mode=self.safety.fallback,
         )
         self.history.append(result)
         return result

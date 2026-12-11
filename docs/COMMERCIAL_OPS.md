@@ -124,6 +124,12 @@ Full tables: `output/ops_ab/{standin_v3,llm_nemotron_ops2,live_standin,live_nemo
 
 ## 4. What I would tell the team
 
+*Status 2026-12-11: items 1–3 are implemented ([`ENERGY_SAVING_PLAN.md`](ENERGY_SAVING_PLAN.md) step 1): the ops layer is
+the default of `full_harness_vtzcycle.py` and the dashboard, the Planner prompt is `planner.v2` without the
+`N12_PRB > 60 %` wake rule, and `experiments/reward.py` scores kWh by default (the old reward is the
+`reward_sleep_share` column). Re-running the stand-in matrix gave the same kWh, QoS and stability numbers; the
+kWh reward now ranks `full_ops` above `full` in every case (mock weekday 0.43 vs 0.32).*
+
 1. **Adopt the ops layer as the frame around the agent** (merge `--ops` and make `full_ops` the demo condition). It
    is the part an operator's change board will ask about first, and it gives more energy, not less: +34 % kWh on the
    mock weekday, +23 % on the oCUDU fake, +30 % live, while removing every hidden sector overload seen.

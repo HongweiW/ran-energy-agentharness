@@ -91,13 +91,24 @@ def _it(ts, sleeping, tp, actions=0):
 def test_reward_penalises_only_avoidable_violations():
     """A violation with every cell awake costs nothing; one with cells asleep does."""
     base = [_it("2024-01-01 03:00", 21, 6.0, 1), _it("2024-01-01 12:00", 0, 4.0)]
-    m = episode_metrics(base, 5.0)
+    m = episode_metrics(base, 5.0, objective="energy")
     assert m["mean_sleep_fraction"] == 0.5 and m["qos_violation_rate"] == 0.5
     assert m["avoidable_violation_rate"] == 0.0 and m["reward"] == round(0.5 - 0.01 * 0.5, 4)
-    worse = episode_metrics([base[0], _it("2024-01-01 12:00", 3, 4.0)], 5.0)
+    worse = episode_metrics([base[0], _it("2024-01-01 12:00", 3, 4.0)], 5.0, objective="energy")
     assert worse["avoidable_violation_rate"] == 0.5 and worse["reward"] < m["reward"]
     cost = episode_metrics(base, 5.0, objective="cost")
     assert 0 < cost["cost_weighted_saving"] < m["mean_sleep_fraction"]
+
+
+def test_kwh_reward_counts_deep_sleep_and_keeps_the_old_reward_as_a_column():
+    """The default objective is kWh saved; deep sleep (logged by the ops layer) saves more than light."""
+    light = [_it("2024-01-01 03:00", 21, 6.0, 0)]
+    deep = [{**light[0], "ops": {"energy": {"saved_kwh": 21 * 0.0275, "saved_eur": 0.05}}}]
+    ml, md = episode_metrics(light, 5.0), episode_metrics(deep, 5.0)
+    assert ml["objective"] == "kwh" and 0 < ml["reward"] < md["reward"] <= 1.0
+    assert ml["saved_kwh"] == round(21 * (130 - 75) * 0.25 / 1000, 3)
+    assert ml["reward_sleep_share"] == md["reward_sleep_share"] == 1.0   # the old reward can't tell them apart
+    assert episode_metrics(deep, 5.0, objective="eur")["reward"] > 0
 
 
 def test_rule_validator_rejects_sleeps_only_below_intent():

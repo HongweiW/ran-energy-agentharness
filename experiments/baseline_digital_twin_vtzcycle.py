@@ -26,6 +26,7 @@ import pandas as pd
 from dotenv import find_dotenv, load_dotenv
 
 from agent.harness  import AgentHarness
+from agent.safety import PERMISSIVE
 from agent.planner  import BLUEPRINT_SYSTEM_PROMPT
 from experiments.common import (
     Resume,
@@ -68,6 +69,7 @@ def run(
         operator_intent=operator_intent,
         enabled_tools=frozenset(),              # no additional tools — digital twin only
         planner_system_prompt=BLUEPRINT_SYSTEM_PROMPT,
+        safety=PERMISSIVE,                      # the blueprint as it was: fails open (agent/safety.py)
     )
 
     ts = resume.base_ts if resume else pd.Timestamp.now().normalize()  # virtual midnight

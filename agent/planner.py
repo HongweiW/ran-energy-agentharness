@@ -18,14 +18,42 @@ quote section headings produced by agent/context.py.
 from __future__ import annotations
 
 import json
-import re
-import time
 
 from langchain_openai import ChatOpenAI
 
+from agent.llm_call import call
 from agent.llm_json import find_json, is_action_list
 
 SYSTEM_PROMPT = """\
+You are a 5G RAN energy optimization controller.
+Your job is to output sleep/wake actions for N1 cells to save energy while meeting the QoS threshold.
+
+Respond with a JSON array of actions only — no explanation, no markdown fences.
+Each action: {"action": "sleep"|"wake", "cell_id": <int>, "reason": "<short reason>"}
+
+CASE A — the tool context has a "### Pre-computed Action Guidance" section.
+  The harness has already combined faults, forecast, interference, pricing, maintenance and
+  the throughput guard into that section. It is binding:
+  - Sleep the cells in its "SLEEP these cells" list, except a cell whose N12_PRB > 60% in
+    "Current Network KPIs" (its neighbours are already overloaded).
+  - Never sleep a cell that is not in that list, even one with low N1_PRB: it was left out
+    for a reason (fault, surge, interference, throughput guard, maintenance, PRB threshold).
+    If the list is empty, propose no sleep actions.
+  - Wake every cell in its "WAKE these cells" lines, and no other cell: the harness already wakes
+    cells for surges, low QoS, rollbacks and maintenance, and a cell you wake on your own is
+    proposed for sleep again next step (ping-pong).
+
+CASE B — there is no "### Pre-computed Action Guidance" section.
+  - Leave out cells listed under "Active faults" or "DO NOT sleep" in the tool context.
+  - Sleep each remaining Awake cell whose N1_PRB < 12%.
+    QoS=0.00 Mbps on an Awake cell means no active UEs: that is ideal for sleeping.
+  - Wake each Sleeping cell whose N12_PRB > 60% (a sleeping cell's own N1_PRB is always 0;
+    N12_PRB shows the load its neighbours carry for it).
+
+Output the actions as a JSON array. If there are none, output [].
+"""
+
+LEGACY_SYSTEM_PROMPT = """\
 You are a 5G RAN energy optimization controller.
 Your job is to output sleep/wake actions for N1 cells to save energy while meeting the QoS threshold.
 
@@ -58,6 +86,12 @@ Output the actions as a JSON array. If there are none, output [].
 # no role bindings (e.g. --tools with an empty list, or discovery choosing
 # nothing usable).
 #
+# SYSTEM_PROMPT is planner.v2 (2026-12-11): CASE A no longer tells the model
+# to wake every Sleeping cell with N12_PRB > 60 %. With a real LLM that rule
+# was the main cause of ping-pong (COMMERCIAL_OPS.md §4 item 2): the model
+# woke the cell, the guidance proposed it for sleep again the next step.
+# LEGACY_SYSTEM_PROMPT is planner.v1, kept verbatim for --legacy runs.
+#
 # Blueprint-equivalent prompt: mirrors the PRB thresholds from the blueprint
 # notebook's SQL decision rules. Used for baseline_digital_twin and
 # baseline_openloop so they replicate the existing PoC's decision logic.
@@ -83,11 +117,30 @@ Now produce the JSON array for the cells below. Output ONLY [...] — nothing be
 """
 
 
-def _parse_actions(text: str) -> list[dict]:
-    """The action list in the LLM response: the last JSON array of objects,
-    after any reasoning (agent/llm_json.py)."""
-    actions = find_json(text, is_action_list) or []
+PROMPT_IDS = {SYSTEM_PROMPT: "planner.v2", LEGACY_SYSTEM_PROMPT: "planner.v1",
+              BLUEPRINT_SYSTEM_PROMPT: "planner.blueprint"}
+
+
+def prompt_id(system_prompt: str | None) -> str:
+    """The id of a Planner system prompt, for the logs ("custom" if unknown)."""
+    return PROMPT_IDS.get(system_prompt if system_prompt is not None else SYSTEM_PROMPT, "custom")
+
+
+def read_actions(text: str | None) -> list[dict] | None:
+    """The action list in the LLM response, or None when it has none.
+
+    The last JSON array of objects, after any reasoning (agent/llm_json.py).
+    None (no answer) and [] (a deliberate "no actions") are different: the
+    harness fails closed on the first and acts on the second."""
+    actions = find_json(text, is_action_list)
+    if actions is None:
+        return None
     return [a for a in actions if "action" in a and "cell_id" in a]
+
+
+def _parse_actions(text: str) -> list[dict]:
+    """read_actions() with no answer read as []: for callers that only need the actions."""
+    return read_actions(text) or []
 
 
 def plan(
@@ -104,9 +157,12 @@ def plan(
     Returns (actions, raw_response, elapsed_seconds).
 
     actions: [{"action": "sleep"|"wake", "cell_id": int, "reason": str}],
-    [] when the reply has no readable answer (the harness then falls back to
-    the candidate lists). raw_response is kept for the log and for
-    eval/audit_parsing.py. One blocking LLM call; elapsed is its latency.
+    [] when the reply has no readable answer. raw_response is kept for the
+    log and for eval/audit_parsing.py; when the call itself failed it is the
+    marked text of agent/llm_call.py ("[llm-timeout] ...", "[llm-error] ..."),
+    and agent/llm_call.status_of(raw, read_actions) tells the harness which
+    case it is. One LLM call (agent/llm_call.call: time budget, retries);
+    elapsed is its latency.
     """
     # If tool analysis pre-computed sleep candidates, add them as a final
     # directive immediately before the response request so the model sees
@@ -134,12 +190,8 @@ def plan(
 
     active_system_prompt = system_prompt if system_prompt is not None else SYSTEM_PROMPT
 
-    t0       = time.time()
-    response = llm.invoke([
+    reply = call(llm, [
         {"role": "system",  "content": active_system_prompt},
         {"role": "user",    "content": user_message},
     ])
-    elapsed  = time.time() - t0
-    raw      = response.content
-
-    return _parse_actions(raw), raw, elapsed
+    return _parse_actions(reply.raw), reply.raw, reply.elapsed_s

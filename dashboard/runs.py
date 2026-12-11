@@ -213,6 +213,10 @@ def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dic
             "validator_raw": r.get("validator_raw"),
             "sim1_summary": r.get("sim1_summary"),
             "sim2_summary": r.get("sim2_summary"),
+            "planner_status": r.get("planner_status"),        # agent/llm_call.py; None in older logs
+            "validator_status": r.get("validator_status"),
+            "degraded": bool(r.get("degraded_mode")),          # circuit breaker open (agent/safety.py)
+            "safety_events": r.get("safety_events") or [],
             "t_planner": r.get("planner_elapsed_s"),
             "t_validator": r.get("validator_elapsed_s"),
             "t_total": r.get("total_elapsed_s"),
@@ -227,6 +231,8 @@ def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dic
         avoidable = sum(1 for s in steps if not s["qos_ok"] and s["asleep"] > 0)
         switches = sum(len(s["approved"]) for s in steps)
         sleep_frac = sum(s["asleep"] / s["sleepable"] for s in steps) / n
+        llm_failed = sum(1 for s in steps
+                         if s["planner_status"] in ("unreadable", "timeout", "error") or s["validator_status"] in ("unreadable", "timeout", "error"))
         metrics = {
             "steps": n,
             "mean_sleep_fraction": round(sleep_frac, 4),
@@ -237,6 +243,16 @@ def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dic
             "reward": round(sleep_frac - 5.0 * avoidable / n - 0.01 * switches / n, 4),
             "energy_saved_kwh": round(saved_wh / 1000, 2),
             "energy_saved_pct": round(100 * saved_wh / allon_wh, 1) if allon_wh else 0.0,
+            "llm_failed_steps": llm_failed,                    # answered by failing closed
+            # the ops layer's own records (agent/ops.py), when the run has them
+            "ops_logged": any(s["ops"] for s in steps),
+            "rollbacks": sum(len((s["ops"] or {}).get("rollback") or {}) for s in steps),
+            "precheck_rejected": sum(len((s["ops"] or {}).get("precheck_rejected") or []) for s in steps),
+            "quarantined_now": ((steps[-1]["ops"] or {}).get("quarantined") or []),
+            "ops_saved_kwh": round(sum(((s["ops"] or {}).get("energy") or {}).get("saved_kwh", 0.0) for s in steps), 2),
+            "ops_saved_eur": round(sum(((s["ops"] or {}).get("energy") or {}).get("saved_eur", 0.0) for s in steps), 2),
+            "degraded_steps": sum(1 for s in steps if s["degraded"]),
+            "llm_status_logged": any(s["planner_status"] is not None for s in steps),
         }
 
     return {

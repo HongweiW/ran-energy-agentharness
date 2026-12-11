@@ -371,7 +371,11 @@ function renderKpi(v) {
     tile('QoS misses', `${fmt1(100 * (mt.qos_violation_rate || 0))}`, '%', `avoidable: ${fmt1(100 * (mt.avoidable_violation_rate || 0))} % (a cell was asleep)`),
     tile('Cell switches', `${mt.switches ?? '–'}`, '', 'sleep + wake actions applied'),
     tile('Energy saved', fmt1(mt.energy_saved_kwh), 'kWh', `${fmt1(mt.energy_saved_pct)} % of the all-awake RAN · modelled`),
-    tile('Power model', `${pm.p0_w}/${pm.p_sleep_w}`, 'W', `on/asleep per cell, +${pm.load_slope_w} W at full load · ${pm.source}`));
+    tile('Power model', `${pm.p0_w}/${pm.p_sleep_w}`, 'W', `on/asleep per cell, +${pm.load_slope_w} W at full load · ${pm.source}`),
+    mt.ops_logged ? tile('Saved (ops layer)', fmt1(mt.ops_saved_kwh), 'kWh', `€ ${fmt2(mt.ops_saved_eur)} · light/deep sleep per agent/energy_model.py, vs all awake`) : null,
+    mt.ops_logged ? tile('Rollbacks', `${mt.rollbacks}`, '', `${mt.precheck_rejected} sleeps stopped by the pre-check · quarantined now: ${(mt.quarantined_now || []).length ? mt.quarantined_now.join(', ') : 'none'}`) : null,
+    mt.llm_status_logged ? tile('LLM failures', `${mt.llm_failed_steps}`, 'steps',
+      mt.degraded_steps ? `failed closed (no new sleeps) · ${mt.degraded_steps} in degraded mode` : 'failed closed: no new sleeps on those steps') : null);
   const charts = h('div', { class: 'charts' });
   const heat = h('div', { class: 'card wide' }, h('h2', {}, 'N1 capacity cells over the day', h('span', { class: 'muted', text: 'PRB load per cell · grey: asleep · click a row for the cell, a column to jump there' })));
   const hm = h('div', { class: 'chart' }); heat.appendChild(hm);
@@ -513,7 +517,16 @@ function flowModel(s, m) {
     }
     add('h', 'pl', 'Plan request', `intent ≥ ${m.intent_mbps} Mbit/s + KPIs${k === 'full' ? ' + tool context' : ''}`,
       `Operator intent: ≥ ${m.intent_mbps} Mbit/s per user\n\n${s.kpi_summary || cellsText(s.pre_cells)}${k === 'full' ? `\n\n${s.tool_context_text || '(tool context: see the Tool context message)'}` : ''}`);
-    add('pl', 'h', `Proposes ${s.proposed.length} action${s.proposed.length === 1 ? '' : 's'}`, s.t_planner ? `${fmt1(s.t_planner)} s` : '',
+    const failed = st => ['unreadable', 'timeout', 'error'].includes(st);
+    const ops = s.ops || {};
+    const rb = Object.entries(ops.rollback || {});
+    if (rb.length || (ops.quarantined || []).length)
+      add('ran', 'h', rb.length ? `Verify: ${rb.length} rollback${rb.length === 1 ? '' : 's'}` : 'Verify: all sectors fine',
+        `quarantined: ${(ops.quarantined || []).length ? ops.quarantined.join(', ') : 'none'}`,
+        `${rb.map(([c, why]) => `cell ${c}: ${why}`).join('\n') || 'No sleeping cell breached its sector.'}\n\nquarantined cells (no sleep for a while): ${(ops.quarantined || []).join(', ') || 'none'}`);
+    if (s.degraded) add('h', 'h', 'Degraded mode', 'circuit breaker open: LLMs not asked, no new sleeps', (s.safety_events || []).join('\n') || 'see the previous steps');
+    add('pl', 'h', failed(s.planner_status) ? `No usable plan (${s.planner_status})` : `Proposes ${s.proposed.length} action${s.proposed.length === 1 ? '' : 's'}`,
+      [s.t_planner ? `${fmt1(s.t_planner)} s` : '', failed(s.planner_status) ? 'fails closed: harness wakes only' : ''].filter(Boolean).join(' · '),
       `── actions after parsing and fallbacks ──\n${actText(s.proposed)}\n\n── raw reply ──\n${s.planner_raw || NOT_LOGGED}`);
     const rr = ruleRejected(s);
     if (k === 'full') add('h', 'h', 'Guardrails', rr.length ? `${rr.length} blocked by harness rules` : 'nothing blocked', actText(rr));
@@ -522,7 +535,8 @@ function flowModel(s, m) {
       add('tw', 'h', 'Predicted KPIs', s.proposed.length ? 'Sim 1 result' : 'skipped: nothing to test', s.sim1_summary || NOT_LOGGED, !s.sim1_summary);
       add('h', 'va', 'Validate', 'proposals + Sim 1 result + intent', `── proposals ──\n${actText(s.proposed)}\n\n── Sim 1 ──\n${s.sim1_summary || NOT_LOGGED}`);
       const lr = llmRejected(s);
-      add('va', 'h', lr.length ? `Vetoes ${lr.length}` : 'Approves all', s.t_validator ? `${fmt1(s.t_validator)} s` : '',
+      add('va', 'h', failed(s.validator_status) ? `No usable verdict (${s.validator_status})` : lr.length ? `Vetoes ${lr.length}` : 'Approves all',
+        [s.t_validator ? `${fmt1(s.t_validator)} s` : '', failed(s.validator_status) ? 'fails closed: every sleep rejected' : ''].filter(Boolean).join(' · '),
         `── vetoed ──\n${actText(lr)}\n\n── raw reply ──\n${s.validator_raw || NOT_LOGGED}`);
     }
   }
@@ -636,16 +650,16 @@ function presets(M) {
   const base = { backend: 'mock', llm: 'standin', intent_mbps: 5, iterations: 96, pace_s: 1 };
   const out = [
     { t: 'Full harness · stadium event day', d: 'VIAVI mock, rule stand-ins for the LLMs, evening event at 2.5× load. ≈ 2 min, 1 s per step.',
-      b: { ...base, condition: 'full_tuned', profile: 'stadium_event' } },
+      b: { ...base, condition: 'full_ops', profile: 'stadium_event' } },
     { t: 'Full harness · ordinary weekday', d: 'VIAVI mock, rule stand-ins. ≈ 2 min, 1 s per step.',
-      b: { ...base, condition: 'full_tuned', profile: 'weekday' } },
+      b: { ...base, condition: 'full_ops', profile: 'weekday' } },
     { t: 'Baseline A · PRB rules, weekday', d: 'No agents, fixed thresholds: the reference to compare against. ≈ 2 min.',
       b: { ...base, condition: 'rules', profile: 'weekday' } },
   ];
   if (llm.id) out.push({ t: `Full harness · real LLM (${llm.label})`, d: 'VIAVI mock, both agents call the LLM. Runs as fast as the model answers; 24 steps = 6 hours.',
-    b: { ...base, condition: 'full', profile: 'weekday', llm: llm.id, iterations: 24, pace_s: 0 } });
+    b: { ...base, condition: 'full_ops', profile: 'weekday', llm: llm.id, iterations: 24, pace_s: 0 } });
   if (ok('ocudu')) out.push({ t: 'Full harness · live oCUDU', d: 'Real DU/CU-CP, rule stand-ins. Each step waits for the network to settle.',
-    b: { ...base, backend: 'ocudu', condition: 'full_tuned', profile: 'weekday', pace_s: 0 } });
+    b: { ...base, backend: 'ocudu', condition: 'full_ops', profile: 'weekday', pace_s: 0 } });
   return out;
 }
 
@@ -656,7 +670,7 @@ async function renderRuns(v) {
   const backend = sel('lBackend', M.backends);
   backend.value = (M.backends.find(b => b.available) || {}).id;
   const cond = sel('lCond', M.conditions.map(c => ({ ...c })));
-  cond.value = 'full_tuned';
+  cond.value = 'full_ops';
   const llm = sel('lLlm', M.llms);
   const prof = sel('lProf', M.profiles.map(p => ({ id: p.id, label: p.name })));
   const intent = h('input', { type: 'number', id: 'lIntent', value: 5, min: 1, max: 20, step: 0.5 });

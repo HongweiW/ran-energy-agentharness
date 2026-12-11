@@ -139,7 +139,7 @@ The system is a fixed-pipeline tool-augmented agent harness. On each decision cy
 | Baseline A — rule-based | Deterministic threshold policy, no LLM |
 | Baseline B — open-loop LLM | Single LLM, no tools, no simulation test, no validator |
 | Baseline C — digital twin only | Dual-LLM + VIAVI RSG (current blueprint architecture) |
-| Proposed — full harness | Dual-LLM + VIAVI RSG + all five tools |
+| Proposed — full harness | Dual-LLM + VIAVI RSG + all five tools. Since 2026-12-11 `full_harness_vtzcycle.py` runs it with the commercial ops layer (`policies/ops_commercial.yaml`) and fails closed on LLM failures (`agent/safety.py`); `--legacy` reproduces the earlier runs ([`docs/ENERGY_SAVING_PLAN.md`](docs/ENERGY_SAVING_PLAN.md) step 1) |
 | Ablation | Digital twin + one tool added at a time |
 | Discovery | Full harness, but the Planner chooses its datasets from the data catalog before the first cycle |
 | Tuned | Full harness with thresholds from `policies/tuned.yaml`, found by `experiments/tune_policy.py` |

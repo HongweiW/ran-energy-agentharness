@@ -12,7 +12,13 @@ all five additional tools active.
 
 Pass --discover to let the Planner choose its own data from the catalog
 (data/synthetic/catalog.yaml) before the first cycle, and --policy to run with
-tuned thresholds (experiments/tune_policy.py). Chosen datasets with a certified
+tuned thresholds (experiments/tune_policy.py).
+
+Defaults since 2026-12-11 (ENERGY_SAVING_PLAN.md step 1): the commercial ops
+layer is on (--ops policies/ops_commercial.yaml; --ops none turns it off), LLM
+failures fail closed (--fallback safe; agent/safety.py) and the Planner uses
+prompt planner.v2. --legacy reproduces the runs made before: no ops layer,
+--fallback permissive, prompt planner.v1. Chosen datasets with a certified
 role (e.g. maintenance_windows, a cell_blocker) are read by their role reader
 (agent/roles.py) instead of a tool.
 
@@ -32,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import os
+from pathlib import Path
 
 from dotenv import find_dotenv, load_dotenv
 
@@ -43,6 +50,8 @@ from agent.catalog import load_catalog
 from agent.discovery import add_discovery_args, discover, resolve
 from agent.policy import DEFAULT_POLICY, Policy, load_policy, tunable_params
 from agent.ops import config_dict, load_ops
+from agent.planner import LEGACY_SYSTEM_PROMPT, prompt_id
+from agent.safety import PERMISSIVE, SafetyConfig
 from experiments.common import (
     Resume,
     add_resume_arg,
@@ -57,6 +66,9 @@ from experiments.common import (
     append_result,
     _kpi_to_text_viavi,
 )
+
+
+DEFAULT_OPS = str(Path(__file__).resolve().parent.parent / "policies" / "ops_commercial.yaml")
 
 
 def run(
@@ -77,6 +89,8 @@ def run(
     bindings: dict[str, dict] | None = None,
     resume: Resume | None = None,
     ops=None,
+    safety: SafetyConfig | None = None,
+    planner_prompt: str | None = None,
 ) -> list[dict]:
     """Run n_iterations 15-minute steps of the closed loop; return the log rows.
 
@@ -85,6 +99,9 @@ def run(
     run one harness iteration, and append the row (with qos_violated) to
     run_dir/iterations.jsonl when run_dir is given. Returns harness.summary(),
     which lacks the extra fields added to the appended rows.
+
+    ops / safety / planner_prompt: None means no ops layer, fail closed and
+    the current Planner prompt (the CLI's --legacy passes the old ones).
     """
     # llm / validator_llm let the policy tuner pass stand-ins instead of endpoints
     llm           = llm or get_llm(model)
@@ -102,6 +119,8 @@ def run(
         policy=policy,
         bindings=bindings,
         ops=ops,
+        safety=safety,
+        planner_system_prompt=planner_prompt,
     )
 
     # midnight today (or the resumed run's); iterations advance virtually
@@ -204,14 +223,28 @@ def main():
         help="Policy file with the harness thresholds (e.g. policies/tuned.yaml). Default: built-in values.",
     )
     parser.add_argument(
-        "--ops", default=None,
-        help="Operations layer config (e.g. policies/ops_commercial.yaml): change control, "
-             "sleep depth and energy in kWh, verification and rollback (agent/ops.py). Default: off.",
+        "--ops", default=DEFAULT_OPS,
+        help="Operations layer config: change control, sleep depth and energy in kWh, verification "
+             "and rollback (agent/ops.py). Default: policies/ops_commercial.yaml; 'none' turns it off.",
+    )
+    parser.add_argument(
+        "--fallback", choices=["safe", "permissive"], default=None,
+        help="What an LLM failure does (agent/safety.py): safe (default) fails closed, permissive "
+             "keeps the old fail-open behaviour.",
+    )
+    parser.add_argument(
+        "--legacy", action="store_true",
+        help="Reproduce the runs made before 2026-12-11: no ops layer, --fallback permissive, "
+             "Planner prompt planner.v1.",
     )
     add_resume_arg(parser)
     args, _ = parser.parse_known_args()
     policy = load_policy(args.policy)
-    ops = load_ops(args.ops)
+    ops_path = None if args.legacy or str(args.ops).lower() == "none" else args.ops
+    ops = load_ops(ops_path)
+    fallback = args.fallback or ("permissive" if args.legacy else "safe")
+    safety = PERMISSIVE if fallback == "permissive" else SafetyConfig()
+    planner_prompt = LEGACY_SYSTEM_PROMPT if args.legacy else None
 
     enabled    = frozenset(args.tools)
     discovery  = None
@@ -265,6 +298,8 @@ def main():
             "policy":          {"name": policy.name, **tunable_params(policy)},
             **({"ops": config_dict(ops)} if ops is not None else {}),
             **({"discovery": discovery.to_dict()} if discovery is not None else {}),
+            "fallback":        fallback,
+            "planner_prompt":  prompt_id(planner_prompt),
         })
 
     print(f"Running: {condition}")
@@ -274,7 +309,8 @@ def main():
     run(scenario, args.intent, args.iterations, enabled, condition, args.model,
         args.validator_model, run_dir=run_dir,
         planner_model_id=planner_id, validator_model_id=validator_id, policy=policy,
-        bindings=discovery.bindings if discovery is not None else None, resume=resume, ops=ops)
+        bindings=discovery.bindings if discovery is not None else None, resume=resume, ops=ops,
+        safety=safety, planner_prompt=planner_prompt)
 
 
 if __name__ == "__main__":
