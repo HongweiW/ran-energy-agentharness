@@ -14,6 +14,8 @@ The replies the LLMs give, defined once: a JSON Schema per reply, and the reader
   discovery.selection  discovery.v1                     {"selected": [{"dataset": str, "reason": str}]}
   policy.override      author.v1                        {"name", "sectors": [str], "params": [{"name", "value"}],
                                                          "hours": [num], "doc", "unclear"}
+  intent.set           intent.v1                        {"intents": [{"id", "place", "sectors": [str], "kind",
+                                                         "target": num, "window", "priority": int}], "unclear"}
   catalog.draft        catalog_draft.v1                 {"description": str, "concepts": [str], "columns": {str: str}}
 
 A prompt file names its reply in its header ("reply: planner.actions", agent/prompts), so the schema an
@@ -115,6 +117,13 @@ REPLIES: dict[str, Reply] = {r.id: r for r in [
                 "params": {"type": "array", "items": _obj({"name": _STR, "value": {"type": "number"}})},
                 "hours": {"type": "array", "items": {"type": "number"}}, "doc": _STR, "unclear": _STR}),
           lambda v: isinstance(v, dict) and isinstance(v.get("sectors"), list) and "params" in v),
+    Reply("intent.set",
+          _obj({"intents": {"type": "array", "items": _obj({
+                    "id": _STR, "place": _STR, "sectors": {"type": "array", "items": _STR},
+                    "kind": {"type": "string", "enum": ["min_user_throughput_mbps", "energy_saving_kwh_day"]},
+                    "target": {"type": "number"}, "window": _STR, "priority": _INT})},
+                "unclear": _STR}),
+          lambda v: isinstance(v, dict) and isinstance(v.get("intents"), list)),
     Reply("catalog.draft",
           {"type": "object", "properties": {"description": _STR, "concepts": {"type": "array", "items": _STR},
                                             "columns": {"type": "object", "additionalProperties": _STR}},

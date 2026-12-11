@@ -225,6 +225,7 @@ def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dic
             "t_planner": r.get("planner_elapsed_s"),
             "t_validator": r.get("validator_elapsed_s"),
             "t_total": r.get("total_elapsed_s"),
+            "intents": r.get("intents"),                       # agent/intent.py step report (plan step 8)
         })
 
     metrics = None
@@ -268,6 +269,7 @@ def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dic
                  "profile_description": profile.get("description", ""),
                  "phases": profile["phases"],
                  "cell_keys": keys,
+                 "intents": (cfg.get("intents") or {}).get("intents"),   # the run's structured intents
                  "power_model": {"p0_w": P0_W, "load_slope_w": LOAD_SLOPE_W, "p_sleep_w": P_SLEEP_W,
                                  "source": "EARTH macro cell (Auer et al. 2011), per sector"},
                  "metrics": metrics},

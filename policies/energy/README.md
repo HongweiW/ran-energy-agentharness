@@ -123,7 +123,13 @@ What reads it:
 - `blk.slow_sector`: a sector whose users are under intent × `$throughput_headroom` keeps its capacity cell on air.
   This is the throughput guard for one sector.
 - `blk.sector_floor` and `wake.sector_floor`: a sector with a floor of its own (`$sector_floor_mbps`, 0 = none, set
-  per sector by an override) keeps its capacity cell on air, or wakes it, while its users are under it.
+  per sector by an override or a structured intent) keeps its capacity cell on air while its users are under the
+  floor × `$throughput_headroom`, and wakes it under the floor itself.
+- Structured intents (plan step 8, `agent/intent.py`, `--intents FILE`) compile their scoped floors into overrides
+  of `$sector_floor_mbps` with the intent's hours (source `intents`, appended after the folder's own, the
+  stricter floor last), and switch `per_cell` on. The ops layer then holds each intent's area as a whole: a
+  sector under the floor rolls back the area's sleeping cells, and a Sim 1 prediction under it rejects the area's
+  new sleeps and cuts.
 - `guard.throughput` holds every cell only when the shortfall is not local, that is when the median sector is under
   the floor too (`net.sector_median_mbps`).
 - The reactive QoS wakes (all sleeping cells when the network is under intent) go only to the slow sectors when the

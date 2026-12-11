@@ -1,0 +1,5 @@
+# Rejected: a place nobody defined, an expectation the system does not know, a bad window
+intents:
+  - {id: qos-harbour, scope: {places: [harbour]}, expectation: {min_user_throughput_mbps: 6}}
+  - {id: latency, scope: all, expectation: {max_latency_ms: 20}}
+  - {id: qos-night, scope: all, expectation: {min_user_throughput_mbps: 6}, window: "25:00-07:00"}

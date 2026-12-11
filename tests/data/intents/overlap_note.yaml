@@ -1,0 +1,4 @@
+# Valid, with a note: two floors overlap on gNB01's sectors in the evening; the stricter one applies there
+intents:
+  - {id: qos-downtown, scope: {places: [downtown]}, expectation: {min_user_throughput_mbps: 7}, window: "07:00-22:00", priority: 1}
+  - {id: qos-gnb01-evening, scope: {sites: [gNB01]}, expectation: {min_user_throughput_mbps: 9}, window: "18:00-23:00", priority: 1}

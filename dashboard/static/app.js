@@ -387,7 +387,7 @@ function renderKpi(v) {
     h('span', {}, h('i', { class: 'sw', style: `background:${css('--asleep')}` }), 'asleep')));
   const twinRows = steps().filter(d => d.twin_error);
   const table = stepTable();
-  v.replaceChildren(tiles, charts, h('div', { style: 'height:12px' }), heat, h('div', { style: 'height:12px' }), table);
+  v.replaceChildren(tiles, intentPanel() || '', charts, h('div', { style: 'height:12px' }), heat, h('div', { style: 'height:12px' }), table);
   dayCharts(charts, { height: 190, click: false });
   if (twinRows.length) {
     const c = h('div', { class: 'card wide' }, h('h2', {}, 'Digital twin error (Sim 1 − Sim 2)', h('span', { class: 'muted', text: 'Mbit/s · how far the twin\'s prediction was from what the network then did' })));
@@ -409,16 +409,91 @@ function renderKpi(v) {
         { value: `${fmt1(c.n12_prb)} %`, label: 'N12 PRB load' }, { value: `${fmt2(c.qos)} Mbit/s`, label: 'mean user throughput' }] }; } }));
 }
 
+// Structured intents (agent/intent.py, plan step 8): one row per intent, one cell per step. Status is
+// encoded twice, colour and height (met short, at risk taller, missed full), so it never rests on colour alone.
+const INTENT_STATUS = {
+  met:      { fill: '--good', h: 0.4, icon: '✓', label: 'met' },
+  on_track: { fill: '--good', h: 0.4, icon: '✓', label: 'on track' },
+  at_risk:  { fill: '--warn', h: 0.7, icon: '!', label: 'at risk (within 10 % of the floor, or behind pace)' },
+  missed:   { fill: '--crit', h: 1.0, icon: '✕', label: 'missed' },
+};
+function intentText(i) {
+  const [k, v] = Object.entries(i.expectation || {})[0] || [];
+  const what = k === 'energy_saving_kwh_day' ? `save ≥ ${v} kWh a day` : `users ≥ ${v} Mbit/s`;
+  const where = i.scope === 'all' ? 'network' : Object.values(i.scope).flat().join(', ');
+  return `${where} · ${what}${i.window ? ` · ${i.window}` : ''} · priority ${i.priority}`;
+}
+function intentPanel() {
+  const defs = S.run.meta.intents || [];
+  const done = steps().slice(0, S.cur + 1);
+  if (!defs.length || !done.some(d => d.intents)) return null;
+  const tiles = h('div', { class: 'tiles' }, ...defs.map(i => {
+    const act = done.map(d => (d.intents || {})[i.id]).filter(v => v && v.status !== 'inactive');
+    const ok = act.filter(v => v.status === 'met' || v.status === 'at_risk' || v.status === 'on_track').length;
+    const last = act[act.length - 1];
+    const energy = 'energy_saving_kwh_day' in (i.expectation || {});
+    return tile(i.id, energy ? fmt1(last && last.value) : (act.length ? `${Math.round(100 * ok / act.length)}` : '–'),
+      energy ? `/ ${i.expectation.energy_saving_kwh_day} kWh` : '% met', energy ? `saved so far · ${last ? INTENT_STATUS[last.status].label : 'no step yet'}`
+        : `${act.length} active steps · ${act.filter(v => v.status === 'missed').length} missed`);
+  }));
+  const card = h('div', { class: 'card wide' }, h('h2', {}, 'Intents over the day',
+    h('span', { class: 'muted', text: 'one row per intent, one cell per 15-min step · hover a cell for the value and why · click to jump there' })));
+  const el = h('div', { class: 'chart' }); card.appendChild(el);
+  card.appendChild(h('div', { class: 'legend' },
+    ...['met', 'at_risk', 'missed'].map(k => h('span', {}, h('i', { class: 'sw', style: `background:${css(INTENT_STATUS[k].fill)}` }),
+      `${INTENT_STATUS[k].icon} ${INTENT_STATUS[k].label.split(' (')[0]}`)),
+    h('span', {}, h('i', { class: 'sw asleep' }), 'outside the intent\'s hours')));
+  requestAnimationFrame(() => {
+    const W = Math.max(280, el.clientWidth || 600), rowH = 22, m = { l: 120, r: 14, t: 4, b: 22 };
+    const H = m.t + m.b + rowH * defs.length, pw = W - m.l - m.r, cw = pw / 96, X = x => m.l + (x / 1440) * pw;
+    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, height: H });
+    defs.forEach((i, r) => {
+      const y = m.t + r * rowH;
+      svg('text', { x: m.l - 6, y: y + rowH - 7, 'text-anchor': 'end' }, root).textContent = i.id;
+      done.forEach((d, k) => {
+        const v = (d.intents || {})[i.id];
+        const st = v && INTENT_STATUS[v.status];
+        const hh = st ? (rowH - 4) * st.h : 2;
+        const rect = svg('rect', { x: X(d.minute) + 1, y: y + rowH - 2 - hh, width: Math.max(0.5, cw - 2), height: hh, rx: 1,
+          fill: st ? css(st.fill) : css('--asleep') }, root);
+        rect.addEventListener('pointermove', e => showTip(e, `${i.id} · ${hhmm(d.minute)}`, [
+          { value: v ? (st ? `${st.icon} ${st.label}` : 'inactive') : '–', label: intentText(i) },
+          ...(v && v.value !== undefined && v.value !== null ? [{ value: `${fmt2(v.value)}`, label: `against ${v.target}` }] : []),
+          ...(v && v.why ? [{ value: '', label: v.why }] : [])]));
+        rect.addEventListener('pointerleave', hideTip);
+        rect.addEventListener('click', () => go(k));
+      });
+    });
+    const c = done[S.cur];
+    if (c) svg('rect', { x: X(c.minute), y: m.t, width: cw, height: rowH * defs.length, fill: 'none', stroke: css('--ink'), 'stroke-width': 1.5 }, root);
+    for (let hr = 0; hr <= 24; hr += 3)
+      svg('text', { x: X(hr * 60), y: H - 6, 'text-anchor': hr === 0 ? 'start' : hr === 24 ? 'end' : 'middle' }, root).textContent = `${String(hr).padStart(2, '0')}:00`;
+    el.replaceChildren(root);
+  });
+  return h('div', {}, tiles, card, h('div', { style: 'height:12px' }));
+}
+
+// The table view of the intent strip: the intents not met at this step, by status
+function intentCell(rep) {
+  const bad = Object.entries(rep || {}).filter(([, v]) => v.status === 'missed' || v.status === 'at_risk');
+  if (!bad.length) return h('span', { class: 'status ok', text: '✓ all' });
+  return h('span', {}, ...bad.map(([id, v], k) => h('span', { class: `status ${v.status === 'missed' ? 'bad' : ''}`,
+    text: `${k ? ' · ' : ''}${INTENT_STATUS[v.status].icon} ${id}` })));
+}
+
 function stepTable() {
+  const hasIntents = steps().some(d => d.intents);
   const card = h('div', { class: 'card' }, h('h2', {}, 'Every step', h('span', { class: 'muted', text: 'the table view of the charts · click a row to jump to it' })));
   const rows = steps().slice(0, S.cur + 1).map((d, i) => h('tr', { class: `click${i === S.cur ? ' cur' : ''}`, onclick: () => go(i) },
     h('td', { text: hhmm(d.minute) }), h('td', { text: d.phase }), h('td', { text: `${d.ue_ratio}×` }), h('td', { text: d.tier || '' }),
     h('td', { text: fmt2(d.tp) }), h('td', {}, d.qos_ok ? h('span', { class: 'status ok', text: '✓' }) : h('span', { class: 'status bad', text: '✕ below' })),
     h('td', { text: `${d.asleep}/${d.sleepable}` }), h('td', { text: fmt2(d.ran_w / 1000) }), h('td', { text: fmt2((d.ran_allon_w - d.ran_w) / 1000) }),
     h('td', { text: d.cpu_w ?? '–' }),
+    hasIntents ? h('td', {}, intentCell(d.intents)) : null,
     h('td', { text: d.approved.map(a => `${a.action} ${a.cell}`).join(', ') })));
   card.appendChild(h('div', { class: 'scroll' }, h('table', { class: 'tbl' },
-    h('thead', {}, h('tr', {}, ...['Time', 'Phase', 'Load', 'Price tier', 'Mbit/s/user', 'Intent', 'Asleep', 'RAN kW', 'Saved kW', 'CPU W', 'Applied'].map(t => h('th', { text: t })))),
+    h('thead', {}, h('tr', {}, ...['Time', 'Phase', 'Load', 'Price tier', 'Mbit/s/user', 'Intent', 'Asleep', 'RAN kW', 'Saved kW', 'CPU W',
+      hasIntents ? 'Intents' : null, 'Applied'].filter(Boolean).map(t => h('th', { text: t })))),
     h('tbody', {}, ...rows.reverse()))));
   return card;
 }

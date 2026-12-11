@@ -47,6 +47,8 @@ EXAMPLES = {
     "catalog.draft": {"description": "d", "concepts": ["cell"], "columns": {"cell_id": "the cell"}},
     "policy.override": {"name": "n", "sectors": ["S1/C1"], "params": [{"name": "sector_floor_mbps", "value": 10}],
                         "hours": [7, 22], "doc": "d", "unclear": ""},
+    "intent.set": {"intents": [{"id": "d", "place": "downtown", "sectors": [], "kind": "min_user_throughput_mbps",
+                                "target": 5.5, "window": "07:00-22:00", "priority": 1}], "unclear": ""},
 }
 
 

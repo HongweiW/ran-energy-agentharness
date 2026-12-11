@@ -1,0 +1,4 @@
+# Rejected: an energy target that outranks a QoS floor, and one above what the network can save
+intents:
+  - {id: qos-network, scope: all, expectation: {min_user_throughput_mbps: 5}, priority: 2}
+  - {id: energy-max, scope: all, expectation: {energy_saving_kwh_day: ">= 80"}, priority: 1}

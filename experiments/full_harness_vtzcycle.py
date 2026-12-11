@@ -92,6 +92,7 @@ def run(
     safety: SafetyConfig | None = None,
     planner_prompt: str | None = None,
     agents: frozenset[str] | set[str] = frozenset(),
+    intents=None,
 ) -> list[dict]:
     """Run n_iterations 15-minute steps of the closed loop; return the log rows.
 
@@ -104,7 +105,12 @@ def run(
     ops / safety / planner_prompt: None means no ops layer, fail closed and
     the current Planner prompt (the CLI's --legacy passes the old ones).
     agents: the sub-agents switched on (agent/subagents: explainer, investigator).
+    intents: the operator's structured intents (agent/intent.IntentSet, plan step 8); their network
+    floor, if they set one, replaces operator_intent, and they are checked again against the
+    network's sectors at the first step.
     """
+    if intents is not None and intents.network_mbps() is not None:
+        operator_intent = f"{intents.network_mbps():g} Mbps"
     # llm / validator_llm let the policy tuner pass stand-ins instead of endpoints
     llm           = llm or get_llm(model)
     validator_llm = validator_llm or get_validator_llm(validator_model)
@@ -124,6 +130,7 @@ def run(
         safety=safety,
         planner_system_prompt=planner_prompt,
         agents=agents,
+        intents=intents,
     )
 
     # midnight today (or the resumed run's); iterations advance virtually
@@ -145,6 +152,9 @@ def run(
         utilization    = {j: kpis["per_site"][k]["n1_prb"] for j, k in enumerate(site_keys)}
         kpi_summary    = _kpi_to_text_viavi(kpis)
         sleeping_ids   = [j for j, k in enumerate(site_keys) if kpis["per_site"][k]["n1_sleeping"]]
+        if intents is not None and i == (resume.done if resume else 0):
+            from agent.intent import load as load_intents
+            load_intents(intents.to_dict(), sectors=site_keys)    # IntentError: a scope this network lacks
 
         # Reactive wake candidates: sleeping cells when QoS is already below intent.
         # The forecast tool also adds proactive wake guidance when a surge is imminent.
@@ -201,6 +211,21 @@ def run(
 SUBAGENTS = frozenset({"explainer", "investigator"})
 
 
+def load_intent_file(path: str | None):
+    """--intents FILE -> the checked IntentSet (None without one); a rejected set stops the run."""
+    if not path:
+        return None
+    from agent.intent import CELLS, IntentError, load
+    backend = os.getenv("RAN_BACKEND", "mock").lower()
+    try:
+        s = load(path, backend if backend in CELLS else None)
+    except IntentError as e:
+        raise SystemExit(f"--intents {path}: rejected\n  " + "\n  ".join(str(e).splitlines()))
+    for w in s.warnings:
+        print(f"  intents: {w}")
+    return s
+
+
 def parse_agents(text: str) -> frozenset[str]:
     """--agents explainer,investigator -> the set; an unknown name stops the run."""
     names = frozenset(n.strip() for n in (text or "").split(",") if n.strip())
@@ -252,6 +277,11 @@ def main():
              "Planner prompt planner.v1.",
     )
     parser.add_argument(
+        "--intents", default=None,
+        help="structured intents (agent/intent.py, e.g. policies/intents/downtown_day.yaml): per-area floors "
+             "and an energy target; checked before the run (python -m agent.intent check FILE).",
+    )
+    parser.add_argument(
         "--agents", default="",
         help="Sub-agents to switch on, comma-separated (agent/subagents): explainer, investigator.",
     )
@@ -263,6 +293,7 @@ def main():
     fallback = args.fallback or ("permissive" if args.legacy else "safe")
     safety = PERMISSIVE if fallback == "permissive" else SafetyConfig()
     planner_prompt = LEGACY_SYSTEM_PROMPT if args.legacy else None
+    intents = load_intent_file(args.intents)
 
     enabled    = frozenset(args.tools)
     discovery  = None
@@ -291,6 +322,8 @@ def main():
         label += f"_{policy.name}"
     if ops is not None:
         label += f"_ops-{ops.name}"
+    if intents is not None:
+        label += "_intents"
     condition  = f"{label}__{model_slug}"
 
     planner_id   = args.model or os.getenv("LLM_MODEL", "")
@@ -310,7 +343,8 @@ def main():
             "condition":       condition,
             "planner_model":   planner_id,
             "validator_model": validator_id,
-            "intent":          args.intent,
+            "intent":          (f"{intents.network_mbps():g} Mbps" if intents is not None
+                                and intents.network_mbps() is not None else args.intent),
             "iterations":      args.iterations,
             "tools":           sorted(enabled),
             "policy":          policy_record(policy),
@@ -318,6 +352,7 @@ def main():
             **({"discovery": discovery.to_dict()} if discovery is not None else {}),
             "fallback":        fallback,
             "planner_prompt":  prompt_id(planner_prompt),
+            **({"intents": intents.to_dict()} if intents is not None else {}),
         })
 
     print(f"Running: {condition}")
@@ -328,7 +363,8 @@ def main():
         args.validator_model, run_dir=run_dir,
         planner_model_id=planner_id, validator_model_id=validator_id, policy=policy,
         bindings=discovery.bindings if discovery is not None else None, resume=resume, ops=ops,
-        safety=safety, planner_prompt=planner_prompt, agents=parse_agents(args.agents))
+        safety=safety, planner_prompt=planner_prompt, agents=parse_agents(args.agents),
+        intents=intents)
 
 
 if __name__ == "__main__":

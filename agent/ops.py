@@ -203,6 +203,12 @@ class OpsLayer:
     # for the next forecast_horizon_steps, set by agent/context.assemble each step; None = network-wide
     forecast_cells: dict | None = None
     _ratio_cell: dict[int, float] = field(default_factory=dict)
+    # structured intents (plan step 8, agent/intent.py): the floors active this step, [(intent id, floor,
+    # its sectors)], set by the harness before begin_step. A floor is for an area's users: when any sector
+    # of the area is under it, the area's sleeping cells are rolled back, and Sim 1 predicting one under it
+    # rejects the area's new sleeps and cuts. A sector is also held to the stricter of its floors and
+    # intent × sector_qos_floor on its own.
+    floor_groups: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.model = self.cfg.power_model()
@@ -214,23 +220,40 @@ class OpsLayer:
     def _sector(self, cid: int) -> str:
         return self.site_keys[cid] if cid < len(self.site_keys) else str(cid)
 
-    def _breach(self, s: dict) -> str | None:
+    def _floor(self, sector: str | None) -> tuple[float, str]:
+        """The sector's floor and where it comes from: intent × sector_qos_floor, or its intent's own."""
+        floor = self.intent_mbps * self.cfg.sector_qos_floor
+        own = max((f for _, f, secs in self.floor_groups if sector in secs), default=0.0)
+        return (own, " (its intent's floor)") if own > floor else (floor, "")
+
+    def _area_breaches(self, per_site: dict) -> list[tuple[str, frozenset, str]]:
+        """[(intent id, its sectors, why)] for each active floor some sector of its area is under."""
+        out = []
+        for iid, floor, secs in self.floor_groups:
+            low = [(k, per_site[k]["avg_qos"]) for k in sorted(secs) if k in per_site
+                   and per_site[k].get("ue_reports") and 0.0 < per_site[k].get("avg_qos", 0.0) < floor]
+            if low:
+                k, v = min(low, key=lambda kv: kv[1])
+                out.append((iid, secs, f"intent {iid}: {k} users at {v:.2f} Mbps < {floor:g}"))
+        return out
+
+    def _breach(self, s: dict, sector: str | None = None) -> str | None:
         """Why a sector with its capacity cell asleep breaches, or None."""
         if s.get("n12_prb", 0.0) > self.cfg.coverage_prb_max:
             return f"coverage cell at {s['n12_prb']:.0f}% PRB > {self.cfg.coverage_prb_max:.0f}%"
-        floor = self.intent_mbps * self.cfg.sector_qos_floor
+        floor, src = self._floor(sector)
         if 0.0 < s.get("avg_qos", 0.0) < floor:
-            return f"sector users at {s['avg_qos']:.2f} Mbps < {floor:.2f}"
+            return f"sector users at {s['avg_qos']:.2f} Mbps < {floor:.2f}{src}"
         return None
 
-    def _cut_breach(self, s: dict) -> str | None:
+    def _cut_breach(self, s: dict, sector: str | None = None) -> str | None:
         """Why a sector whose capacity cell lost capacity to a lever breaches, or None: the cell itself
         near full, or the sector's users under the floor."""
         if s.get("n1_prb", 0.0) > self.cfg.coverage_prb_max:
             return f"capacity cell at {s['n1_prb']:.0f}% PRB > {self.cfg.coverage_prb_max:.0f}%"
-        floor = self.intent_mbps * self.cfg.sector_qos_floor
+        floor, src = self._floor(sector)
         if 0.0 < s.get("avg_qos", 0.0) < floor:
-            return f"sector users at {s['avg_qos']:.2f} Mbps < {floor:.2f}"
+            return f"sector users at {s['avg_qos']:.2f} Mbps < {floor:.2f}{src}"
         return None
 
     def _dwell_left(self, cid: int, after: str) -> int:
@@ -268,9 +291,17 @@ class OpsLayer:
         for cid in sorted(asleep):
             if cid in self.warming or cid >= len(self.site_keys):
                 continue
-            why = self._breach(per_site[self.site_keys[cid]])
+            why = self._breach(per_site[self.site_keys[cid]], self.site_keys[cid])
             if why:
                 self.rollback[cid] = f"rollback: {why} in {self._sector(cid)}"
+                self.quarantine[cid] = (self.step + self.cfg.quarantine_steps, "rolled back at step "
+                                        f"{self.step} ({why})")
+        for _, secs, why in self._area_breaches(per_site):
+            for cid in sorted(asleep):
+                if cid in self.rollback or cid in self.warming or cid >= len(self.site_keys) \
+                        or self.site_keys[cid] not in secs:
+                    continue
+                self.rollback[cid] = f"rollback: {why}, {self._sector(cid)} is in its area"
                 self.quarantine[cid] = (self.step + self.cfg.quarantine_steps, "rolled back at step "
                                         f"{self.step} ({why})")
 
@@ -531,15 +562,18 @@ class OpsLayer:
         if not (self.cfg.verification and per_site):
             return proposed, []
         keys = sorted(per_site)
+        areas = self._area_breaches(per_site)
         kept, rejected = [], []
         for a in proposed:
             c = a["cell_id"]
             why = None
             if c < len(keys):
                 if a["action"] == "sleep":
-                    why = self._breach(per_site[keys[c]])
+                    why = self._breach(per_site[keys[c]], keys[c])
                 elif a["action"] == "set" and a.get("reduce"):
-                    why = self._cut_breach(per_site[keys[c]])
+                    why = self._cut_breach(per_site[keys[c]], keys[c])
+                if why is None and a["action"] in ("sleep", "set") and (a["action"] == "sleep" or a.get("reduce")):
+                    why = next((w for _, secs, w in areas if keys[c] in secs), None)
             if why:
                 rejected.append({**a, "reason": f"verification pre-check: Sim 1 predicts {why} in {keys[c]}"})
                 hold = (self.step + self.cfg.min_dwell_steps, f"pre-check at step {self.step}: {why}")

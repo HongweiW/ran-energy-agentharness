@@ -184,12 +184,12 @@ beat its code-only baseline is not kept.
 | 2 Structured outputs, prompts as files | step 2 (prompts as files, rendered from the policy) and step 3 (schema-enforced replies with the new action schema) |
 | 3 Verification on by default | step 1 |
 | 4 Solver decides, LLM handles exceptions | steps 2–5 build the solver; step 7 the exception agent |
-| 5 Intent as an interface | step 8; the policy author agent (step 7) is its natural-language front end |
+| 5 Intent as an interface | step 8 (done); its words-to-intents front end follows the policy author of step 7 |
 | 6 Observability and eval gate | step 2 (policy hash, rule ids in logs), step 7 (tracing, gate) |
-| 7 Governance and autonomy levels | step 8 |
-| 8 Live data with freshness | step 4 (input max age in `inputs.yaml`), step 6 (real forecaster); adapters in step 8 |
-| 9 Memory across days | step 6 (learned per-cell overrides, lite); full in step 8 |
-| 10 Scale and measured value | step 8 |
+| 7 Governance and autonomy levels | step 9 |
+| 8 Live data with freshness | step 4 (input max age in `inputs.yaml`), step 6 (real forecaster); adapters in step 9+ |
+| 9 Memory across days | step 6 (learned per-cell overrides, lite); full in step 9+ |
+| 10 Scale and measured value | step 9+ |
 
 ## Steps
 
@@ -879,7 +879,131 @@ Not done: no investigation ran on the A/B days, because no cell was rolled back 
 The investigator is tested on a constructed history. The dashboard does not read the trace yet, and there is no
 OpenTelemetry export (roadmap #6).
 
-**Step 8 and later — product items (roadmap #5, #7, #8 adapters, #9, #10),** one at a time, in the roadmap's order.
+**Step 8 — Structured intent (roadmap #5).** Built 2026-12-11.
+
+Before this step the operator's intent was one string, `--intent "5 Mbps"`, checked against the network mean, the
+same for every area and hour. Now an intent file states what the operator wants, per area and hour, and the
+system checks it, enforces it and reports on it.
+
+```yaml
+intents:                                    # policies/intents/downtown_day.yaml
+  - {id: qos-network, scope: all, expectation: {min_user_throughput_mbps: 5}, priority: 1}
+  - {id: qos-downtown, scope: {places: [downtown]}, expectation: {min_user_throughput_mbps: 5.5},
+     window: "07:00-22:00", priority: 1}
+  - {id: energy-day, scope: all, expectation: {energy_saving_kwh_day: 12}, priority: 2}
+```
+
+What was built:
+- `agent/intent.py`:
+  - **Scopes:** `all`, `sectors`, `sites`, or `places` (`data/places.yaml`).
+  - **Two expectations:** a throughput floor (`min_user_throughput_mbps`) and a daily energy target
+    (`energy_saving_kwh_day`).
+  - **Windows and priorities:** windows may wrap midnight; priority 1 is the highest.
+  - **CLI:** `python -m agent.intent check | draft | report`.
+- **What each intent does:**
+  - A floor on the whole network with no window is the network intent, as `--intent` was.
+  - Any other floor becomes a sector override of `$sector_floor_mbps` from step 7 (rules `blk.sector_floor` and
+    `wake.sector_floor`). Where two floors are active on a sector, the stricter one applies. A scoped floor
+    switches the per-cell policy on, since its rules are per cell.
+  - The energy target is reported, not enforced: the controller never trades QoS for energy.
+- **The ops layer holds an intent's area, not just one sector.** When any sector of the area is under its floor,
+  the area's sleeping cells are rolled back. When Sim 1 predicts one under it, the area's new sleeps and capacity
+  cuts are rejected.
+  - On the mock a sleeping sector reports no users. The old check looked at the sleeping cell's own sector only,
+    so it saw nothing there.
+- **`blk.sector_floor` now has the network guard's margin:** it blocks a sleep under floor ×
+  `$throughput_headroom`. `wake.sector_floor` still wakes under the floor itself, so the two do not ping-pong.
+  - Without the margin, the first run slept downtown cells at 5.74 Mbit/s. The sector then fell to 5.46, under the
+    5.5 floor; downtown met it on 50 % of its steps.
+- **The conflict check runs when an intent set is loaded.** It rejects the set, listing every reason, for:
+  - unknown scopes, places or expectations; bad windows; duplicate ids;
+  - two floors for the same sectors and hours with different values ("which one is meant?");
+  - an energy target that ranks with or above a QoS intent;
+  - an energy target above what the network could save with every capacity cell asleep all day (55.4 kWh on the
+    mock, 15.8 on oCUDU);
+  - with `--runs`, a floor the network never delivered at any recorded step with every capacity cell on air.
+  - Overlapping floors are allowed, with a note. A floor missed at only some all-awake steps is allowed with a note
+    listing those times.
+- **A report per step, in the log as `intents`.** Each intent is met, at risk (within 10 % of the floor, or behind
+  an even pace for energy), missed or inactive, with the value and the reason. Examples: "gNB01/C1 at 4.37 Mbit/s,
+  every capacity cell in scope on air"; "… 1 capacity cell(s) in scope asleep".
+  - `agent.intent report RUN` and the NOC report give the day.
+- **Dashboard (KPIs & power):**
+  - an intent panel: a tile per intent with its share met;
+  - a strip with one row per intent and one cell per step. Colour and height both show the status, so it never
+    rests on colour alone; the tooltip gives the value and reason;
+  - an Intents column in the step table.
+- **Words to intents:**
+  - `agent.intent draft "…"` drafts with a grammar; `--llm` drafts with prompt `intent.v1` and reply `intent.set`.
+  - The draft is checked before it is shown. The operator confirms it by running with `--intents FILE`; the run
+    checks it again against the network's sectors at the first step.
+- **Wiring:**
+  - `--intents FILE` in the runner and the dashboard launcher; the intents go into `run_config.json` and the policy
+    hash.
+  - The replay applies them, and a run with intents replays step for step.
+  - `ops_ab` has a condition `intents`: `per_cell` plus the example file.
+
+Checks:
+- **Without intents, nothing changes.** The matrix (88 runs, the `agentic` condition included) and the stress set
+  (37) match step 7 at every step (`output/ops_ab/step8`, `step8_stress`).
+- **Tests:** 228 pass, 10 of them new (`tests/test_intents.py`), including a stand-in morning with and without the
+  downtown floor, replayed.
+
+**Done: two intents with different scopes give different per-sector decisions in one run.** `per_cell` against
+`intents`, the same day and stand-ins (`output/ops_ab/step8_intents`). Downtown's misses are counted against the
+5.5 floor in both runs:
+
+| Day | kWh saved | Downtown misses with its cells asleep | Downtown misses, all | Downtown cell-h asleep 07–22 | Other cell-h asleep 07–22 |
+|---|---|---|---|---|---|
+| mock weekday | 23.07 → 22.50 | 18 → 0 | 30 → 12 | 30.5 → 18.0 | 97.5 → 97.8 |
+| mock weekend | 21.73 → 21.73 | 0 → 0 | 16 → 16 | 32.8 → 32.8 | 72.2 → 72.2 |
+| mock stadium_event | 21.53 → 21.06 | 13 → 0 | 37 → 24 | 22.5 → 14.0 | 76.0 → 76.0 |
+| mock stadium_local | 22.62 → 22.05 | 17 → 0 | 29 → 12 | 30.5 → 18.0 | 89.2 → 89.5 |
+| oCUDU fake, all four days | unchanged | 0 → 0 | 0 → 0 | unchanged | unchanged |
+
+- Downtown keeps its capacity cells on by day where the network floor alone let them sleep. The rest of the
+  network sleeps as before.
+- Every remaining downtown miss came with all of downtown's capacity cells on air: 08:00–08:45 and 18:00–19:45 on
+  the weekday, where the network floor is missed too.
+- The cost was 0–0.57 kWh a day. There were no ping-pong, rollbacks or pre-check rejections, and the network's QoS
+  violations did not change.
+- On oCUDU every sector stays at about 8 Mbit/s, so the 5.5 floor never binds.
+- The 12 kWh target is met on every mock day (21.1–22.5 kWh). On oCUDU it is reported as missed (6.6–7.3 kWh)
+  although it passes the ceiling check (15.8). A tighter bound, from the forecast and the floors, is not built yet.
+- The first example file asked 7 Mbit/s for downtown. The mock delivers 3.6–7.7 Mbit/s by day with every cell on,
+  so downtown met it on 7 % of its steps. `check --runs` now rejects that file as infeasible.
+
+**Done: a conflicting intent set is rejected with an explanation.** The test files in `tests/data/intents/`:
+- Two floors for downtown, 7 and 9 Mbit/s, at the same hours: "which one is meant?"
+- 80 kWh/day at priority 1 over a QoS floor at priority 2: two reasons. QoS is not traded for energy, and 80 kWh
+  is more than the mock's 21 cells save asleep all day (55.4).
+- An unknown place, a latency expectation and the window 25:00: three reasons.
+- Downtown 7 Mbit/s by day, checked against the weekday runs: infeasible, at most 5.74 Mbit/s with every cell on.
+
+**Done: the dashboard has an intent panel with fulfilment over the day.** Checked in headless Chromium on the
+stand-in weekday (`output/run_20261211_233000_*`).
+
+The words-to-intents front end, on five phrasings (`python -m eval.eval_intents --local --repeats 3`):
+
+| Phrasing | Grammar | Nemotron-3-Nano |
+|---|---|---|
+| keep the network above 5 Mbps, keep downtown above 5.5 Mbps by day and save 12 kWh a day | pass | 3/3 |
+| Downtown needs at least 5.5 Mbit/s by day; everyone else gets 5. Aim to save 12 kWh daily. | fail | 1/3 |
+| keep the stadium above 8 Mbps in the evening and save energy | fail | 3/3 |
+| At night the whole network may drop to 3 Mbps, but downtown stays above 6 around the clock. | fail | 3/3 |
+| keep latency under 20 ms downtown (nothing to express) | pass | 3/3 |
+
+- Nemotron passes 13 of 15 and the grammar 2 of 5.
+- Its misses read "everyone else" as the stadium's sectors: 3 of 3 before a rule in the prompt saying it means the
+  whole network, 2 of 3 after. In such a file the network floor comes from `--intent` instead, and `check` says so.
+- Five phrasings are too few to call this a measure of the model. They do show what the grammar cannot do.
+
+Not done:
+- Slices as a scope. Euro targets: the € figure is logged, but there is no expectation for it.
+- An energy bound from the forecast.
+- The TM Forum and A1 field names: the shape is theirs, the names are short.
+
+**Step 9 and later — product items (roadmap #7, #8 adapters, #9, #10),** one at a time, in the roadmap's order.
 
 ## Tracker
 
@@ -892,8 +1016,9 @@ OpenTelemetry export (roadmap #6).
 | 4 | richer cell state, Huawei-style rules | L | done 2026-12-11 | 1ddc92c |
 | 5 | RF channel switching, bandwidth adaptation, symbol shutdown | L | done 2026-12-11 | cb0affc |
 | 6 | per-cell forecast and policy | M | done 2026-12-11 | 5111e32 |
-| 7 | solver + exception agent, sub-agents, tracing, eval gate | L | done 2026-12-11 | |
-| 8+ | intent, governance, live data, memory, scale | XL | todo | |
+| 7 | solver + exception agent, sub-agents, tracing, eval gate | L | done 2026-12-11 | e59bc38 |
+| 8 | structured intent: scopes, windows, conflict check, intent report and panel (roadmap #5) | M | done 2026-12-11 | |
+| 9+ | governance, live data, memory, scale | XL | todo | |
 
 Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks.
 

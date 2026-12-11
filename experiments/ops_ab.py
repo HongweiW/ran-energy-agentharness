@@ -26,6 +26,10 @@ Cases (each a 96-step day at 5 Mbit/s):
                           exceptions, explainer and investigator (policies/
                           agentic.yaml, plan step 7); with the stand-ins it must
                           decide as full_ops; it adds agent_steps and llm_calls
+             intents      per_cell + structured intents (policies/intents/
+                          downtown_day.yaml, plan step 8): the network at 5,
+                          downtown at 7 Mbit/s by day, 12 kWh a day; it adds
+                          intents_met (each intent's share of active steps met)
            and the profile stadium_local: a match next to two sectors only
            (profiles/stadium_local.yaml, plan step 6).
   stress   forecast_wrong: the network runs stadium_event, the forecast
@@ -61,7 +65,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from agent.ops import OpsConfig  # noqa: E402
-from experiments.ops_report import agentic_counts, event_window, local_event, score  # noqa: E402
+from experiments.ops_report import agentic_counts, event_window, intent_shares, local_event, score  # noqa: E402
 from tools.traffic_profile import load as load_profile  # noqa: E402
 from experiments.reward import load_iterations  # noqa: E402
 
@@ -85,11 +89,12 @@ ABLATIONS = {
 # conditions that are full_ops under another policy file, and optionally an ablation's ops config
 POLICY_CONDITIONS = {"ops_users": "policies/user_aware.yaml", "multi_lever": "policies/multi_lever.yaml",
                      "per_cell": "policies/per_cell.yaml", "per_cell_anytime": "policies/per_cell.yaml",
-                     "agentic": "policies/agentic.yaml"}
+                     "agentic": "policies/agentic.yaml", "intents": "policies/per_cell.yaml"}
 POLICY_OPS = {"per_cell_anytime": "ops_deep_anytime"}
 AGENTS = {"agentic": "explainer,investigator"}      # the sub-agents a condition switches on (plan step 7)
+INTENTS = {"intents": "policies/intents/downtown_day.yaml"}   # structured intents (plan step 8)
 CONDITIONS = ["rules", "full", "full_ops", "ops_deep_anytime", "ops_change", "ops_energy", "ops_verify",
-              "ops_users", "multi_lever", "per_cell", "agentic"]
+              "ops_users", "multi_lever", "per_cell", "agentic", "intents"]
 PROFILES = ["weekday", "weekend", "stadium_event", "stadium_local"]
 
 
@@ -132,6 +137,8 @@ def run_case(case: dict, root: Path, intent: str, iterations: int, llm: str, pol
             cmd += ["--ops", str(root / "configs" / f"{POLICY_OPS[cond]}.yaml")]
         if cond in AGENTS:
             cmd += ["--agents", AGENTS[cond]]
+        if cond in INTENTS:
+            cmd += ["--intents", INTENTS[cond]]
     elif cond in ABLATIONS:
         cfg_path = root / "configs" / f"{cond}.yaml"
         cmd += ["--condition", "full_ops", "--ops", str(cfg_path)]
@@ -154,6 +161,8 @@ def run_case(case: dict, root: Path, intent: str, iterations: int, llm: str, pol
         out.update(local_event(rows, cells, steps, float(intent.split()[0])))
     if any(r.get("mode") for r in rows):     # the agentic layer (plan step 7)
         out.update(agentic_counts(rows))
+    if any(r.get("intents") for r in rows):  # structured intents (plan step 8)
+        out["intents_met"] = intent_shares(rows)
     return out
 
 
@@ -162,7 +171,7 @@ COLUMNS = ["kwh_per_day", "eur_per_day", "sleep_fraction", "qos_viol_mean", "avo
            "late_wakes", "deep_cell_h", "reward", "users_per_sleep", "sleeps_with_users", "protected_sleeps",
            "p5_mbps", "p5_below_intent", "lever_changes", "kwh_by_lever", "symbol_kwh_per_day",
            "event_cells", "event_others", "event_guard_steps", "event_sector_viol", "event_cells_asleep",
-           "agent_steps", "llm_calls", "escalations", "investigations"]
+           "agent_steps", "llm_calls", "escalations", "investigations", "intents_met"]
 
 
 def to_markdown(results: list[dict]) -> str:

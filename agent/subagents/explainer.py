@@ -69,6 +69,23 @@ def explain_step(row: dict, spec=None) -> str:
     return f"{head} {body}" + (f" — users at {tp:.2f} Mbit/s" if isinstance(tp, (int, float)) else "")
 
 
+def _spans(times: list[str]) -> str:
+    """["08:00", "08:15", "08:30", "18:00"] -> "08:00-08:30, 18:00": consecutive 15-min steps joined."""
+    def m(t):
+        return int(t[:2]) * 60 + int(t[3:5])
+    out, start, last = [], None, None
+    for t in times:
+        if start is not None and m(t) == m(last) + 15:
+            last = t
+            continue
+        if start is not None:
+            out.append(start if start == last else f"{start}-{last}")
+        start = last = t
+    if start is not None:
+        out.append(start if start == last else f"{start}-{last}")
+    return ", ".join(out)
+
+
 def noc_report(rows: list[dict], intent_mbps: float | None = None, title: str = "") -> str:
     """The day's report, in Markdown."""
     n = len(rows)
@@ -91,6 +108,20 @@ def noc_report(rows: list[dict], intent_mbps: float | None = None, title: str = 
              f"- Energy saved: {saved:.2f} kWh",
              (f"- Steps under the intent ({intent_mbps:g} Mbit/s): {len(under)}" if intent_mbps is not None else ""),
              ""]
+    if any(r.get("intents") for r in rows):         # structured intents (plan step 8, agent/intent.py)
+        from agent.intent import day_report
+        lines += ["## Intents", ""]
+        for iid, d in day_report(rows).items():
+            f = d.get("final") or {}
+            if "kWh" in str(f.get("why", "")):
+                lines.append(f"- {iid}: {f.get('value')} of {f.get('target'):g} kWh, {f.get('status')}")
+            else:
+                misses = [str(r["timestamp"])[11:16] for r in rows
+                          if (r.get("intents") or {}).get(iid, {}).get("status") == "missed"]
+                share = "–" if d["met_share"] is None else f"{100 * d['met_share']:.0f} %"
+                lines.append(f"- {iid}: met at {share} of {d['active_steps']} active steps"
+                             + (f"; missed at {len(misses)} ({_spans(misses)})" if misses else ""))
+        lines.append("")
     if exc:
         lines += ["## Exceptions", "", *(f"- {rid}: {k} step(s)" for rid, k in sorted(exc.items())), ""]
     if esc:

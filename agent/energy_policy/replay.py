@@ -102,6 +102,14 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
     rows = sorted((json.loads(line) for line in (run_dir / "iterations.jsonl").open()),
                   key=lambda r: r["iteration"])
     own_policy, own_ops = recorded_policy(cfg, project_root), recorded_ops(cfg)
+    intents = None                       # structured intents (plan step 8): per_cell on, overrides, area floors
+    if cfg.get("intents"):
+        from dataclasses import replace as _replace
+        from agent.intent import floors_at, load as load_intents, overrides as intent_overrides
+        intents = load_intents(cfg["intents"])
+        if intents.scoped():
+            own_policy = _replace(own_policy, per_cell=True)
+            policy = _replace(policy, per_cell=True) if policy is not None else None
     policy = for_backend(policy or own_policy)
     ops_cfg = own_ops if ops == "recorded" else ops
     spec = spec or default_spec()
@@ -132,6 +140,12 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
         sleeping = [j for j, k in enumerate(keys) if per_site[k]["n1_sleeping"]]
         n12 = {j: per_site[k]["n12_prb"] for j, k in enumerate(keys)}
         ts = pd.Timestamp(r["timestamp"])
+        if intents is not None:
+            if not any(o.source == "intents" for o in spec.overrides):
+                from dataclasses import replace as _replace
+                spec = _replace(spec, overrides=[*spec.overrides, *intent_overrides(intents, keys)])
+            if layer:
+                layer.floor_groups = floors_at(intents, ts.hour + ts.minute / 60, keys)
         if layer:
             layer.begin_step(r["iteration"], ts, pre, sleeping)
         if forecaster:

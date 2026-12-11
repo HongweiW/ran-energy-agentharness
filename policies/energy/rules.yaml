@@ -106,12 +106,14 @@ carrier_sleep:
         The sector's users are already under intent × $throughput_headroom: the network guard, for one
         sector. Its capacity cell stays on air while the rest of the network may sleep.
     - id: blk.sector_floor
-      when: $sector_floor_mbps > 0 and cell.throughput_mbps < $sector_floor_mbps
+      when: $sector_floor_mbps > 0 and cell.throughput_mbps < $sector_floor_mbps * $throughput_headroom
       group: per_cell
-      label: sector under its own floor
+      label: sector near its own floor
       doc: >-
-        The sector has a floor of its own ($sector_floor_mbps, set per sector by an override, e.g. one the
-        policy author wrote from "keep downtown above 10 Mbit/s by day") and its users are under it.
+        The sector has a floor of its own ($sector_floor_mbps, set per sector by an override or a structured
+        intent, e.g. "keep downtown above 10 Mbit/s by day") and its users are under it × $throughput_headroom,
+        the network guard's margin: a sleep would take them under. wake.sector_floor wakes under the floor
+        itself, so the two do not ping-pong.
     - id: blk.load_shift
       when: not cell.load_shift_safe
       label: load shift

@@ -55,8 +55,8 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import asdict, dataclass, field
-from typing import Any, Callable
+from dataclasses import asdict, dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Callable
 
 import pandas as pd
 from langchain_openai import ChatOpenAI
@@ -76,6 +76,9 @@ from agent.planner_agent import AgentTools, run_agent, solver_plan_text
 from agent.solver    import CodeValidator
 from agent.trace     import span, step_trace
 from tools.energy_pricing import query as energy_pricing_query
+
+if TYPE_CHECKING:            # agent/intent.py is imported when a run has intents (python -m agent.intent runs it)
+    from agent.intent import IntentSet
 from tools.interference   import joint_check as interference_joint_check
 
 
@@ -141,6 +144,7 @@ class IterationResult:
     agent:              dict = field(default_factory=dict)   # tool calls, escalation, turns
     trace:              dict = field(default_factory=dict)   # agent/trace.py: trace id and spans
     subagents:          dict = field(default_factory=dict)   # explainer line, investigation (agent/subagents)
+    intents:            dict = field(default_factory=dict)   # intent id -> met | at_risk | missed ... (plan step 8)
 
     def to_dict(self) -> dict:
         """JSON-safe log row. Keys are read by the analysis notebook and
@@ -184,11 +188,17 @@ class IterationResult:
             **({"exceptions": self.exceptions} if self.exceptions else {}),
             **({"agent": self.agent} if self.agent else {}),
             **({"trace": self.trace} if self.trace else {}),
+            **({"intents": self.intents} if self.intents else {}),
             **(self.subagents or {}),
         }
 
 
 # ── Harness ───────────────────────────────────────────────────────────────────
+
+def _intent_report(intents, timestamp, kpis: dict, saved_kwh: float, intent_mbps: float) -> dict:
+    from agent.intent import step_report
+    return step_report(intents, timestamp, kpis, saved_kwh, intent_mbps)
+
 
 def scope_qos_wakes(cands: list[int] | None, kpi_cells: dict[int, dict] | None,
                     intent_mbps: float) -> list[int] | None:
@@ -230,6 +240,7 @@ class AgentHarness:
         ops: OpsConfig | None = None,
         safety: SafetyConfig | None = None,
         agents: frozenset[str] | set[str] = frozenset(),
+        intents: "IntentSet | None" = None,
     ):
         """Wire the loop together.
 
@@ -250,6 +261,10 @@ class AgentHarness:
         fail-closed with the default breaker.
         agents: the sub-agents switched on (agent/subagents: "explainer",
         "investigator"); the policy author runs offline.
+        intents: the operator's structured intents (agent/intent.py, plan step 8). The network floor is
+        operator_intent (the runner sets it from the file); the scoped floors become sector overrides
+        of $sector_floor_mbps and the ops layer's floors, which need the per-cell policy, so they switch
+        it on; every step is reported against each intent (the log's "intents").
         """
         self.llm                    = llm
         self.validator_llm          = validator_llm or llm
@@ -259,6 +274,11 @@ class AgentHarness:
         self.enabled_tools          = enabled_tools
         self.planner_system_prompt  = planner_system_prompt
         self.policy                 = for_backend(policy)   # + oCUDU's coverage-cell ratio
+        self.intents                = intents
+        if intents is not None and intents.scoped() and not self.policy.per_cell:
+            self.policy = replace(self.policy, per_cell=True)     # sector floors are per-cell rules
+        self._intents_applied       = False
+        self._saved_kwh             = 0.0       # the ops layer's saving so far, for the energy intents
         self.bindings               = bindings or {}
         self.history: list[IterationResult] = []
         self.ops = OpsLayer(ops, float(operator_intent.split()[0])) if ops else None
@@ -300,7 +320,9 @@ class AgentHarness:
         self.prompt_hash            = prompt_hash(self.planner_text + "\n\n" + self.validator_text
                                                   + ("\n\n" + self.agent_text if self.agentic else ""))
         self.policy_hash            = self.spec.hash({"params": self.params, "policy": self.policy.name,
-                                                      "ops": asdict(ops) if ops else None})
+                                                      "ops": asdict(ops) if ops else None,
+                                                      **({"intents": intents.to_dict()["intents"]}
+                                                         if intents is not None else {})})
 
     def run_iteration(self, iteration: int, timestamp: pd.Timestamp, *args, **kwargs) -> IterationResult:
         """One decision cycle (_step, its arguments below), inside a trace of its own (agent/trace.py):
@@ -345,6 +367,19 @@ class AgentHarness:
         t_start = time.time()
 
         intent_mbps = float(self.operator_intent.split()[0])
+
+        # Structured intents (plan step 8): the scoped floors become sector overrides once the sector names
+        # are known, and the ops layer's floors for this hour
+        if self.intents is not None and pre_kpis and pre_kpis.get("per_site"):
+            from agent.intent import floors_at, overrides as intent_overrides
+            keys = sorted(pre_kpis["per_site"])
+            if not self._intents_applied:
+                self.spec = replace(self.spec, overrides=[*self.spec.overrides,
+                                                          *intent_overrides(self.intents, keys)])
+                self._intents_applied = True
+            if self.ops:
+                ts = pd.Timestamp(timestamp)
+                self.ops.floor_groups = floors_at(self.intents, ts.hour + ts.minute / 60, keys)
 
         # Ops layer: verify the new measurement (rollbacks) before deciding
         if self.ops:
@@ -398,6 +433,7 @@ class AgentHarness:
                 forecaster=self.cell_forecaster,
                 names=names,
                 harness=record,
+                spec=self.spec,
             )
 
         # Step 2 — planner proposes actions (unless the circuit breaker is open). With $agentic on: the
@@ -688,6 +724,7 @@ class AgentHarness:
             state = post_kpis or pre_kpis or {}
             price = energy_pricing_query(timestamp)["current_price_per_kwh"]
             ops_record = self.ops.end_step(approved, state, price)
+            self._saved_kwh += float((ops_record.get("energy") or {}).get("saved_kwh") or 0.0)
 
         result = IterationResult(
             iteration=iteration,
@@ -727,6 +764,8 @@ class AgentHarness:
                     **{k: agent_info[k] for k in ("escalate", "hold") if agent_info.get(k)}}
                    if mode == "agent" else {}),
             subagents=subagents,
+            intents=(_intent_report(self.intents, timestamp, post_kpis or pre_kpis or {}, self._saved_kwh,
+                                    intent_mbps) if self.intents is not None else {}),
         )
         if "explainer" in self.agents:
             from agent.subagents.explainer import explain_step

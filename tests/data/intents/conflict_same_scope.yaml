@@ -1,0 +1,4 @@
+# Rejected: two floors for the same sectors and hours with different values (which one is meant?)
+intents:
+  - {id: qos-downtown, scope: {places: [downtown]}, expectation: {min_user_throughput_mbps: 7}, window: "07:00-22:00", priority: 1}
+  - {id: qos-downtown-high, scope: {places: [downtown]}, expectation: {min_user_throughput_mbps: 9}, window: "07:00-22:00", priority: 2}

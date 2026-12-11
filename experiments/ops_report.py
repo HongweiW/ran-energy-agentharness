@@ -235,3 +235,17 @@ def agentic_counts(rows: list[dict]) -> dict:
         "escalations": sum(1 for r in rows if (r.get("agent") or {}).get("escalate")),
         "investigations": sum(len((r.get("investigation") or {}).get("cells", [])) for r in rows),
     }
+
+
+def intent_shares(rows: list[dict]) -> str:
+    """Each structured intent's share of its active steps met (plan step 8), e.g. "qos-downtown 0.93;
+    energy-day 23.1/12 kWh"; the energy target as saved over target."""
+    from agent.intent import day_report
+    out = []
+    for iid, d in day_report(rows).items():
+        f = d.get("final") or {}
+        if "kWh" in str(f.get("why", "")):
+            out.append(f"{iid} {f.get('value')}/{f.get('target'):g} kWh")
+        else:
+            out.append(f"{iid} {d['met_share']}")
+    return "; ".join(out)

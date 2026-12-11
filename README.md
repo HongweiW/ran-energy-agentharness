@@ -139,6 +139,15 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
    python -m agent.subagents.explainer output/<run>        # the day's NOC report
    python -m agent.energy_policy author "keep downtown above 10 Mbit/s by day" --runs output/<run>
    python -m eval.gate                 # prompts, policy and wiring, offline; --local adds the agent eval
+
+   # Structured intents: floors per area and hour, an energy target; checked for
+   # conflicts and feasibility, enforced per area, reported every step and on the
+   # dashboard (KPIs & power): agent/intent.py
+   python -m agent.intent draft "keep downtown above 5.5 Mbps by day and save 12 kWh a day" --out my_intents.yaml
+   python -m agent.intent check policies/intents/downtown_day.yaml --backend mock --runs output/<run>
+   USE_MOCK_RSG=1 python experiments/full_harness_vtzcycle.py --intent "5 Mbps" \
+       --policy policies/per_cell.yaml --intents policies/intents/downtown_day.yaml
+   python -m agent.intent report output/<run>
    ```
 
 ### Local

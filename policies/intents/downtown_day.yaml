@@ -1,0 +1,21 @@
+# Structured operator intents (agent/intent.py, plan step 8): run with --intents policies/intents/downtown_day.yaml.
+# Check: python -m agent.intent check policies/intents/downtown_day.yaml [--backend mock|ocudu] [--runs RUN...]
+intents:
+  - id: qos-network
+    scope: all
+    expectation: {min_user_throughput_mbps: 5}
+    priority: 1
+    doc: The network's users at 5 Mbit/s or more, all day (what --intent "5 Mbps" says).
+  - id: qos-downtown
+    scope: {places: [downtown]}
+    expectation: {min_user_throughput_mbps: 5.5}
+    window: "07:00-22:00"
+    priority: 1
+    doc: >-
+      Downtown's users at 5.5 Mbit/s or more by day: a sector floor, the rest of the network keeps 5. (The mock
+      delivers 3.6-7.7 Mbit/s by day with every cell on, so 7 would be infeasible: check --runs rejects it.)
+  - id: energy-day
+    scope: all
+    expectation: {energy_saving_kwh_day: 12}
+    priority: 2
+    doc: Save 12 kWh a day or more; reported, never traded against the floors above.
