@@ -15,6 +15,10 @@
 # A condition is checked when the policy loads. It is evaluated, not executed:
 # nothing in this file runs as code.
 #
+# A rule with `group: <switch>` applies only while that true/false parameter
+# is true (parameters.yaml). Off, it is not evaluated, shown or logged: the
+# user-aware rules (group user_aware, plan step 4) are off by default.
+#
 # A `say` is the text the Planner and the Validator read for the rule, in the
 # "### Pre-computed Action Guidance" section of the tool context. {expr} and
 # {expr:format} insert a value (Python format specs).
@@ -30,8 +34,10 @@ version: 1
 
 # Network-wide values the rules and the says share
 derived:
-  prb_gate: $prb_sleep_threshold_peak if net.peak_pricing else $prb_sleep_threshold
+  prb_gate: $prb_sleep_threshold_peak if $widen_gate_at_peak and net.peak_pricing else $prb_sleep_threshold
   tp_floor: net.intent_mbps * $throughput_headroom
+  # the capacity cell's PRB in coverage-cell PRB once its users move (1 without a ratio for the network)
+  pair_ratio: $coverage_capacity_ratio if $coverage_capacity_ratio > 0 else 1.0
 
 carrier_sleep:
 
@@ -42,8 +48,37 @@ carrier_sleep:
       say: Awake
     - id: cs.prb_gate
       when: n1.prb < prb_gate
-      say: "N1_PRB < {prb_gate:.0f}%{', peak pricing' if net.peak_pricing else ''}"
-      doc: Low load now. The gate widens to $prb_sleep_threshold_peak at peak price.
+      say: "N1_PRB < {prb_gate:.0f}%{', peak pricing' if $widen_gate_at_peak and net.peak_pricing else ''}"
+      doc: Low load now. With $widen_gate_at_peak, the gate widens to $prb_sleep_threshold_peak at peak price.
+    # Users and uplink, Huawei-style (group user_aware). Huawei enters on the
+    # capacity cell's users and its UL and DL PRB, Elisa on those plus the
+    # pair's combined load; here the pair's load is the coverage cell's once
+    # the users move, so the exit rules below compare the same quantity.
+    - id: cs.ues
+      when: n1.ues <= $ue_sleep_max
+      group: user_aware
+      say: "users ≤ {$ue_sleep_max:g}"
+      doc: Few users to move (Huawei UENumThd).
+    - id: cs.ul_prb
+      when: n1.ul_prb < $ul_prb_sleep_threshold
+      group: user_aware
+      say: "UL_PRB < {$ul_prb_sleep_threshold:g}%"
+      doc: Low uplink load too; DL PRB alone misses uploads.
+    - id: cs.pair_dl
+      when: n12.prb + n1.prb * pair_ratio < $pair_prb_max
+      group: user_aware
+      say: "coverage cell DL after the move < {$pair_prb_max:g}%"
+      doc: The coverage cell's downlink, with the capacity cell's load moved onto it, stays below $pair_prb_max.
+    - id: cs.pair_ul
+      when: n12.ul_prb + n1.ul_prb * pair_ratio < $pair_prb_max
+      group: user_aware
+      say: "UL after the move < {$pair_prb_max:g}%"
+      doc: The same for the uplink.
+    - id: cs.pair_ues
+      when: n1.ues + n12.ues <= $pair_ue_max
+      group: user_aware
+      say: "sector users ≤ {$pair_ue_max:g}"
+      doc: The coverage cell would serve the sector's users alone.
 
   # ... and no block rule does. `label` names the rule in the guidance.
   block:
@@ -64,6 +99,39 @@ carrier_sleep:
       label: by dataset
       fixed: true
       doc: The guidance names the certified dataset that lists the cell.
+    # Services, terminals and coverage (group user_aware; tools/service_mix.py)
+    - id: blk.voice
+      when: cell.voice_ues > $voice_ues_max
+      group: user_aware
+      label: voice call
+      doc: Users in a VoNR call (5QI 1, GBR) would be handed over mid-call. The cell sleeps once the call ends.
+    - id: blk.priority
+      when: cell.priority_ues > 0
+      group: user_aware
+      label: priority users
+      doc: Users with priority access (MPS, emergency services) keep the cell on.
+    - id: blk.urllc
+      when: cell.urllc_ues > 0
+      group: user_aware
+      label: URLLC slice
+      doc: A URLLC slice's latency budget does not allow the move.
+    - id: blk.n1_only
+      when: cell.n1_only_share > $n1_only_share_max
+      group: user_aware
+      label: terminals without the coverage band
+      doc: These users would have no service at all while the cell sleeps.
+    - id: blk.co_coverage
+      when: cell.co_coverage < $co_coverage_min
+      group: user_aware
+      label: coverage gap
+      doc: Part of the cell's area has no coverage cell; its users would lose service.
+    - id: blk.weak_users
+      when: not cell.asleep and cell.p5_mbps < net.intent_mbps
+      group: user_aware
+      label: weakest users below intent
+      doc: >-
+        The sector's 5th-percentile users are already below intent; the mean can still look fine.
+        Moving more users onto their cells makes it worse.
 
   # Network guards: when one holds, no cell is a sleep candidate this step.
   guards:
@@ -98,6 +166,24 @@ carrier_sleep:
       as: required
       say: Sleeping, must be on air
       fixed: true
+    # Hysteresis exits (group user_aware): the coverage cell passed the entry
+    # limit plus an offset. Same quantity as the entry rules, so a sleep does
+    # not end just because its users arrived.
+    - id: wake.pair_dl
+      when: cell.asleep and n12.prb > $pair_prb_max + $prb_exit_offset
+      as: planned
+      group: user_aware
+      say: "Sleeping, coverage cell DL > {$pair_prb_max + $prb_exit_offset:g}%"
+    - id: wake.pair_ul
+      when: cell.asleep and n12.ul_prb > $pair_prb_max + $prb_exit_offset
+      as: planned
+      group: user_aware
+      say: "Sleeping, coverage cell UL > {$pair_prb_max + $prb_exit_offset:g}%"
+    - id: wake.pair_ues
+      when: cell.asleep and n12.ues > $pair_ue_max + $ue_exit_offset
+      as: planned
+      group: user_aware
+      say: "Sleeping, coverage cell users > {$pair_ue_max + $ue_exit_offset:g}"
 
 # The operations layer (agent/ops.py), after the rules, in this order. Off
 # for a run with --ops none. A stage can be switched off here or with --ops,

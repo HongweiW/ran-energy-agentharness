@@ -107,8 +107,10 @@ def run_summary(run_dir: Path, running: bool | None = None) -> dict:
 
 
 def _cells(state: dict) -> dict:
+    extra = ("n1_ues", "n12_ues", "n1_ul_prb", "n12_ul_prb", "p5_qos")     # where the backend reports them (step 4)
     return {k: {"n1_prb": round(v.get("n1_prb", 0.0), 1), "n12_prb": round(v.get("n12_prb", 0.0), 1),
-                "qos": round(v.get("avg_qos", 0.0), 3), "asleep": bool(v.get("n1_sleeping"))}
+                "qos": round(v.get("avg_qos", 0.0), 3), "asleep": bool(v.get("n1_sleeping")),
+                **{x: round(v[x], 2) for x in extra if x in v}}
             for k, v in (state.get("per_site") or {}).items()}
 
 

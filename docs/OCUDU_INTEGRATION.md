@@ -40,6 +40,9 @@ It reuses the existing work:
 | Traffic level over the day | the harness's schedule (`_TRAFFIC_PROFILES`), as with VIAVI |
 | Sim 1 | **model**: the twin, fitted to oCUDU's measurements; each Sim 2 logs its error (`extra.twin_error`) |
 | History (`historical_kpi.csv`) | **measured** once oCUDU runs exist (`build_data --runs`), synthetic before that |
+| Users per cell (`RRC.ConnMean`) | the users the traffic emulation places on each cell, those its test UEs stand for (plan step 4) |
+| Uplink PRB (`RRU.PrbTotUl`) | **modelled** from those users (`topology.yaml`: `user_ul_rate_mbps`, `ul_capacity_mbps`, `sector_ul_factors`): the test UEs send a fixed 0.5 Mbit/s |
+| Service mix (`service_mix.csv`) | synthetic, cut to the topology's cells (`generators/generate_service_mix.py`) |
 | Neighbour / load-shift data | from `topology.yaml`, the same rule the emulation applies |
 | Faults, maintenance, prices | still synthetic (`data/ocudu/PROVENANCE.json` lists each file) |
 

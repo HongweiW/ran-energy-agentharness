@@ -7,8 +7,8 @@ checked when the policy loads.
 | File | Holds |
 |---|---|
 | `rules.yaml` | The rules, in the order they apply: which cells may sleep (`enter`, `block`, `guards`, `together`), which must wake (`exit`), the operations stages after them, and the guardrails in code on the actions. Every rule has an id that the run log carries, on each action and each rejection. |
-| `parameters.yaml` | Every number the rules use, with its unit, bounds (the safety floors) and whether the tuner may change it. |
-| `inputs.yaml` | What a rule can read about a cell (`cell.*`, `n1.*`, `n12.*`) or the network (`net.*`), and where each value comes from. |
+| `parameters.yaml` | Every number the rules use, with its unit, bounds (the safety floors) and whether the tuner may change it, and the true/false switches (`user_aware`, `widen_gate_at_peak`). |
+| `inputs.yaml` | What a rule can read about a cell (`cell.*`, `n1.*`, `n12.*`) or the network (`net.*`), and where each value comes from: the measurement, a tool, a certified dataset, a synthetic dataset or the intent. |
 | `levers.yaml` | The ways to save energy and what each state costs: power, capacity, switching energy, time to come back. Only `carrier_sleep` (light and deep) for now. |
 | `objective.yaml` | What a run is scored on (kWh by default) and the penalty weights. |
 
@@ -35,16 +35,44 @@ The prompts the LLMs read are in `agent/prompts/`. Two of them name a parameter 
    (`python -m experiments.ops_ab`).
 4. Run the tests: `python -m pytest tests/`.
 
-For one run only, without editing the folder: `--policy <file>` (thresholds, as in `policies/tuned*.yaml`) or
-`--ops <file>` (operations values, `agent/ops.OpsConfig` names). `ENERGY_POLICY_DIR=<folder>` runs a whole other
-copy of this folder.
+For one run only, without editing the folder: `--policy <file>` (thresholds and switches, as in
+`policies/tuned*.yaml` or `policies/user_aware.yaml`) or `--ops <file>` (operations values, `agent/ops.OpsConfig`
+names). `ENERGY_POLICY_DIR=<folder>` runs a whole other copy of this folder.
+
+## Switches and rule groups
+
+A rule with `group: <switch>` applies only while that true/false parameter is true. Switched off, it is not
+evaluated, not shown to the LLMs and not logged, so a run with the switch off decides exactly as if the rule were
+not in the file. A safety rule (`fixed: true`) cannot be in a group.
+
+- `user_aware` (off by default) switches the Huawei-style rules of plan step 4: users and uplink on the capacity
+  cell (`cs.ues`, `cs.ul_prb`), the coverage cell's load once the users move (`cs.pair_dl`, `cs.pair_ul`,
+  `cs.pair_ues`) with hysteresis exits on the same quantities (`wake.pair_*`), and blocks for voice calls, priority
+  and URLLC users, terminals without the coverage band, coverage gaps and the weakest users (`blk.voice` ...
+  `blk.weak_users`). `policies/user_aware.yaml` turns it on for a run; `python -m experiments.ops_ab` compares
+  `full_ops` with `ops_users`.
+- `widen_gate_at_peak` (off since step 4, always on before): widen the sleep gate from `$prb_sleep_threshold` to
+  `$prb_sleep_threshold_peak` while the electricity price is at its peak.
+
+Users, uplink PRB and the sector's 5th-percentile user throughput come from the measurement (mock: modelled;
+oCUDU: the users the traffic emulation places on each cell, uplink modelled). The service mix (voice, priority and
+URLLC users, terminals without the coverage band, co-coverage) is a synthetic dataset,
+`data/<backend>/service_mix.csv` (`generators/generate_service_mix.py`), read only while `user_aware` is on.
+
+When the backend does not measure an input a switched-on rule needs (VIAVI reports no users yet), the rule is
+skipped: an enter rule does not hold the cell out, a block or exit rule does nothing. The guidance says
+`Not checked, no measurement: <rule> (cells ...)` and the log has `tool_blocks.rule_skipped`. A rule whose tool
+the run switched off is not listed: that is the ablation, not missing data.
 
 ## In the log
 
 Every step in `iterations.jsonl` carries:
 - `policy_hash`: this folder's content plus the run's values; comments and layout do not change it
 - `planner_prompt`, `validator_prompt`, `prompt_hash`: the prompt ids and the text actually sent
-- `tool_blocks.rule_hits`: `{rule id: cells}` for every rule that acted that step
+- `tool_blocks.rule_hits`: `{rule id: cells}` for every rule that acted that step; `tool_blocks.rule_skipped`:
+  `{rule id: cells}` for the rules that had no measurement to check
+- `pre_kpis` / `post_kpis`: per sector, `n1_ues`, `n12_ues`, `n1_ul_prb`, `n12_ul_prb` and `p5_qos` where the backend
+  reports them, and `p5_throughput_mbps` for the network
 - `proposed_actions` and `approved_actions`: each action with its `lever` and `state`, the `rule_ids` that put it on
   the cell's menu, and its `source` (`planner` or `harness`). A sleep names the `enter` rules; a wake names the exit,
   ops or guardrail rule that asked for it; a wake the Planner chose itself names none.
@@ -67,5 +95,5 @@ Step 5 adds levers to `levers.yaml`, and with them more options on each cell's m
 
 ## Not yet here
 
-Per-cell overrides (finding 3, plan step 6), more levers (RF channel switching, bandwidth; step 5), and the
-Huawei-style inputs such as user counts and uplink PRB (step 4). See `docs/ENERGY_SAVING_PLAN.md`.
+Per-cell overrides (finding 3, plan step 6) and more levers (RF channel switching, bandwidth; step 5). See
+`docs/ENERGY_SAVING_PLAN.md`.

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -68,12 +69,22 @@ def test_calibration_can_be_switched_off():
 
 def test_calibrated_mock_reproduces_the_viavi_default_run():
     """The 5 Mbps default-policy full harness on VIAVI (three identical runs):
-    reward 0.6448, 65.5% of sleepable cells asleep, 100 switches."""
+    reward 0.6448, 65.5% of sleepable cells asleep, 100 switches. Those runs
+    widened the sleep gate at peak price, the default before plan step 4."""
     if connect_scenario().calibration is None:
         return  # no calibration file
-    m = evaluate(DEFAULT_POLICY, [5.0], 96, "energy", 5.0, 0.01)
+    m = evaluate(replace(DEFAULT_POLICY, widen_gate_at_peak=True), [5.0], 96, "energy", 5.0, 0.01)
     assert (m["reward"], m["mean_sleep_fraction"], m["switches"]) == (0.6448, 0.6553, 100)
     assert m["avoidable_violation_rate"] == 0.0 and m["qos_violation_rate"] == 0.125
+
+
+def test_the_default_no_longer_widens_the_gate_at_peak_price():
+    """Plan step 4: without the peak-price gate the same day sleeps less and switches less."""
+    if connect_scenario().calibration is None:
+        return
+    m = evaluate(DEFAULT_POLICY, [5.0], 96, "energy", 5.0, 0.01)
+    assert (m["reward"], m["mean_sleep_fraction"], m["switches"]) == (0.5871, 0.5967, 92)
+    assert m["avoidable_violation_rate"] == 0.0
 
 
 if __name__ == "__main__":

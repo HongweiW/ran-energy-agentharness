@@ -40,6 +40,7 @@ from typing import Any
 from tools.historical_kpi    import query as historical_kpi_query
 from tools.traffic_prediction import query as traffic_forecast_query
 from tools.alarm_fault        import query as alarm_fault_query
+from tools.service_mix        import query as service_mix_query
 from tools.interference       import query as interference_query
 from tools.energy_pricing     import query as energy_pricing_query
 from agent.policy             import DEFAULT_POLICY, Policy
@@ -73,6 +74,7 @@ def assemble(
     ops=None,
     n12_prb: dict[int, float] | None = None,
     spec: Spec | None = None,
+    kpi_cells: dict[int, dict] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """
     Build the tool context for one cycle.
@@ -89,7 +91,10 @@ def assemble(
 
     policy supplies the run's parameter values (agent/policy.py); None uses
     the defaults. spec is the policy folder whose rules decide
-    (agent/energy_policy); None uses policies/energy.
+    (agent/energy_policy); None uses policies/energy. kpi_cells is the step's
+    measurement per cell ({cell_id: per_site entry of the KPIs}), for the
+    users / uplink / weakest-user inputs; while $user_aware is on, the service
+    mix (tools/service_mix.py) is read too and logged as ctx["service_mix"].
 
     ops (an agent/ops.OpsLayer, optional) shapes the guidance: it holds back
     sleep candidates (hysteresis, dwell, quarantine, rate limit, energy),
@@ -218,10 +223,15 @@ def assemble(
     if enabled_tools or bindings:
         spec = spec or default_spec()
         params = params_for(policy, spec=spec)
+        service = None
+        if params.get("user_aware"):
+            service = service_mix_query(timestamp)
+            ctx["service_mix"] = service
         state = build_state(spec, cell_ids=cell_ids, utilization=current_utilization,
                             sleeping=sleeping_cell_ids, n12_prb=n12_prb, enabled_tools=enabled_tools,
                             tool_data=ctx, role_blocked=role_blocked if bindings else None,
-                            throughput_mbps=current_throughput_mbps, intent_mbps=intent_mbps)
+                            throughput_mbps=current_throughput_mbps, intent_mbps=intent_mbps,
+                            kpi_cells=kpi_cells, service=service)
         out = evaluate(spec, state, params)
         sleep_candidates, wake_candidates = out.candidates, out.planned_wake
         ctx["sleep_candidates"] = sleep_candidates
@@ -278,6 +288,8 @@ def assemble(
             **({"ops_held": sorted(shaped.held), "ops_forced_wake": sorted(shaped.forced_wake),
                 "ops_wake_deferred": shaped.wake_deferred} if shaped else {}),
             "rule_hits":            hits,
+            # rules that could not be checked for want of data (the backend does not measure the input)
+            **({"rule_skipped": out.skipped} if out.skipped else {}),
         }
 
         lines += guidance_lines(spec, out, state, params, sleep=sleep_candidates, wake=wake_candidates,

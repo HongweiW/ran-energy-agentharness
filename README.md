@@ -107,6 +107,12 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
    python -m mock_rsg.calibrate output/run_*     # writes mock_rsg/viavi_calibration.json; leaves out runs from older VIAVI setups
    python experiments/tune_policy.py --trials 40
    python experiments/full_harness_vtzcycle.py --rsg-host $RSG_HOST --intent "5 Mbps" --policy policies/tuned.yaml
+
+   # User- and service-aware rules (users, uplink, the coverage cell's load,
+   # voice / priority / URLLC users, terminals, co-coverage; off by default):
+   # policies/energy/README.md "Switches and rule groups"
+   python experiments/full_harness_vtzcycle.py --intent "5 Mbps" --policy policies/user_aware.yaml
+   python -m experiments.ops_ab --conditions full_ops ops_users      # the A/B on mock and the oCUDU fake
    ```
 
 ### Local

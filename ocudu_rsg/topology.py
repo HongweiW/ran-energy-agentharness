@@ -43,6 +43,18 @@ class Topology:
     sector_weights: list[float]
     neighbours: dict[int, dict[int, float]]
     cells: list[Cell] = field(default_factory=list)
+    # uplink, modelled (plan step 4): the DU's test UEs send a fixed uplink, so
+    # the harness computes UL PRB from the users a cell serves
+    user_ul_rate_mbps: float = 0.0
+    sector_ul_factors: list[float] = field(default_factory=list)
+
+    def ul_prb(self, cell: Cell, users: float) -> float:
+        """Modelled uplink PRB % of a cell serving these users (0 without ul_capacity_mbps)."""
+        cap = float(self.layers[cell.layer].get("ul_capacity_mbps") or 0.0)
+        f = self.sector_ul_factors[cell.sector_idx] if self.sector_ul_factors else 1.0
+        if cap <= 0 or users <= 0:
+            return 0.0
+        return round(min(100.0, 100.0 * users * self.user_ul_rate_mbps * f / cap), 1)
 
     @property
     def n1(self) -> list[Cell]:
@@ -100,6 +112,8 @@ def load(path: str | Path | None = None) -> Topology:
         n1_share=float(raw["n1_share"]),
         user_rate_mbps=float(raw["user_rate_mbps"]),
         sector_weights=weights,
+        user_ul_rate_mbps=float(raw.get("user_ul_rate_mbps", 0.0)),
+        sector_ul_factors=[float(x) for x in raw.get("sector_ul_factors") or [1.0] * n_sec],
         neighbours={int(k): {int(a): float(b) for a, b in v.items()}
                     for k, v in (raw.get("neighbours") or {}).items()},
         cells=cells,

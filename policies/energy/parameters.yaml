@@ -27,7 +27,15 @@ parameters:
     unit: "% PRB"
     bounds: [8.0, 40.0]
     tune: true
-    doc: The same gate while the electricity price is at its peak tier, when each sleeping cell saves more.
+    doc: >-
+      The same gate while the electricity price is at its peak tier, when each sleeping cell saves more.
+      Used only while $widen_gate_at_peak is true.
+  widen_gate_at_peak:
+    value: false
+    doc: >-
+      At the peak electricity price, widen the sleep gate from $prb_sleep_threshold to
+      $prb_sleep_threshold_peak. Off since plan step 4: it trades users' throughput for money with no
+      check on who is in the cell. Before step 4 it was always on.
   throughput_headroom:
     value: 1.1
     unit: "× intent"
@@ -65,6 +73,69 @@ parameters:
     doc: >-
       The Planner prompt (planner.v2) asks it to leave out a sleep candidate whose N12_PRB is above
       this. A soft rule: the Planner applies it, the harness does not enforce it.
+
+  # ── Users and services (rules.yaml, group user_aware; plan step 4) ────────
+  user_aware:
+    value: false
+    doc: >-
+      Switches on the rules with `group: user_aware` in rules.yaml: users, uplink and the coverage
+      cell's load with hysteresis (Huawei, Elisa), voice / priority / URLLC users, terminals without
+      the coverage band, co-coverage, the weakest users. Off: the harness decides on downlink PRB as
+      before step 4. For one run: --policy policies/user_aware.yaml.
+  ue_sleep_max:
+    value: 6.0
+    unit: users
+    bounds: [0.0, 50.0]
+    doc: >-
+      An N1 cell with more RRC-connected users than this is not a sleep candidate (Huawei UENumThd).
+      Counted on the capacity cell, as Huawei does and as Elisa's data supports (the capacity cell's
+      users predict the coverage cell's KPIs best).
+  ul_prb_sleep_threshold:
+    value: 15.0
+    unit: "% PRB"
+    bounds: [4.0, 40.0]
+    doc: An N1 cell with uplink PRB load at or above this is not a sleep candidate.
+  pair_prb_max:
+    value: 50.0
+    unit: "% PRB"
+    bounds: [20.0, 85.0]
+    doc: >-
+      No sleep when the coverage cell's downlink or uplink load, once the capacity cell's users have
+      moved to it, would reach this. A sleeping cell wakes when its coverage cell passes this plus
+      $prb_exit_offset.
+  prb_exit_offset:
+    value: 15.0
+    unit: "% PRB"
+    bounds: [5.0, 40.0]
+    doc: The hysteresis between the pair load that allows a sleep and the one that ends it.
+  pair_ue_max:
+    value: 15.0
+    unit: users
+    bounds: [2.0, 100.0]
+    doc: >-
+      No sleep when the sector's users (capacity + coverage cell) are above this: the coverage cell
+      would serve them all. A sleeping cell wakes when its coverage cell passes this plus
+      $ue_exit_offset.
+  ue_exit_offset:
+    value: 5.0
+    unit: users
+    bounds: [1.0, 30.0]
+    doc: The hysteresis between the users that allow a sleep and the users that end it.
+  voice_ues_max:
+    value: 0
+    unit: users
+    bounds: [0, 20]
+    doc: An N1 cell with more users in a voice call (VoNR, GBR) than this is not put to sleep.
+  n1_only_share_max:
+    value: 0.05
+    unit: share
+    bounds: [0.0, 0.5]
+    doc: An N1 cell whose share of users without the coverage band is above this is not put to sleep.
+  co_coverage_min:
+    value: 0.9
+    unit: share
+    bounds: [0.5, 1.0]
+    doc: An N1 cell whose coverage cell covers less of its area than this is not put to sleep.
 
   # ── Change control (agent/ops.py, stage change_control) ───────────────────
   sleep_entry_steps:

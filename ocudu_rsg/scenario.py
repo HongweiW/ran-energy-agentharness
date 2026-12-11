@@ -70,6 +70,8 @@ def parse_reports(topo, reports: list[dict], users: dict[str, float], locked: se
     cell's DL rate summed over its test UEs, divided by the users it stands
     for, one UEReports row per user (so the mean is per user, as in VIAVI).
     Cells without a report (locked, or down) read 0 PRB and 0 Mbit/s.
+    RRC.ConnMean is the users the cell serves (those its test UEs stand for),
+    RRU.PrbTotUl their modelled uplink (Topology.ul_prb); 0 when locked.
     """
     prb_rows: dict[int, list[list[float]]] = {}
     rate: dict[int, list[float]] = {}
@@ -91,9 +93,12 @@ def parse_reports(topo, reports: list[dict], users: dict[str, float], locked: se
             if dl_idx:
                 vals = [r[i] for r in rows for i in dl_idx if i < len(r)]
                 prb_pct = round(min(100.0, 100.0 * sum(vals) / len(vals) / nof_prb), 1)
-        cell_rows.append({"Viavi.Cell.Name": cell.name, "RRU.PrbTotDl": prb_pct,
-                          "Viavi.isEnergySaving": int(cell.name in locked)})
         u = users.get(cell.name, 0.0)
+        on = cell.name not in locked
+        cell_rows.append({"Viavi.Cell.Name": cell.name, "RRU.PrbTotDl": prb_pct,
+                          "Viavi.isEnergySaving": int(not on),
+                          "RRC.ConnMean": round(u, 1) if on else 0.0,
+                          "RRU.PrbTotUl": topo.ul_prb(cell, u) if on else 0.0})
         if u > 0 and cell.name not in locked:
             mbps = sum(rate.get(cell.pci, [0.0])) / max(1, len(rate.get(cell.pci, []))) / 1e6
             ue_rows += [{"DRB.UEThpDl": mbps / u, "Viavi.Cell.Name": cell.name}] * max(1, round(u))
@@ -282,7 +287,9 @@ class TwinSession:
             offered = 0.0 if off else users[c.name] * rate
             cap = self.twin.capacity[c.name]
             cells.append({"Viavi.Cell.Name": c.name, "Viavi.isEnergySaving": int(off),
-                          "RRU.PrbTotDl": round(min(100.0, 100.0 * offered / cap), 1)})
+                          "RRU.PrbTotDl": round(min(100.0, 100.0 * offered / cap), 1),
+                          "RRC.ConnMean": 0.0 if off else round(users[c.name], 1),
+                          "RRU.PrbTotUl": 0.0 if off else topo.ul_prb(c, users[c.name])})
             if offered > 0:
                 ues += [{"DRB.UEThpDl": min(offered, cap) / users[c.name], "Viavi.Cell.Name": c.name}] \
                     * max(1, round(users[c.name]))

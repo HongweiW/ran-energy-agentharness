@@ -27,7 +27,18 @@ COMPUTED = frozenset({
     "cell.asleep", "n1.prb", "n12.prb", "cell.fault_active", "cell.load_shift_safe", "cell.must_be_on_air",
     "net.surge_imminent", "net.surge_step", "net.pricing_tier", "net.peak_pricing",
     "net.throughput_mbps", "net.intent_mbps",
+    # users, uplink and the weakest users (plan step 4): from the measurement when the backend reports them
+    "n1.ues", "n12.ues", "n1.ul_prb", "n12.ul_prb", "cell.p5_mbps",
+    # the sector's services and terminals: the synthetic service-mix dataset (tools/service_mix.py)
+    "cell.voice_ues", "cell.priority_ues", "cell.urllc_ues", "cell.n1_only_share", "cell.co_coverage",
 })
+
+# per_site KPI key (experiments/common._compute_kpis) -> input
+KPI_INPUTS = {"n1_ues": "n1.ues", "n12_ues": "n12.ues", "n1_ul_prb": "n1.ul_prb", "n12_ul_prb": "n12.ul_prb",
+              "p5_qos": "cell.p5_mbps"}
+# service-mix column -> input; the user counts are capped at the N1 cell's measured users
+SERVICE_COUNTS = {"voice_ues": "cell.voice_ues", "priority_ues": "cell.priority_ues", "urllc_ues": "cell.urllc_ues"}
+SERVICE_SHARES = {"n1_only_share": "cell.n1_only_share", "co_coverage": "cell.co_coverage"}
 
 
 @dataclass
@@ -54,11 +65,15 @@ class State:
 def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float], sleeping: list[int] | None,
                 n12_prb: dict[int, float] | None, enabled_tools, tool_data: dict[str, Any],
                 role_blocked: dict[str, list[int]] | None, throughput_mbps: float | None,
-                intent_mbps: float | None) -> State:
+                intent_mbps: float | None, kpi_cells: dict[int, dict] | None = None,
+                service: dict[int, dict] | None = None) -> State:
     """The step's inputs. tool_data holds the answers of the enabled tools under
     their names (alarm_fault, interference, traffic_forecast, energy_pricing),
     as agent/context.assemble stores them in its context dict. role_blocked is
-    None when the run has no certified datasets, else {dataset: active cells}."""
+    None when the run has no certified datasets, else {dataset: active cells}.
+    kpi_cells is the measurement per cell ({cell: per_site entry}): an input
+    its backend does not report (no n1_ues key ...) is unavailable. service
+    is the service-mix row per cell, None when the run does not read it."""
     asleep = set(sleeping or [])
     on = set(enabled_tools or ())
     missing = {n: d["missing"] for n, d in spec.inputs.items() if "missing" in d}
@@ -81,6 +96,17 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
         put(d, "cell.load_shift_safe", (shift.get(c) or {}).get("safe", True),
             "interference" in on and c in shift)
         put(d, "cell.must_be_on_air", c in must, role_blocked is not None)
+        k = (kpi_cells or {}).get(c) or {}
+        for key, name in KPI_INPUTS.items():
+            put(d, name, k.get(key), k.get(key) is not None)
+        row = (service or {}).get(c)
+        for key, name in SERVICE_COUNTS.items():
+            v = None if row is None else int(row[key])
+            if v is not None and "n1.ues" in d:
+                v = min(v, int(round(d["n1.ues"])))
+            put(d, name, v, v is not None)
+        for key, name in SERVICE_SHARES.items():
+            put(d, name, None if row is None else float(row[key]), row is not None)
         cells[c] = d
 
     net: dict[str, Any] = {}

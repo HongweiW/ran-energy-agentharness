@@ -88,6 +88,8 @@ def show(spec: Spec) -> str:
     for r in [*spec.enter, *spec.block, *spec.guards, *spec.exits]:
         for p in r.expr.params | {p for se in (r.say.exprs if r.say else ()) for p in se.params}:
             used[p].append(r.id)
+    for g, rids in spec.groups().items():
+        used[g].append(f"switches {len(rids)} rules")
     for s in spec.stages:
         for rid, doc in s.rules:
             for p in re.findall(r"\$([A-Za-z_]\w*)", doc):
@@ -109,7 +111,9 @@ def show(spec: Spec) -> str:
            f"Defaults hash `{spec.hash()}`. {_summary(spec)}.", "", "## Parameters", "",
            "| Parameter | Value | Unit | Bounds | Tuned | Used by | Meaning |", "|---|---|---|---|---|---|---|"]
     for n, p in spec.params.items():
-        out.append(f"| `{n}` | {p.value} | {p.unit} | {list(p.bounds)} | {'yes' if p.tune else ''} | "
+        bounds = "true / false" if p.kind == "bool" else list(p.bounds)
+        value = str(p.value).lower() if p.kind == "bool" else p.value
+        out.append(f"| `{n}` | {value} | {p.unit} | {bounds} | {'yes' if p.tune else ''} | "
                    f"{', '.join(used[n]) or 'ops layer'} | {p.doc} |")
     if spec.constraints:
         out += ["", "Constraints: " + "; ".join(f"`{e.text}` ({cid})" for cid, e, _ in spec.constraints)]
@@ -118,12 +122,12 @@ def show(spec: Spec) -> str:
             "|---|---|---|---|---|"]
     for r in [*spec.enter, *spec.block, *spec.guards]:
         out.append(f"| `{r.id}` | {r.section} | `{r.expr.text}` | {r.say.text if r.say else r.label} | "
-                   f"{'fixed. ' if r.fixed else ''}{r.doc} |")
+                   f"{'fixed. ' if r.fixed else ''}{f'only with ${r.group}. ' if r.group else ''}{r.doc} |")
     for t in spec.together:
         out.append(f"| `{t.id}` | together | set check `{t.check}` | {t.label} | {t.doc} |")
     for r in spec.exits:
         out.append(f"| `{r.id}` | exit ({r.as_}) | `{r.expr.text}` | {r.say.text if r.say else ''} | "
-                   f"{'fixed. ' if r.fixed else ''}{r.doc} |")
+                   f"{'fixed. ' if r.fixed else ''}{f'only with ${r.group}. ' if r.group else ''}{r.doc} |")
     out += ["", "## Ops stages (agent/ops.py), in order", ""]
     for s in spec.stages:
         out.append(f"**{s.id}**{'' if s.enabled else ' (off)'}")

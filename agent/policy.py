@@ -49,6 +49,19 @@ class Policy:
     coverage_capacity_ratio: float = _P["coverage_capacity_ratio"]
     # not tuned: the Planner prompt's soft N12 rule (agent/prompts/planner.v2.md)
     planner_skip_n12_prb_pct: float = _P["planner_skip_n12_prb_pct"]
+    # the peak-price gate, off since plan step 4
+    widen_gate_at_peak: bool = _P["widen_gate_at_peak"]
+    # the user- and service-aware rules (rules.yaml group user_aware), off by default
+    user_aware: bool = _P["user_aware"]
+    ue_sleep_max: float = _P["ue_sleep_max"]
+    ul_prb_sleep_threshold: float = _P["ul_prb_sleep_threshold"]
+    pair_prb_max: float = _P["pair_prb_max"]
+    prb_exit_offset: float = _P["prb_exit_offset"]
+    pair_ue_max: float = _P["pair_ue_max"]
+    ue_exit_offset: float = _P["ue_exit_offset"]
+    voice_ues_max: int = _P["voice_ues_max"]
+    n1_only_share_max: float = _P["n1_only_share_max"]
+    co_coverage_min: float = _P["co_coverage_min"]
 
 
 DEFAULT_POLICY = Policy()

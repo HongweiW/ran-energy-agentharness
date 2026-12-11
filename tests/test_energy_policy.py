@@ -107,7 +107,7 @@ def test_a_broken_policy_is_refused_with_the_reason(folder, edit, message):
 
 
 def test_inputs_yaml_matches_the_state_builder(folder):
-    _edit(folder, "inputs", lambda d: d["inputs"].pop("n12.prb"))
+    _edit(folder, "inputs", lambda d: d["inputs"].pop("net.pricing_tier"))     # no rule reads it
     assert any("does not declare" in p for p in check(str(folder)))
 
 

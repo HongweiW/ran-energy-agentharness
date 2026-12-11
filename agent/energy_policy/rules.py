@@ -9,9 +9,14 @@ Evaluate the carrier_sleep rules of policies/energy/rules.yaml for one step.
 
 The order is the file's: enter and block rules per cell, then the network
 guards, then the candidates as a set (together), then the exit rules. A
-rule that reads an unavailable input (its tool is off) does not fire: a
-block or exit rule then does nothing, and an enter rule does not hold the
-cell out unless it says `if_missing: hold`.
+rule that reads an unavailable input (its tool is off, or the backend does
+not measure it) does not fire: a block or exit rule then does nothing, and
+an enter rule does not hold the cell out unless it says `if_missing: hold`.
+Such a rule is listed in out.skipped, which is logged, when the input is one
+the measurement or a dataset should give (source kpi or dataset:<d>); a
+rule whose tool or catalog the run switched off is not listed. A rule in a group
+whose switch is off ($user_aware ...) is not evaluated at all
+(Spec.active).
 
 Role in the harness: agent/context.assemble builds the state
 (agent/energy_policy/state.py), calls evaluate, hands the candidates and
@@ -40,6 +45,7 @@ class Outcome:
     planned_wake: list[int]
     required_wake: list[int]
     values: dict[str, Any] = field(default_factory=dict)   # derived values, for the says
+    skipped: dict[str, list[int]] = field(default_factory=dict)   # rule -> cells it could not check (no data)
 
     def rule_hits(self) -> dict[str, Any]:
         """{rule id: cells} for every rule that acted this step; a guard maps to true."""
@@ -70,14 +76,29 @@ def env_for(spec: Spec, state: State, params: dict[str, Any], cell: int | None =
 
 def _holds(rule: Rule, env: Env) -> bool | None:
     """True / False, or None when the rule reads an unavailable input."""
+    return _check(rule, env)[0]
+
+
+def _check(rule: Rule, env: Env) -> tuple[bool | None, str]:
+    """(_holds, the unavailable input's name or "")."""
     try:
-        return bool(rule.expr.eval(env))
-    except Unavailable:
-        return None
+        return bool(rule.expr.eval(env)), ""
+    except Unavailable as e:
+        return None, str(e.args[0]) if e.args else ""
 
 
 def evaluate(spec: Spec, state: State, params: dict[str, Any]) -> Outcome:
+    spec = spec.active(params)
     cache: dict = {}
+    skipped: dict[str, list[int]] = {}
+
+    def holds(rule: Rule, env: Env, cell: int | None) -> bool | None:
+        h, missing = _check(rule, env)
+        src = str(spec.inputs.get(missing, {}).get("source", ""))
+        if h is None and (src == "kpi" or src.startswith("dataset:")):
+            skipped.setdefault(rule.id, []).append(-1 if cell is None else cell)
+        return h
+
     envs = {c: env_for(spec, state, params, c, cache) for c in state.cell_ids}
     net_env = env_for(spec, state, params, None, cache)
 
@@ -87,18 +108,18 @@ def evaluate(spec: Spec, state: State, params: dict[str, Any]) -> Outcome:
     for c in state.cell_ids:
         ok = True
         for r in spec.enter:
-            h = _holds(r, envs[c])
+            h = holds(r, envs[c], c)
             if h is False or (h is None and r.if_missing == "hold"):
                 not_met[r.id].append(c)
                 ok = False
         for r in spec.block:
-            if _holds(r, envs[c]):
+            if holds(r, envs[c], c):
                 blocked[r.id].append(c)
                 ok = False
         if ok:
             eligible.append(c)
 
-    guards = [r.id for r in spec.guards if _holds(r, net_env)]
+    guards = [r.id for r in spec.guards if holds(r, net_env, None)]
     candidates = [] if guards else sorted(eligible)
 
     together: dict[str, dict[int, str]] = {}
@@ -113,7 +134,7 @@ def evaluate(spec: Spec, state: State, params: dict[str, Any]) -> Outcome:
             candidates = sorted(kept)
         together[t.id] = dropped
 
-    exits = {r.id: sorted(c for c in state.cell_ids if _holds(r, envs[c])) for r in spec.exits}
+    exits = {r.id: sorted(c for c in state.cell_ids if holds(r, envs[c], c)) for r in spec.exits}
     planned = sorted({c for r in spec.exits if r.as_ == "planned" for c in exits[r.id]})
     required = sorted({c for r in spec.exits if r.as_ == "required" for c in exits[r.id]})
     values = {}
@@ -122,4 +143,4 @@ def evaluate(spec: Spec, state: State, params: dict[str, Any]) -> Outcome:
             values[name] = net_env.derived(name)
         except Unavailable:
             pass
-    return Outcome(candidates, not_met, blocked, guards, together, exits, planned, required, values)
+    return Outcome(candidates, not_met, blocked, guards, together, exits, planned, required, values, skipped)

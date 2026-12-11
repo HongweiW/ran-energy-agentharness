@@ -442,6 +442,10 @@ function renderCell(v) {
       tile('N1 PRB load', c.asleep ? '–' : fmt1(c.n1_prb), '%', hhmm(s.minute)),
       tile('N12 PRB load', fmt1(c.n12_prb), '%', `${site}/N12/${sector} · coverage, always on`),
       tile('User throughput', fmt2(c.qos), 'Mbit/s', 'mean over the N1 cell\'s users'),
+      ...(c.n1_ues === undefined ? [] : [
+        tile('Users', `${fmt1(c.n1_ues)} / ${fmt1(c.n12_ues)}`, '', 'RRC-connected on N1 / N12'),
+        tile('UL PRB load', `${fmt1(c.n1_ul_prb)} / ${fmt1(c.n12_ul_prb)}`, '%', 'N1 / N12'),
+        tile('Weakest users', c.p5_qos === undefined ? '–' : fmt2(c.p5_qos), 'Mbit/s', '5th percentile in the sector')]),
       tile('Asleep today', `${fmt1(soFar().filter(d => (d.cells[key] || {}).asleep).length * 0.25)}`, 'h', 'of the elapsed day'),
       tile('Switches today', `${soFar().reduce((a, d) => a + d.approved.filter(x => x.cell === key).length, 0)}`, '', 'sleep + wake on this cell')));
   const charts = h('div', { class: 'charts' });

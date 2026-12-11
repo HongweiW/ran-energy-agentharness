@@ -272,7 +272,7 @@ def test_an_off_menu_action_is_rejected_in_code_before_any_simulation():
     r, applied, _ = _run(json.dumps([{"action": "sleep", "cell_id": 0, "reason": "low"},
                                      {"cell_id": 1, "lever": "rf_channels", "state": "2T2R", "reason": "x"},
                                      {"action": "sleep", "cell_id": 3, "reason": "asleep"}]), sleeping=[3])
-    assert [(a["cell_id"], a["source"], a["rule_ids"]) for a in applied] == [(0, "planner", [r.id for r in SPEC.enter])]
+    assert [(a["cell_id"], a["source"], a["rule_ids"]) for a in applied] == [(0, "planner", ["cs.awake", "cs.prb_gate"])]
     assert [(x["cell_id"], x["rejected_by"]) for x in r.rejected_actions] == [(1, "gr.on_menu"), (3, "gr.on_menu")]
     assert r.rejected_rules == {1: "gr.on_menu", 3: "gr.on_menu"}
     assert r.to_dict()["planner_format"] == "text"                      # the stub cannot bind a schema

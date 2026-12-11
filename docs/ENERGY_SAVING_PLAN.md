@@ -379,6 +379,124 @@ reasoning). Day #4 logs the same failure as `cut_off`.
 - Done when: A/B `full_ops` vs `full_ops + inputs` on mock and oCUDU, reporting kWh, sleeps over users, hidden QoS and
   5th-percentile throughput.
 
+*Step 4 result (2026-12-11).* What was built:
+- **New inputs** (`inputs.yaml`, `agent/energy_policy/state.py`):
+  - From the measurement: users on the N1 and N12 cell (`n1.ues`, `n12.ues`), uplink PRB (`n1.ul_prb`,
+    `n12.ul_prb`), and the sector's 5th-percentile user throughput (`cell.p5_mbps`).
+  - From a synthetic dataset (`dataset:service_mix`): voice, priority and URLLC users, the share of terminals without
+    the coverage band, and co-coverage.
+  - Every backend that reports users logs them in `pre_kpis` / `post_kpis`, along with the network's
+    `p5_throughput_mbps`.
+- **Backends.**
+  - Mock: users from its own PRB model plus light users per cell; uplink from a per-cell UL ratio (cells 3, 7 and 12
+    are uplink-heavy). A sleeping cell's users and uplink are counted on its sector's N12 cell.
+  - oCUDU (live, fake and twin): users are those the traffic emulation places on each cell, including the ones moved
+    by a sleep. Uplink is modelled from users, because the test UEs send a fixed rate; sector 1 is uplink-heavy.
+  - VIAVI reports neither yet. On VIAVI the rules that need these inputs are skipped and say so.
+  - The existing columns are unchanged.
+- **The service mix** (`generators/generate_service_mix.py`, `tools/service_mix.py`): one row per cell per 15 minutes.
+  - Voice calls follow a Poisson process that tracks the traffic level.
+  - Fixed features: two priority incidents (cell 0 at 02:00, cell 5 at 13:00), a factory URLLC slice on cell 4
+    (06:00–22:00), 12 % of cell 1's terminals without the coverage band, and a coverage gap on cell 2 (82 %).
+  - oCUDU gets the first six cells, as with the other per-cell files.
+- **Switches and rule groups.**
+  - A parameter can be a true/false switch. A rule with `group: <switch>` is evaluated, shown and logged only while
+    the switch is on (`Spec.active`). A fixed safety rule cannot be in a group.
+  - `user_aware` (off by default) switches 14 rules:
+    - Enter: users ≤ 6 (Huawei `UENumThd`), UL PRB < 15 %, the coverage cell's DL and UL load once the users move
+      < 50 %, sector users ≤ 15.
+    - Hysteresis exits on the same three quantities, at +15 % and +5 users.
+    - Blocks for voice calls, priority users, URLLC users, terminals without the coverage band (> 5 %), coverage gaps
+      (< 90 %) and the weakest users (sector p5 below intent).
+  - `policies/user_aware.yaml` turns it on for a run. `ops_ab` has an `ops_users` condition, and `--policy` for
+    every case.
+- **The peak-price gate** is now an explicit switch, `widen_gate_at_peak`, off by default as planned. This is the one
+  change to default behaviour.
+- **Missing data is logged, not passed silently.** A switched-on rule whose input the backend does not measure is
+  skipped: the guidance says `Not checked, no measurement: ...` and the log has `tool_blocks.rule_skipped`. Rules
+  switched off with their tool (an ablation) are not listed.
+- **Scoring** (`experiments/ops_report.py`): users per sleep, sleeps with users, protected sleeps (by the default
+  thresholds, whatever the run's policy) and the network's 5th-percentile throughput.
+- **Tooling.** The dashboard's sector page shows users, uplink and the weakest users. `show` marks switches and the
+  rules each one switches.
+
+Checks:
+- With `widen_gate_at_peak` on, the stand-in matrix matches step 3 in all 42 runs, at every step's actions. So the
+  peak gate is the only change to default decisions.
+- `replay` reproduces the user-aware runs at every step, on both backends.
+- 158 tests pass: the 143 from step 3 (three changed on purpose) and 15 new (`tests/test_user_aware.py`, one in
+  `tests/test_calibration.py`).
+  - The calibration test now runs the recorded VIAVI day with the peak gate on, as VIAVI did. A new test pins the new
+    default on the same day (59.7 % asleep, 92 switches).
+  - The inputs-check test removes an input that no rule reads.
+  - The harness menu test expects only the active enter rules.
+
+A/B, stand-ins, 96 steps at 5 Mbit/s, ops on (`output/ops_ab/step4`, `step4_no_static`, `regress_step4_widen_on`).
+"Static blocks relaxed" is `ops_users` without the two fixed features of the dataset, cell 1's terminals and cell 2's
+coverage gap:
+
+| Backend, day | Condition | kWh/day | Switches | Users per sleep | Sleeps with users | Protected sleeps | p5 Mbit/s | QoS viol. | Hidden QoS steps |
+|---|---|---|---|---|---|---|---|---|---|
+| mock, weekday | peak gate on (step 3) | 24.14 | 100 | 2.63 | 31 | 15 | 6.31 | 12.5 % | 0 |
+|  | `full_ops` (new default) | 23.07 | 92 | 2.17 | 28 | 11 | 6.37 | 12.5 % | 0 |
+|  | user rules, static blocks relaxed | 21.39 | 88 | 1.51 | 21 | 5 | 6.42 | 12.5 % | 0 |
+|  | `ops_users` | 19.64 | 80 | 1.60 | 20 | 0 | 6.40 | 12.5 % | 0 |
+| mock, weekend | peak gate on (step 3) | 26.22 | 98 | 2.43 | 35 | 10 | 6.40 | 0.0 % | 0 |
+|  | `full_ops` (new default) | 21.73 | 76 | 1.46 | 24 | 8 | 6.60 | 0.0 % | 0 |
+|  | user rules, static blocks relaxed | 21.49 | 76 | 1.46 | 24 | 5 | 6.60 | 0.0 % | 0 |
+|  | `ops_users` | 19.40 | 68 | 1.45 | 21 | 0 | 6.61 | 0.0 % | 0 |
+| mock, stadium event | peak gate on (step 3) | 22.36 | 100 | 1.99 | 23 | 12 | 6.08 | 25.0 % | 0 |
+|  | `full_ops` (new default) | 21.53 | 92 | 1.53 | 19 | 10 | 6.13 | 25.0 % | 0 |
+|  | user rules, static blocks relaxed | 20.17 | 88 | 1.28 | 17 | 5 | 6.16 | 25.0 % | 0 |
+|  | `ops_users` | 18.48 | 80 | 1.34 | 16 | 0 | 6.13 | 25.0 % | 0 |
+| oCUDU fake, weekday | peak gate on (step 3) | 7.30 | 26 | 10.69 | 15 | 8 | 8.00 | 0.0 % | 0 |
+|  | `full_ops` (new default) | 6.96 | 26 | 7.07 | 15 | 8 | 8.00 | 0.0 % | 0 |
+|  | user rules, static blocks relaxed | 5.34 | 20 | 2.75 | 11 | 4 | 8.00 | 0.0 % | 0 |
+|  | `ops_users` | 3.73 | 14 | 3.07 | 7 | 0 | 8.00 | 0.0 % | 0 |
+| oCUDU fake, weekend | peak gate on (step 3) | 7.72 | 28 | 10.11 | 16 | 8 | 8.00 | 0.0 % | 0 |
+|  | `full_ops` (new default) | 7.34 | 26 | 7.19 | 15 | 7 | 8.00 | 0.0 % | 0 |
+|  | user rules, static blocks relaxed | 5.13 | 15 | 2.88 | 7 | 2 | 8.00 | 0.0 % | 0 |
+|  | `ops_users` | 3.70 | 11 | 3.17 | 5 | 0 | 8.00 | 0.0 % | 0 |
+| oCUDU fake, stadium event | peak gate on (step 3) | 6.99 | 30 | 8.69 | 17 | 9 | 7.92 | 0.0 % | 0 |
+|  | `full_ops` (new default) | 6.62 | 28 | 6.58 | 16 | 9 | 7.92 | 0.0 % | 0 |
+|  | user rules, static blocks relaxed | 5.28 | 20 | 2.75 | 11 | 4 | 7.92 | 0.0 % | 0 |
+|  | `ops_users` | 3.68 | 14 | 3.07 | 7 | 0 | 7.92 | 0.0 % | 0 |
+
+- **The peak gate cost users, not mean QoS.** Switching it off saves 4–5 % less energy on oCUDU and on the mock's
+  weekday and stadium days, and 17 % less on the mock's weekend. Mean QoS violations and hidden QoS are unchanged.
+  But sleeps moved more users with the gate on (mock 2.0–2.6 per sleep against 1.5–2.2; oCUDU 8.7–10.7 against
+  6.6–7.2), and the mock's 5th-percentile throughput was lower (weekend 6.40 against 6.60 Mbit/s).
+- **The user-aware rules protect what the twins do not score.**
+  - No sleep in any `ops_users` day touched a voice call, a priority or URLLC user, a terminal without the coverage
+    band or a coverage gap, against 7–11 such sleeps a day under `full_ops`.
+  - On oCUDU, a sleep moves 3 users instead of 7.
+  - Ping-pong stays at 0, and the hysteresis exits fire only on real load rises.
+- **The cost is energy:** 11–15 % on the mock and about 46 % on oCUDU.
+  - The two fixed features of the dataset are half of it on oCUDU: cells 1 and 2 are two of its six sleepable cells,
+    so marking them unsafe keeps them on all day.
+  - The dynamic rules alone (users, uplink, pair load, services) cost 1–7 % on the mock and 23–30 % on oCUDU. oCUDU's
+    night still has 4–26 users on a capacity cell, against a threshold of 6.
+  - Whether that price is right depends on what a moved user costs (handover failures, dropped calls, stranded
+    terminals). The twins do not model any of it, so it is a policy choice that `user_aware` and its thresholds
+    leave to the operator.
+- **5th-percentile throughput does not separate the conditions on these twins.** The mock gives every user the same
+  rate, and oCUDU's cells are never congested at night.
+
+Real-LLM check: mock, weekday, 5 Mbit/s, Nemotron-3-Nano on vLLM, 96 steps, ops on, both days in parallel, every reply
+schema-enforced:
+
+| Run | kWh saved | Switches | Ping-pong | QoS viol. | Users per sleep | Protected sleeps | Rejected in code |
+|---|---|---|---|---|---|---|---|
+| default (new: no peak gate) | 22.3 | 122 | 0 | 12.5 % | 2.19 | 14 | 0 |
+| `--policy policies/user_aware.yaml` | 19.6 | 80 | 0 | 12.5 % | 1.60 | 0 | 3 |
+
+- The user-aware day matches the stand-ins' `ops_users` result exactly (19.64 kWh, 80 switches). The Planner followed
+  the longer guidance; its prompt grew from at most 5,877 to 6,065 characters.
+- Of the three rejections, two were sleeps the new rules had held out: cell 1 (`blk.n1_only`) and cell 0 (users and
+  coverage-cell load). The third was the step 3 artefact, a sleep of a sleeping cell. All three were stopped in code
+  before Sim 1.
+- The default day saved less than step 3's LLM days (22.3 against 23.0–24.1 kWh): the peak gate is off.
+
 **Step 5 — More levers (finding 1).**
 - RF channel switching (N1 and N12) and bandwidth adaptation in `levers.yaml`.
 - Power model per TX chain and bandwidth; symbol-shutdown accounting.
@@ -409,8 +527,8 @@ reasoning). Day #4 logs the same failure as `cut_off`.
 | 0 | study and plan | S | done | |
 | 1 | fail closed, ops by default, wake-rule fix, kWh reward | M | done 2026-12-11 | 5da817d |
 | 2 | policy in one place (no behaviour change), prompts as files | M | done 2026-12-11 | b046808 |
-| 3 | structured actions with lever and state, enforced replies, menu guardrail | M | done 2026-12-11 | |
-| 4 | richer cell state, Huawei-style rules | L | todo | |
+| 3 | structured actions with lever and state, enforced replies, menu guardrail | M | done 2026-12-11 | f0d3c1f |
+| 4 | richer cell state, Huawei-style rules | L | done 2026-12-11 | |
 | 5 | RF channel switching, bandwidth adaptation, symbol shutdown | L | todo | |
 | 6 | per-cell forecast and policy | M | todo | |
 | 7 | solver + exception agent, sub-agents, tracing, eval gate | L | todo | |

@@ -16,6 +16,8 @@ Cases (each a 96-step day at 5 Mbit/s):
              ops_energy   + energy / sleep depth only
              ops_verify   + verification / rollback only
              ops_deep_anytime  full_ops with deep sleep allowed at any hour
+             ops_users    full_ops + the user- and service-aware rules
+                          (policies/user_aware.yaml, plan step 4)
   stress   forecast_wrong: the network runs stadium_event, the forecast
            expects a weekday (FORECAST_PROFILE): deep sleep meets surges it
            did not plan for. demand_noise: on the oCUDU fake, each measurement's
@@ -24,6 +26,7 @@ Cases (each a 96-step day at 5 Mbit/s):
            passes sleeps the network then cannot carry, three seeds.
 
     python -m experiments.ops_ab [--jobs 16] [--only matrix|stress] [--backends mock ocudu_fake]
+                                 [--policy <yaml>]   # every full case under this policy
 
 Writes output/ops_ab/<stamp>/{runs/, results.json, results.md}.
 """
@@ -64,7 +67,10 @@ ABLATIONS = {
     "ops_nodeep": replace(OpsConfig(), name="nodeep", deep_sleep=False),
     "ops_deep_anytime": replace(OpsConfig(), name="deep_anytime", deep_sleep_window=(0, 24)),
 }
-CONDITIONS = ["rules", "full", "full_ops", "ops_deep_anytime", "ops_change", "ops_energy", "ops_verify"]
+# conditions that are full_ops under another policy file
+POLICY_CONDITIONS = {"ops_users": "policies/user_aware.yaml"}
+CONDITIONS = ["rules", "full", "full_ops", "ops_deep_anytime", "ops_change", "ops_energy", "ops_verify",
+              "ops_users"]
 PROFILES = ["weekday", "weekend", "stadium_event"]
 
 
@@ -90,32 +96,38 @@ def cases(only: str | None, backends: list[str]) -> list[dict]:
     return out
 
 
-def run_case(case: dict, root: Path, intent: str, iterations: int, llm: str) -> dict:
+def run_case(case: dict, root: Path, intent: str, iterations: int, llm: str, policy: str | None = None) -> dict:
     run_dir = root / "runs" / case["name"]
     env = {**os.environ, **BACKEND_ENV[case["backend"]], **case.get("env", {})}
     env["TRAFFIC_PROFILE"] = case["profile"]
     cmd = [sys.executable, str(PROJECT_ROOT / "dashboard" / "launch_run.py"), "--run-dir", str(run_dir),
            "--intent", intent, "--iterations", str(iterations), "--llm", llm]
     cond = case["condition"]
-    if cond in ABLATIONS:
+    if cond in POLICY_CONDITIONS:
+        cmd += ["--condition", "full_ops", "--policy", POLICY_CONDITIONS[cond]]
+    elif cond in ABLATIONS:
         cfg_path = root / "configs" / f"{cond}.yaml"
         cmd += ["--condition", "full_ops", "--ops", str(cfg_path)]
     else:
         cmd += ["--condition", cond]
         if cond == "rules":
             cmd = [c for c in cmd if c not in ("--llm", llm)]
+    if policy and cond != "rules" and "--policy" not in cmd:
+        cmd += ["--policy", policy]
     run_dir.mkdir(parents=True, exist_ok=True)
     with open(run_dir / "console.log", "w") as log:
         rc = subprocess.run(cmd, cwd=PROJECT_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
     if rc != 0:
         return {**case, "error": f"exit {rc}, see {run_dir / 'console.log'}"}
     rows = load_iterations(run_dir)
-    return {**case, **score(rows, float(intent.split()[0]))}
+    service = PROJECT_ROOT / env.get("HARNESS_DATA_DIR", "data/synthetic") / "service_mix.csv"
+    return {**case, **score(rows, float(intent.split()[0]), service if service.exists() else None)}
 
 
 COLUMNS = ["kwh_per_day", "eur_per_day", "sleep_fraction", "qos_viol_mean", "avoidable_viol", "hidden_cov_steps",
            "hidden_qos_steps", "switches", "max_switch_step", "pingpong", "rollbacks", "precheck_rejected",
-           "late_wakes", "deep_cell_h", "reward"]
+           "late_wakes", "deep_cell_h", "reward", "users_per_sleep", "sleeps_with_users", "protected_sleeps",
+           "p5_mbps", "p5_below_intent"]
 
 
 def to_markdown(results: list[dict]) -> str:
@@ -130,7 +142,7 @@ def to_markdown(results: list[dict]) -> str:
             if "error" in r:
                 lines.append(f"| {r['name']} | {r['error']} |")
                 continue
-            lines.append(f"| {r['name']} | " + " | ".join(str(r[c]) for c in COLUMNS) + " |")
+            lines.append(f"| {r['name']} | " + " | ".join(str(r.get(c, "")) for c in COLUMNS) + " |")
     return "\n".join(lines) + "\n"
 
 
@@ -146,6 +158,7 @@ def main() -> None:
     p.add_argument("--llm", default="standin", choices=["standin", "env"],
                    help="env: the LLM in .env / LLM_MODEL (e.g. local vLLM) instead of the stand-ins")
     p.add_argument("--out", default=None)
+    p.add_argument("--policy", default=None, help="policy YAML for every case but rules (default: the default)")
     a = p.parse_args()
 
     root = Path(a.out) if a.out else PROJECT_ROOT / "output" / "ops_ab" / datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -159,7 +172,7 @@ def main() -> None:
         todo = [c for c in todo if c["profile"] in a.profiles or c["group"] != "matrix"]
     print(f"{len(todo)} cases -> {root}", flush=True)
     with ThreadPoolExecutor(a.jobs) as pool:
-        results = list(pool.map(lambda c: run_case(c, root, a.intent, a.iterations, a.llm), todo))
+        results = list(pool.map(lambda c: run_case(c, root, a.intent, a.iterations, a.llm, a.policy), todo))
     for r in results:
         print(r["name"], r.get("error") or {k: r[k] for k in ("kwh_per_day", "hidden_cov_steps", "max_switch_step",
                                                                "pingpong", "qos_viol_mean")}, flush=True)

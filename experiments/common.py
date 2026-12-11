@@ -258,9 +258,18 @@ def _compute_kpis(sim_ue: pd.DataFrame, sim_cell: pd.DataFrame) -> dict:
     per_site keys define the integer cell_id the LLMs use everywhere.
     avg_throughput_mbps is the mean per-UE DL throughput, the number compared
     with the operator intent. This dict is logged as pre_kpis/post_kpis.
+
+    Where the backend reports them (mock, oCUDU; plan step 4), each entry also
+    has n1_ues / n12_ues (RRC.ConnMean), n1_ul_prb / n12_ul_prb (RRU.PrbTotUl)
+    and p5_qos, the 5th-percentile user throughput of the sector; the dict has
+    p5_throughput_mbps for the whole network. The decision inputs
+    (policies/energy/inputs.yaml) read them; a backend without them leaves the
+    keys out and the rules that need them are skipped.
     """
     avg_thp = float(sim_ue["DRB.UEThpDl"].mean()) if len(sim_ue) > 0 else 0.0
     per_site: dict = {}
+    extra = {col: key for col, key in (("RRC.ConnMean", "ues"), ("RRU.PrbTotUl", "ul_prb"))
+             if col in sim_cell.columns}
 
     for _, row in sim_cell.iterrows():
         parts = row["Viavi.Cell.Name"].split("/")
@@ -273,6 +282,9 @@ def _compute_kpis(sim_ue: pd.DataFrame, sim_cell: pd.DataFrame) -> dict:
             per_site[site]["n1_sleeping"] = bool(row.get("Viavi.isEnergySaving", 0))
         elif band == "N12":
             per_site[site]["n12_prb"] = float(row.get("RRU.PrbTotDl", 0))
+        if band in ("N1", "N12"):
+            for col, key in extra.items():
+                per_site[site][f"{band.lower()}_{key}"] = float(row[col])
 
     for _, row in sim_ue.iterrows():
         parts = row["Viavi.Cell.Name"].split("/")
@@ -284,14 +296,19 @@ def _compute_kpis(sim_ue: pd.DataFrame, sim_cell: pd.DataFrame) -> dict:
         if "_qos" in s:
             qos = s.pop("_qos")
             s["avg_qos"] = sum(qos) / len(qos)
+            if extra:
+                s["p5_qos"] = round(float(pd.Series(qos).quantile(0.05)), 3)
 
     sleeping = sum(1 for s in per_site.values() if s["n1_sleeping"])
-    return {
+    out = {
         "avg_throughput_mbps": round(avg_thp, 3),
         "sleeping_cells":      sleeping,
         "total_cells":         len(per_site) * 2,
         "per_site":            per_site,
     }
+    if extra and len(sim_ue) > 0:
+        out["p5_throughput_mbps"] = round(float(sim_ue["DRB.UEThpDl"].quantile(0.05)), 3)
+    return out
 
 
 # ── VIAVI RSG simulation wrappers ─────────────────────────────────────────────

@@ -1023,10 +1023,11 @@ def _emit_rules(trace, box, sleeping_ids, static_wake, final_actions, cell_ids=N
 
         before = list(proposed)
         if proposed:                       # the harness's own menu check (agent/energy_policy/actions.py)
-            from agent.energy_policy import default_spec
+            from agent.energy_policy import default_spec, params_for
             from agent.energy_policy.actions import Menu
             cells = cell_ids if cell_ids is not None else sorted({a["cell_id"] for a in proposed} | set(sleeping_ids))
-            proposed, rr = Menu.build(default_spec(), ctx, cells, sleeping_ids, static_wake or ()).screen(proposed)
+            spec = default_spec().active(params_for())        # the explainer runs the default policy
+            proposed, rr = Menu.build(spec, ctx, cells, sleeping_ids, static_wake or ()).screen(proposed)
             rule_rejected += rr
         steps.append(("1. Menu", "an action must be on its cell's menu: a known cell, lever and state, a change of "
                       f"state, one per cell; a sleep must be in sleep_candidates {ctx.get('sleep_candidates')}",

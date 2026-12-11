@@ -16,6 +16,12 @@ existing reward (experiments/reward.py) it reports:
               (a cell switched back in under 4 steps, 1 h)
   operations  rollbacks, pre-check rejections, held sleeps, deep wakes that
               came late, from the ops log
+  users       (plan step 4, where the backend reports users) the users on the
+              cells put to sleep, the sleeps over protected users (a voice
+              call, priority or URLLC users, terminals without the coverage
+              band, a coverage gap: the service-mix dataset, judged with the
+              default thresholds whatever the run's policy), and the network's
+              5th-percentile user throughput
 
     python -m experiments.ops_report output/run_A output/run_B ... [--intent 5] [--json out.json]
 """
@@ -26,7 +32,9 @@ import json
 from pathlib import Path
 
 from agent.energy_model import episode_energy
+from agent.energy_policy import default_spec
 from experiments.reward import episode_metrics, load_iterations
+from tools.service_mix import query as service_query
 
 COVERAGE_PRB_MAX = 85.0
 PINGPONG_STEPS = 4
@@ -44,7 +52,54 @@ def hidden_breaches(state: dict, intent: float) -> tuple[int, int]:
     return cov, qos
 
 
-def score(rows: list[dict], intent: float) -> dict:
+def protected(svc: dict | None, users: float | None) -> list[str]:
+    """Why a sleep of this cell hurts protected users, by the default thresholds ([] if not)."""
+    if not svc:
+        return []
+    p = default_spec().defaults()
+    n = int(round(users)) if users is not None else None
+    why = [k for k in ("voice_ues", "priority_ues", "urllc_ues")
+           if (min(svc[k], n) if n is not None else svc[k]) > (p["voice_ues_max"] if k == "voice_ues" else 0)]
+    if svc["n1_only_share"] > p["n1_only_share_max"]:
+        why.append("n1_only")
+    if svc["co_coverage"] < p["co_coverage_min"]:
+        why.append("co_coverage")
+    return why
+
+
+def user_metrics(rows: list[dict], intent: float, service_path: str | Path | None = None) -> dict:
+    """Who the sleeps moved: users on each cell at the step it was put to sleep (pre_kpis), the
+    sleeps over protected users (service_path: a service_mix.csv), and the 5th-percentile user
+    throughput. Empty for a backend without user counts."""
+    users, with_users, sleeps, prot = 0.0, 0, 0, 0
+    p5 = []
+    for r in rows:
+        state = r.get("post_kpis") or r.get("pre_kpis") or {}
+        if "p5_throughput_mbps" in state:
+            p5.append(state["p5_throughput_mbps"])
+        per = [v for _, v in sorted(((r.get("pre_kpis") or {}).get("per_site") or {}).items())]
+        svc = service_query(r["timestamp"], service_path) if service_path else {}
+        for a in r.get("approved_actions", []):
+            if a["action"] != "sleep" or a["cell_id"] >= len(per) or "n1_ues" not in per[a["cell_id"]]:
+                continue
+            n = per[a["cell_id"]]["n1_ues"]
+            sleeps += 1
+            users += n
+            with_users += n >= 1
+            prot += bool(protected(svc.get(a["cell_id"]), n))
+    if not sleeps and not p5:
+        return {}
+    out = {"users_slept": round(users, 1), "users_per_sleep": round(users / sleeps, 2) if sleeps else 0.0,
+           "sleeps_with_users": with_users}
+    if service_path:
+        out["protected_sleeps"] = prot
+    if p5:
+        out["p5_mbps"] = round(sum(p5) / len(p5), 3)
+        out["p5_below_intent"] = sum(v < intent for v in p5)
+    return out
+
+
+def score(rows: list[dict], intent: float, service_path: str | Path | None = None) -> dict:
     """The commercial metrics of one run's iterations."""
     m = episode_metrics(rows, intent)
     e = episode_energy(rows)
@@ -91,6 +146,7 @@ def score(rows: list[dict], intent: float) -> dict:
         "max_switch_step": max_step,
         "pingpong": pingpong,
         **ops,
+        **user_metrics(rows, intent, service_path),
     }
 
 

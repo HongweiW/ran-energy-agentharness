@@ -38,7 +38,7 @@ from ocudu_rsg import topology as topo_mod  # noqa: E402
 
 SYNTHETIC = PROJECT_ROOT / "data" / "synthetic"
 CELL_FILES = ("faults.csv", "fault_feed_lab.csv", "maintenance_windows.csv", "capacity_plan.csv",
-              "change_history.csv", "site_inventory.csv", "historical_kpi.csv")
+              "change_history.csv", "site_inventory.csv", "historical_kpi.csv", "service_mix.csv")
 
 
 def history_from_runs(run_dirs: list[Path]) -> pd.DataFrame:

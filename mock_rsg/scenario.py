@@ -82,6 +82,18 @@ _CELL_LOAD_FACTORS = [
 assert len(_CELL_LOAD_FACTORS) == len(_N1_NAMES)
 
 # Per-UE throughput noise (±σ fraction of mean)
+# Users and uplink per N1 cell (plan step 4), modelled. The PRB model's users
+# (_PRB_SAT_UES per 100 % PRB) plus light users who hold an RRC connection with
+# little traffic (messaging, IoT), given here at 200 UEs and scaled with the
+# traffic level; uplink PRB = downlink PRB x the cell's UL ratio + 0.4 % per
+# light user. Cells 3, 7 and 12 are uplink-heavy (cameras, uploads).
+_BASE_UES = 200
+_LIGHT_USERS = [6, 0, 4, 1, 8, 0, 2, 5, 1, 3, 2, 4, 3, 2, 5, 3, 4, 2, 6, 3, 5]
+_UL_RATIO = [0.35, 0.35, 0.35, 2.5, 0.35, 0.35, 0.35, 1.6, 0.35, 0.35, 0.35, 0.35,
+             1.2, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35]
+_LIGHT_UL_PRB = 0.4
+assert len(_LIGHT_USERS) == len(_UL_RATIO) == len(_CELL_LOAD_FACTORS)
+
 _TP_NOISE_FRAC = 0.06
 
 # Simulation-level load jitter: models stochastic UE arrival variation within
@@ -296,33 +308,52 @@ class MockSimulation:
         return pd.DataFrame(rows)
 
     def _cell_reports(self, n_awake_n1: int) -> pd.DataFrame:
-        """21 N1 rows (PRB 0 when asleep) then 21 N12 rows (always awake)."""
+        """21 N1 rows (PRB 0 when asleep) then 21 N12 rows (always awake).
+
+        Besides PRB and the sleep flag, each row has RRC.ConnMean (connected
+        users) and RRU.PrbTotUl (uplink PRB %), modelled (_LIGHT_USERS). A
+        sleeping N1 cell's users and uplink are counted on its sector's N12
+        cell, the uplink at the N1 cell's PRB as is: the mock has no N1/N12
+        capacity ratio (coverage_capacity_ratio stays 0, so the rules'
+        pair_ratio is 1). The N12 downlink PRB stays the network-wide model."""
         n_ues    = self._n_ues
         rows     = []
         base_prb = _n1_prb(n_ues, n_awake_n1)   # network-average PRB for awake cells
+        level    = n_ues / _BASE_UES
+        moved: dict[int, tuple[float, float]] = {}
 
         for i, name in enumerate(_N1_NAMES):
             sleeping = name in self._sleeping
-            if sleeping:
-                prb = 0.0
-            elif self._cal and self._cal["n1_prb"][i] is not None:
+            if self._cal and self._cal["n1_prb"][i] is not None:
                 prb = self._cal["n1_prb"][i]
             else:
                 # Per-cell PRB scaled by cell load factor — creates spatial variation
                 # so only a subset of cells qualify for sleep at any given time.
                 prb = round(min(100.0, base_prb * _CELL_LOAD_FACTORS[i]), 1)
+            light = _LIGHT_USERS[i] * level
+            users = round(prb / 100.0 * _PRB_SAT_UES + light, 1)
+            ul = round(min(100.0, prb * _UL_RATIO[i] + light * _LIGHT_UL_PRB), 1)
+            if sleeping:
+                moved[i] = (users, ul)
+                prb = users = ul = 0.0
             rows.append({
                 "Viavi.Cell.Name":      name,
                 "RRU.PrbTotDl":         prb,
                 "Viavi.isEnergySaving": int(sleeping),
+                "RRC.ConnMean":         users,
+                "RRU.PrbTotUl":         ul,
             })
 
         n12_prb = _n12_prb(n_ues, n_awake_n1)
-        for name in _N12_NAMES:
+        own = n12_prb / 100.0 * _N12_PRB_SAT_UES
+        for i, name in enumerate(_N12_NAMES):
+            users, ul = moved.get(i, (0.0, 0.0))
             rows.append({
                 "Viavi.Cell.Name":      name,
                 "RRU.PrbTotDl":         n12_prb,
                 "Viavi.isEnergySaving": 0,
+                "RRC.ConnMean":         round(own + users, 1),
+                "RRU.PrbTotUl":         round(min(100.0, n12_prb * 0.4 + ul), 1),
             })
 
         return pd.DataFrame(rows)

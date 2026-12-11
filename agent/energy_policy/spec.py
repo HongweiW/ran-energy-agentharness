@@ -29,7 +29,7 @@ import ast
 import hashlib
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -44,6 +44,8 @@ FILES = ("parameters", "inputs", "rules", "levers", "objective")
 
 # The tools an input's source may name (agent/context.ALL_TOOLS; a test keeps them equal)
 TOOLS = frozenset({"historical_kpi", "traffic_forecast", "alarm_fault", "interference", "energy_pricing"})
+# Synthetic datasets an input can read directly (source dataset:<name>), not through a tool
+DATASETS = frozenset({"service_mix"})
 SCOPES = frozenset({"cell", "n1", "n12", "net"})
 INPUT_TYPES = {"bool": bool, "int": int, "float": float, "str": str}
 OBJECTIVES = ("kwh", "eur", "energy", "cost")
@@ -82,7 +84,9 @@ class Param:
 
     @property
     def kind(self) -> str:
-        """int, float or window (a [start, end) hour pair)."""
+        """bool (a switch), int, float or window (a [start, end) hour pair)."""
+        if isinstance(self.value, bool):
+            return "bool"
         if isinstance(self.value, list):
             return "window"
         return "int" if isinstance(self.value, int) and not isinstance(self.value, bool) else "float"
@@ -99,6 +103,7 @@ class Rule:
     fixed: bool = False
     as_: str | None = None       # exit: planned | required
     if_missing: str = "skip"     # enter: skip (the rule does not hold the cell out) | hold
+    group: str | None = None     # evaluated only while the boolean parameter of this name is true
 
 
 @dataclass(frozen=True)
@@ -140,6 +145,26 @@ class Spec:
     def defaults(self) -> dict[str, Any]:
         """{parameter: default value}; windows as tuples."""
         return {n: tuple(p.value) if p.kind == "window" else p.value for n, p in self.params.items()}
+
+    def active(self, values: dict[str, Any]) -> "Spec":
+        """The rules that apply with these parameter values: a rule with a group
+        applies only while its switch ($group) is true. evaluate, the guidance
+        and the menu all read this view, so a switched-off rule is never seen."""
+        if not any(r.group for r in (*self.enter, *self.block, *self.guards, *self.exits)):
+            return self
+
+        def on(rules: list[Rule]) -> list[Rule]:
+            return [r for r in rules if r.group is None or values.get(r.group, self.params[r.group].value)]
+        return replace(self, enter=on(self.enter), block=on(self.block), guards=on(self.guards),
+                       exits=on(self.exits))
+
+    def groups(self) -> dict[str, list[str]]:
+        """{switch parameter: [rule ids it switches]}."""
+        out: dict[str, list[str]] = {}
+        for r in (*self.enter, *self.block, *self.guards, *self.exits):
+            if r.group:
+                out.setdefault(r.group, []).append(r.id)
+        return out
 
     def stage_enabled(self, stage_id: str) -> bool:
         return next(s.enabled for s in self.stages if s.id == stage_id)
@@ -191,6 +216,8 @@ def _param_env(values: dict):
 
 
 def _bound_errors(p: Param, v: Any, where: str) -> list[str]:
+    if p.kind == "bool":
+        return [] if isinstance(v, bool) else [f"{where}: {p.name}={v!r} must be true or false"]
     lo, hi = p.bounds
     if p.kind == "window":
         ok = (isinstance(v, (list, tuple)) and len(v) == 2
@@ -252,6 +279,12 @@ def load_spec(folder: str | Path | None = None) -> Spec:
     params: dict[str, Param] = {}
     for name, d in (raw["parameters"].get("parameters") or {}).items():
         where = f"parameters.yaml: {name}"
+        if isinstance(d, dict) and isinstance(d.get("value"), bool):     # a switch: no bounds, never tuned
+            unknown = set(d) - {"value", "doc"}
+            if unknown:
+                errors.append(f"{where}: a true/false switch takes only value and doc, not {sorted(unknown)}")
+            params[name] = Param(name, d["value"], (False, True), "", False, " ".join(str(d.get("doc", "")).split()))
+            continue
         if not isinstance(d, dict) or "value" not in d or "bounds" not in d:
             errors.append(f"{where}: needs value and bounds")
             continue
@@ -286,8 +319,9 @@ def load_spec(folder: str | Path | None = None) -> Spec:
         if scope not in SCOPES:
             errors.append(f"{where}: name must be <scope>.<name> with scope in {sorted(SCOPES)}")
         src = str((d or {}).get("source", ""))
-        if not (src in ("kpi", "intent", "catalog") or (src.startswith("tool:") and src[5:] in TOOLS)):
-            errors.append(f"{where}: source {src!r} must be kpi, intent, catalog or tool:<tool>")
+        if not (src in ("kpi", "intent", "catalog") or (src.startswith("tool:") and src[5:] in TOOLS)
+                or (src.startswith("dataset:") and src[8:] in DATASETS)):
+            errors.append(f"{where}: source {src!r} must be kpi, intent, catalog, tool:<tool> or dataset:<dataset>")
         if (d or {}).get("type") not in INPUT_TYPES:
             errors.append(f"{where}: type must be one of {sorted(INPUT_TYPES)}")
         inputs[name] = dict(d or {})
@@ -322,7 +356,7 @@ def load_spec(folder: str | Path | None = None) -> Spec:
     for sec in sections:
         for d in cs.get(sec) or []:
             where = f"rules.yaml: carrier_sleep.{sec} {d.get('id')}"
-            unknown = set(d) - {"id", "when", "say", "label", "doc", "fixed", "as", "if_missing"}
+            unknown = set(d) - {"id", "when", "say", "label", "doc", "fixed", "as", "if_missing", "group"}
             if unknown:
                 errors.append(f"{where}: unknown keys {sorted(unknown)}")
             claim(d.get("id"), sec, d.get("doc", ""), where)
@@ -341,9 +375,14 @@ def load_spec(folder: str | Path | None = None) -> Spec:
             if_missing = d.get("if_missing", "skip")
             if if_missing not in ("skip", "hold") or (sec != "enter" and "if_missing" in d):
                 errors.append(f"{where}: if_missing (enter rules only) must be skip or hold")
+            group = d.get("group")
+            if group is not None and (group not in params or params[group].kind != "bool"):
+                errors.append(f"{where}: group {group!r} must name a true/false parameter in parameters.yaml")
+            if group is not None and d.get("fixed"):
+                errors.append(f"{where}: a fixed safety rule cannot be in a group (it could be switched off)")
             sections[sec].append(Rule(d["id"], sec, e, say, str(d.get("label", "")),
                                       " ".join(str(d.get("doc", "")).split()), bool(d.get("fixed", False)),
-                                      as_, if_missing))
+                                      as_, if_missing, group))
     for rid, (sec, cond, as_) in FIXED_RULES.items():
         sec_key = "exit" if sec == "exit" else sec
         r = next((r for r in sections[sec_key] if r.id == rid), None)

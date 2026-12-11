@@ -279,9 +279,10 @@ class AgentHarness:
         # Ops layer: verify the new measurement (rollbacks) before deciding
         if self.ops:
             self.ops.begin_step(iteration, timestamp, pre_kpis, sleeping_cell_ids or [])
-        n12 = None
+        n12 = kpi_cells = None
         if pre_kpis and pre_kpis.get("per_site"):
-            n12 = {j: v["n12_prb"] for j, (_, v) in enumerate(sorted(pre_kpis["per_site"].items()))}
+            kpi_cells = {j: v for j, (_, v) in enumerate(sorted(pre_kpis["per_site"].items()))}
+            n12 = {j: v["n12_prb"] for j, v in kpi_cells.items()}
 
         # Step 1 — assemble tool context
         tool_ctx, tool_block = assemble(
@@ -296,6 +297,7 @@ class AgentHarness:
             bindings=self.bindings,
             ops=self.ops,
             n12_prb=n12,
+            kpi_cells=kpi_cells,
         )
 
         # Step 2 — planner proposes actions (unless the circuit breaker is open)
@@ -334,7 +336,8 @@ class AgentHarness:
         # outside the SLEEP list (gr.only_candidates: the list already accounts
         # for faults, surges, interference, pricing, maintenance and the
         # throughput guard). The actions kept get the rule ids behind them.
-        menu = Menu.build(self.spec, tool_ctx, cell_ids, sleeping_cell_ids, static_wake_candidates or ())
+        menu = Menu.build(self.spec.active(params_for(self.policy, spec=self.spec)), tool_ctx, cell_ids,
+                          sleeping_cell_ids, static_wake_candidates or ())
         rule_rejected: list[dict] = []
         if proposed:
             proposed, rule_rejected = menu.screen(proposed)

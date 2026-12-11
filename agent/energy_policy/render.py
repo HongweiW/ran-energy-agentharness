@@ -26,6 +26,7 @@ def guidance_lines(spec: Spec, out: Outcome, state: State, params: dict[str, Any
                    sleep: list[int], wake: list[int], required: list[int], shaped=None) -> list[str]:
     """The section's lines. sleep / wake are the candidates and planned wakes
     after the ops stages (shaped: their agent/ops.Shaped, which adds its own lines)."""
+    spec = spec.active(params)
     env = env_for(spec, state, params)
     lines = ["### Pre-computed Action Guidance"]
 
@@ -61,6 +62,13 @@ def guidance_lines(spec: Spec, out: Outcome, state: State, params: dict[str, Any
         lines.append(f"WAKE these cells ({_says(spec, env, 'required')}): {required}")
     if shaped:
         lines += shaped.lines()
+    # A switched-on rule the backend gives no data for: say so, never pass it silently
+    grouped = {r.id for r in (*spec.enter, *spec.block, *spec.guards, *spec.exits) if r.group}
+    unchecked = {rid: cells for rid, cells in out.skipped.items() if rid in grouped}
+    if unchecked:
+        lines.append("Not checked, no measurement: " + "; ".join(
+            f"{rid} ({'network' if cells == [-1] else f'cells {sorted(set(cells))}'})"
+            for rid, cells in sorted(unchecked.items())))
     lines.append("")
     return lines
 

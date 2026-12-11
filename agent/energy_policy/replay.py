@@ -118,13 +118,15 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
         util = {j: per_site[k]["n1_prb"] for j, k in enumerate(keys)}
         sleeping = [j for j, k in enumerate(keys) if per_site[k]["n1_sleeping"]]
         n12 = {j: per_site[k]["n12_prb"] for j, k in enumerate(keys)}
+        kpi_cells = {j: per_site[k] for j, k in enumerate(keys)}
         ts = pd.Timestamp(r["timestamp"])
         if layer:
             layer.begin_step(r["iteration"], ts, pre, sleeping)
         ctx, text = assemble(timestamp=ts, cell_ids=cell_ids, current_utilization=util,
                              enabled_tools=frozenset(r.get("tools_used") or []), sleeping_cell_ids=sleeping,
                              current_throughput_mbps=pre.get("avg_throughput_mbps"), intent_mbps=intent,
-                             policy=policy, bindings=None, ops=layer, n12_prb=n12, spec=spec)
+                             policy=policy, bindings=None, ops=layer, n12_prb=n12, spec=spec,
+                             kpi_cells=kpi_cells)
         tb_log, tb_new = r.get("tool_blocks") or {}, ctx.get("tool_blocks") or {}
         if tb_log.get("role_blocked"):
             skipped += 1                 # certified datasets: not in the log, not replayed

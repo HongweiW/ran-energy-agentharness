@@ -56,6 +56,7 @@ def main():
     run("generate_interference.py",     cell)
     run("generate_energy_pricing.py",   common)
     run("generate_maintenance.py",      ["--seed", str(args.seed)])
+    run("generate_service_mix.py",      cell)
     # Last: profiles the files above; its own RNG, so they are unchanged
     run("generate_catalog.py",          ["--seed", str(args.seed)])
 

@@ -51,6 +51,9 @@ def main() -> None:
                    help="standin: rule stand-ins for both LLMs (full / full_tuned only)")
     p.add_argument("--ops", default=None,
                    help="ops config for full_ops (default policies/ops_commercial.yaml)")
+    p.add_argument("--policy", default=None,
+                   help="policy YAML for the full conditions (e.g. policies/user_aware.yaml); "
+                        "full_tuned defaults to policies/tuned_calibrated.yaml")
     p.add_argument("--pace", type=float, default=0.0,
                    help="seconds to wait after each logged step, so a fast run can be watched live")
     a = p.parse_args()
@@ -100,7 +103,7 @@ def main() -> None:
         from agent.ops import config_dict, load_ops
         from agent.policy import load_policy
         from experiments.full_harness_vtzcycle import run
-        policy_path = "policies/tuned_calibrated.yaml" if a.condition == "full_tuned" else None
+        policy_path = a.policy or ("policies/tuned_calibrated.yaml" if a.condition == "full_tuned" else None)
         policy = load_policy(str(PROJECT_ROOT / policy_path) if policy_path else None)
         kwargs = {}
         if a.llm == "standin":
