@@ -302,6 +302,11 @@ def _compute_kpis(sim_ue: pd.DataFrame, sim_cell: pd.DataFrame) -> dict:
     per_site: dict = {}
     extra = {col: key for col, key in (("RRC.ConnMean", "ues"), ("RRU.PrbTotUl", "ul_prb"))
              if col in sim_cell.columns}
+    # the geo twin's cell columns (data-layer plan steps 1-2): CQI, active users, handovers, link failures
+    geo = {col: key for col, key in (("DRB.MeanActiveUeDl", "active_ues"), ("Geo.CqiMean", "cqi"),
+                                      ("Geo.HoOut", "ho_out"), ("Geo.HoIn", "ho_in"), ("Geo.HoFail", "ho_fail"),
+                                      ("Geo.Rlf", "rlf"), ("Geo.Uncovered", "uncovered"))
+           if col in sim_cell.columns}
 
     for _, row in sim_cell.iterrows():
         parts = row["Viavi.Cell.Name"].split("/")
@@ -317,6 +322,9 @@ def _compute_kpis(sim_ue: pd.DataFrame, sim_cell: pd.DataFrame) -> dict:
         if band in ("N1", "N12"):
             for col, key in extra.items():
                 per_site[site][f"{band.lower()}_{key}"] = float(row[col])
+            for col, key in geo.items():
+                if not pd.isna(row[col]):                  # a cell with no users has no mean CQI
+                    per_site[site][f"{band.lower()}_{key}"] = round(float(row[col]), 2)
             if "PM.AgeS" in sim_cell.columns:      # plan step 10: how old the cell's newest report is (oCUDU)
                 age = row["PM.AgeS"]
                 per_site[site][f"{band.lower()}_pm_age_s"] = None if age is None or pd.isna(age) else float(age)
@@ -934,6 +942,11 @@ def save_run_config(run_dir: Path, config: dict) -> None:
     else:
         backend = "viavi"
     config.setdefault("backend", backend)
+    if backend == "mock" and os.getenv("MOCK_RSG_MODEL", "").strip():     # calibrated, analytic or geo
+        config.setdefault("radio_model", os.environ["MOCK_RSG_MODEL"].strip().lower())
+        if config["radio_model"] == "geo":
+            from geo_twin.layout import load as load_world
+            config.setdefault("geo_world", load_world().path)
     config.setdefault("data_dir", os.getenv("HARNESS_DATA_DIR", "").strip() or "data/synthetic")
     from tools.traffic_profile import active_name
     config.setdefault("traffic_profile", active_name())

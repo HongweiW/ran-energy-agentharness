@@ -11,6 +11,7 @@ const S = { meta: null, runs: [], runId: null, run: null, cur: 0, playing: false
 const $ = id => document.getElementById(id);
 
 const BACKEND = { mock: 'VIAVI mock', viavi: 'VIAVI AI RSG', ocudu: 'oCUDU live', unknown: 'backend not recorded' };
+const RADIO_MODEL = { geo: 'geo twin', analytic: 'analytic', calibrated: 'calibrated' };
 const KIND = { rules: 'Baseline A · rules', openloop: 'Baseline B · open-loop LLM', twin: 'Baseline C · twin + validator', full: 'Full harness' };
 const TIER_FILL = { off_peak: '--tier-off', shoulder: '--tier-sh', peak: '--tier-pk' };
 
@@ -27,7 +28,9 @@ const steps = () => (S.run ? S.run.steps : []);
 const cur = () => steps()[S.cur];
 const fmt1 = v => (v === null || v === undefined ? '–' : (+v).toFixed(1));
 const fmt2 = v => (v === null || v === undefined ? '–' : (+v).toFixed(2));
-const backendLabel = m => (m.backend === 'ocudu' && m.fake ? 'oCUDU offline fake' : BACKEND[m.backend] || m.backend);
+const backendLabel = m => (m.backend === 'ocudu' && m.fake ? 'oCUDU offline fake'
+  : m.backend === 'mock' && (m.config || {}).radio_model ? `VIAVI mock · ${RADIO_MODEL[m.config.radio_model] || m.config.radio_model}`
+  : BACKEND[m.backend] || m.backend);
 
 // ── data loading ────────────────────────────────────────────────────────────
 async function loadRuns(selectId) {
@@ -180,12 +183,17 @@ function renderMain(v) {
 
   const map = h('div', { class: 'card click netmap', onclick: e => { if (e.target === e.currentTarget) location.hash = '#/cell'; } },
     h('h2', {}, 'Network', h('span', { class: 'muted', text: `${s.cells ? Object.keys(s.cells).length * 2 : 0} cells · click a cell for its KPIs` })));
-  map.appendChild(networkMap(s));
-  map.appendChild(h('div', { class: 'legend' },
-    h('span', {}, 'PRB load %', ...BINS.map(([lo, hi], k) => h('span', { class: 'bin' }, h('i', { class: `sw b${k}` }), hi > 100 ? `${lo}+` : `${lo}–${hi}`))),
-    h('span', {}, h('i', { class: 'sw asleep' }), 'N1 asleep (zz)'),
-    h('span', {}, h('i', { class: 'sw acted' }), 'switched this step')));
-  map.appendChild(h('div', { class: 'legend', text: 'Inner wedge: N1 capacity cell (can sleep) · outer ring: N12 coverage cell (always on) · numbers: PRB load %' }));
+  if (m.geo) {
+    map.appendChild(geoMap(s));
+    geoLegend(s).forEach(x => map.appendChild(x));
+  } else {
+    map.appendChild(networkMap(s));
+    map.appendChild(h('div', { class: 'legend' },
+      h('span', {}, 'PRB load %', ...BINS.map(([lo, hi], k) => h('span', { class: 'bin' }, h('i', { class: `sw b${k}` }), hi > 100 ? `${lo}+` : `${lo}–${hi}`))),
+      h('span', {}, h('i', { class: 'sw asleep' }), 'N1 asleep (zz)'),
+      h('span', {}, h('i', { class: 'sw acted' }), 'switched this step')));
+    map.appendChild(h('div', { class: 'legend', text: 'Inner wedge: N1 capacity cell (can sleep) · outer ring: N12 coverage cell (always on) · numbers: PRB load %' }));
+  }
 
   const loop = h('div', { class: 'card click', onclick: () => { location.hash = '#/flow'; } },
     h('h2', {}, 'Closed loop this step', h('span', { class: 'muted', text: KIND[m.kind] }), h('span', { class: 'go', text: 'agent messages →' })),
@@ -258,6 +266,87 @@ function networkMap(s) {
     label(cx, cy + 1.2 * U - 4, site, 'site-lbl');
   });
   return root;
+}
+
+// The geo twin's map (docs/DATA_LAYER_PLAN.md step 3): sites, sectors, zones and roads where they are, in
+// metres (north up), and the step's data users as dots coloured by CQI. The sector wedges keep the PRB load
+// bins of the schematic map, lighter so the users show.
+const CQI_BINS = [{ lo: 0, hi: 6, cls: 'q0', label: 'CQI 0–6 · QPSK' }, { lo: 7, hi: 9, cls: 'q1', label: '7–9 · 16QAM' },
+                  { lo: 10, hi: 15, cls: 'q2', label: '10–15 · 64QAM' }];
+const cqiBin = q => CQI_BINS.find(b => q <= b.hi) || CQI_BINS[2];
+
+function geoMap(s) {
+  const g = S.run.meta.geo, keys = S.run.meta.cell_keys;
+  const K = 1 / 3;                                   // px per metre
+  const sx = x => x * K, sy = y => -y * K;
+  const isd = Math.min(...g.sites.flatMap((a, i) => g.sites.slice(i + 1).map(b => Math.hypot(a.x - b.x, a.y - b.y))));
+  const R = (isFinite(isd) ? isd : 500) * 0.36;      // drawn sector radius, m
+  const xs = [...g.sites.map(a => [a.x - R - 120, a.x + R + 120]), ...g.zones.map(z => [z.x - z.r, z.x + z.r])].flat();
+  const ys = [...g.sites.map(a => [a.y - R - 120, a.y + R + 120]), ...g.zones.map(z => [z.y - z.r, z.y + z.r])].flat();
+  const x0 = sx(Math.min(...xs)), x1 = sx(Math.max(...xs)), y0 = sy(Math.max(...ys)), y1 = sy(Math.min(...ys));
+  const root = svg('svg', { viewBox: `${x0} ${y0} ${x1 - x0} ${y1 - y0}`, style: 'max-height:520px' });
+  for (const z of g.zones) {
+    svg('circle', { class: 'zone', cx: sx(z.x), cy: sy(z.y), r: z.r * K }, root);
+    const t = svg('text', { class: 'zone-lbl', x: sx(z.x), y: sy(z.y + z.r) + 13 }, root); t.textContent = z.name.replace('_', ' ');
+  }
+  for (const r of g.roads) svg('polyline', { class: 'road', points: r.points.map(([x, y]) => `${sx(x)},${sy(y)}`).join(' ') }, root);
+  const acted = new Set(s.approved.map(a => a.cell));
+  const arc = (cx, cy, r0, r1, a0, a1) => {      // bearings in degrees clockwise from north
+    const p = (r, a) => { const t = a * Math.PI / 180; return `${(sx(cx + r * Math.sin(t))).toFixed(1)},${(sy(cy + r * Math.cos(t))).toFixed(1)}`; };
+    return `M${p(r0, a0)}L${p(r1, a0)}A${r1 * K},${r1 * K} 0 0 1 ${p(r1, a1)}L${p(r0, a1)}A${r0 * K},${r0 * K} 0 0 0 ${p(r0, a0)}Z`;
+  };
+  for (const site of g.sites) {
+    const secs = Object.entries(site.sectors);
+    const half = 180 / Math.max(3, secs.length) - 4;
+    for (const [sector, az] of secs) {
+      const key = `${site.name}/${sector}`, c = s.cells[key]; if (!c) continue;
+      const outer = svg('path', { class: `wedge geo b${binOf(c.n12_prb)}`, d: arc(site.x, site.y, 0.66 * R, 0.9 * R, az - half, az + half) }, root);
+      const inner = svg('path', { class: c.asleep ? 'wedge geo asleep' : `wedge geo b${binOf(c.n1_prb)}`, d: arc(site.x, site.y, 0.1 * R, 0.6 * R, az - half, az + half) }, root);
+      if (acted.has(key)) svg('path', { class: 'acted', d: arc(site.x, site.y, 0.1 * R, 0.6 * R, az - half, az + half) }, root);
+      const tip = layer => e => showTip(e, `${key} · ${layer}`, layer === 'N1 capacity'
+        ? [{ value: c.asleep ? 'asleep' : `${fmt1(c.n1_prb)} %`, label: 'PRB load' }, { value: fmt1(c.n1_active_ues), label: 'active users' },
+           { value: c.n1_cqi === undefined ? '–' : fmt1(c.n1_cqi), label: 'mean CQI' }, { value: `${fmt2(c.qos)} Mbit/s`, label: 'mean user throughput' },
+           { value: `${c.n1_ho_out ?? 0} out · ${c.n1_ho_in ?? 0} in`, label: 'handovers' }, { value: `${c.n1_rlf ?? 0}`, label: 'link failures' }]
+        : [{ value: `${fmt1(c.n12_prb)} %`, label: 'PRB load' }, { value: fmt1(c.n12_active_ues), label: 'active users' },
+           { value: c.n12_cqi === undefined ? '–' : fmt1(c.n12_cqi), label: 'mean CQI' },
+           { value: `${c.n12_ho_out ?? 0} out · ${c.n12_ho_in ?? 0} in`, label: 'handovers' }]);
+      for (const [el, layer] of [[inner, 'N1 capacity'], [outer, 'N12 coverage']]) {
+        el.addEventListener('pointermove', tip(layer));
+        el.addEventListener('pointerleave', hideTip);
+        el.addEventListener('click', e => { e.stopPropagation(); location.hash = `#/cell/${encodeURIComponent(key)}`; });
+      }
+    }
+    svg('circle', { class: 'site', cx: sx(site.x), cy: sy(site.y), r: 3.5 }, root);
+    const t = svg('text', { class: 'site-lbl geo', x: sx(site.x), y: sy(site.y - 0.9 * R) + 14 }, root); t.textContent = site.name;
+  }
+  const bx = x0 + 14, by = y1 - 14;                   // a 500 m scale bar, bottom left
+  svg('path', { class: 'scale', d: `M${bx},${by - 5}V${by}H${bx + 500 * K}V${by - 5}` }, root);
+  const sl = svg('text', { class: 'zone-lbl', x: bx + 250 * K, y: by - 6 }, root); sl.textContent = '500 m';
+  const u = (s.geo || {}).ues;
+  if (u) {
+    const dots = svg('g', { class: 'ues' }, root);
+    u.x.forEach((x, i) => {
+      const off = !u.served[i];
+      const d = svg('circle', { class: off ? 'ue off' : `ue ${cqiBin(u.cqi[i]).cls}`, cx: sx(x).toFixed(1), cy: sy(u.y[i]).toFixed(1), r: off ? 3.2 : 2.6 }, dots);
+      d.addEventListener('pointermove', e => showTip(e, off ? 'user without service' : `user · CQI ${u.cqi[i]}`, [
+        { value: `${fmt1(u.tp[i])} Mbit/s`, label: 'throughput' }, { value: u.indoor[i] ? 'indoor' : 'outdoor', label: 'where' }]));
+      d.addEventListener('pointerleave', hideTip);
+    });
+  }
+  return root;
+}
+
+function geoLegend(s) {
+  const geo = s.geo || {};
+  return [
+    h('div', { class: 'legend' },
+      h('span', {}, 'Users by CQI', ...CQI_BINS.map(b => h('span', { class: 'bin' }, h('i', { class: `dot ${b.cls}` }), b.label)),
+        h('span', { class: 'bin' }, h('i', { class: 'dot off' }), 'no service')),
+      h('span', {}, 'PRB load %', ...BINS.map(([lo, hi], k) => h('span', { class: 'bin' }, h('i', { class: `sw b${k}` }), hi > 100 ? `${lo}+` : `${lo}–${hi}`))),
+      h('span', {}, h('i', { class: 'sw asleep' }), 'N1 asleep'), h('span', {}, h('i', { class: 'sw acted' }), 'switched this step')),
+    h('div', { class: 'legend', text: `${geo.data_users ?? '–'} data users of ${geo.connected ?? '–'} connected · mean CQI ${fmt1(geo.cqi_mean)} · `
+      + `${geo.handovers ?? 0} handovers (${geo.forced_handovers ?? 0} forced by a sleep, ${geo.ho_failures ?? 0} failed) · ${geo.rlf ?? 0} link failures · `
+      + `${geo.stranded ?? 0} users stranded · inner wedge N1, outer N12, pointing where the sector points; grey: zones and roads` })];
 }
 
 // A Validator veto: rejected_by names it (logs from 2026-12-11 on); older logs are told apart by the reason
@@ -531,6 +620,10 @@ function renderCell(v) {
         tile('Users', `${fmt1(c.n1_ues)} / ${fmt1(c.n12_ues)}`, '', 'RRC-connected on N1 / N12'),
         tile('UL PRB load', `${fmt1(c.n1_ul_prb)} / ${fmt1(c.n12_ul_prb)}`, '%', 'N1 / N12'),
         tile('Weakest users', c.p5_qos === undefined ? '–' : fmt2(c.p5_qos), 'Mbit/s', '5th percentile in the sector')]),
+      ...(c.n12_cqi === undefined ? [] : [
+        tile('Mean CQI', `${c.asleep || c.n1_cqi === undefined ? '–' : fmt1(c.n1_cqi)} / ${fmt1(c.n12_cqi)}`, '', 'N1 / N12 · geo twin'),
+        tile('Handovers', `${(c.n1_ho_out ?? 0) + (c.n12_ho_out ?? 0)} / ${(c.n1_ho_in ?? 0) + (c.n12_ho_in ?? 0)}`, '', 'out / in since the last step'),
+        tile('Link failures', `${(c.n1_rlf ?? 0) + (c.n12_rlf ?? 0)}`, '', 'users who lost service here')]),
       tile('Asleep today', `${fmt1(soFar().filter(d => (d.cells[key] || {}).asleep).length * 0.25)}`, 'h', 'of the elapsed day'),
       tile('Switches today', `${soFar().reduce((a, d) => a + d.approved.filter(x => x.cell === key).length, 0)}`, '', 'sleep + wake on this cell')));
   const charts = h('div', { class: 'charts' });
@@ -540,7 +633,9 @@ function renderCell(v) {
   const [prbCard, prbEl] = mk('PRB load', '% · band under the axis: N1 asleep', true);
   prbCard.appendChild(h('div', { class: 'legend' }, h('span', {}, h('i', { class: 'ln', style: `background:${s1}` }), 'N1 capacity'),
     h('span', {}, h('i', { class: 'ln', style: `background:${s2}` }), 'N12 coverage'), h('span', {}, h('i', { class: 'sw', style: `background:${css('--asleep')}` }), 'N1 asleep')));
-  const [, qosEl] = mk('User throughput on the N1 cell', `Mbit/s · intent ≥ ${m.intent_mbps} · gaps: cell asleep, its users are on N12`);
+  const [, qosEl] = mk('User throughput on the N1 cell', `Mbit/s · intent ≥ ${m.intent_mbps} · gaps: cell asleep (its users are on N12) or no users`);
+  const geoCqi = done.some(d => (d.cells[key] || {}).n12_cqi !== undefined);
+  const [, cqiEl] = geoCqi ? mk('Mean CQI', 'geo twin · gaps: no users or N1 asleep') : [null, null];
   const offered = done.some(d => d.offered_users);
   const [, usEl] = offered ? mk('Offered users (oCUDU emulation)', 'users · where the sector\'s users are served') : [null, null];
   const tbl = cellDecisions(key);
@@ -552,8 +647,16 @@ function renderCell(v) {
       tip: x => { const d = done.find(q => q.minute === x); if (!d) return null; const cc = d.cells[key] || {};
         return { header: `${key} · ${hhmm(x)}`, rows: [{ value: cc.asleep ? 'asleep' : `${fmt1(cc.n1_prb)} %`, label: 'N1', color: s1 }, { value: `${fmt1(cc.n12_prb)} %`, label: 'N12', color: s2 }] }; } });
     dayChart(qosEl, { height: 170, group: 'day', refs: [{ y: m.intent_mbps, label: 'intent' }], now: s.minute,
-      series: [{ name: 'qos', color: s1, pts: done.map(d => [d.minute, (d.cells[key] || {}).asleep ? null : ((d.cells[key] || {}).qos ?? null)]) }],
+      series: [{ name: 'qos', color: s1, pts: done.map(d => { const cc = d.cells[key] || {}; return [d.minute, cc.asleep || cc.no_users ? null : (cc.qos ?? null)]; }) }],
       tip: x => { const d = done.find(q => q.minute === x); return d && { header: hhmm(x), rows: [{ value: `${fmt2((d.cells[key] || {}).qos)} Mbit/s`, label: 'mean user throughput', color: s1 }] }; } });
+    if (cqiEl) {
+      const val = (d, k) => { const cc = d.cells[key] || {}; return k === 'n1_cqi' && cc.asleep ? null : (cc[k] ?? null); };
+      dayChart(cqiEl, { height: 170, group: 'day', now: s.minute, yMax: 15, yFmt: v => `${v.toFixed(0)}`,
+        series: [{ name: 'N1', color: s1, pts: done.map(d => [d.minute, val(d, 'n1_cqi')]) },
+                 { name: 'N12', color: s2, pts: done.map(d => [d.minute, val(d, 'n12_cqi')]) }],
+        tip: x => { const d = done.find(q => q.minute === x); return d && { header: hhmm(x), rows: [
+          { value: fmt1(val(d, 'n1_cqi')), label: 'N1', color: s1 }, { value: fmt1(val(d, 'n12_cqi')), label: 'N12', color: s2 }] }; } });
+    }
     if (usEl) {
       const n1 = `${site}/N1/${sector}`, n12 = `${site}/N12/${sector}`;
       dayChart(usEl, { height: 170, group: 'day', now: s.minute,
@@ -785,6 +888,8 @@ function presets(M) {
       b: { ...base, condition: 'full_ops', profile: 'stadium_event' } },
     { t: 'Full harness · ordinary weekday', d: 'VIAVI mock, rule stand-ins. ≈ 2 min, 1 s per step.',
       b: { ...base, condition: 'full_ops', profile: 'weekday' } },
+    { t: 'Full harness · geo twin weekday', d: 'Users who move on a map, CQI from their signal, handovers when a cell sleeps. Rule stand-ins. ≈ 2 min.',
+      b: { ...base, backend: 'mock_geo', condition: 'full_ops', profile: 'weekday' } },
     { t: 'Baseline A · PRB rules, weekday', d: 'No agents, fixed thresholds: the reference to compare against. ≈ 2 min.',
       b: { ...base, condition: 'rules', profile: 'weekday' } },
   ];

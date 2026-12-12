@@ -152,3 +152,54 @@ def test_launch_refuses_combinations_that_cannot_run():
         launch({"backend": "nope", "condition": "rules"})
     with pytest.raises(ValueError, match="unknown condition"):
         launch({"backend": "mock", "condition": "nope"})
+
+
+def test_a_geo_twin_run_carries_its_map_users_and_cell_columns(tmp_path):
+    """A run on the geo twin (run_config radio_model geo) gets the map in meta and, per step, the users and
+    the twin's CQI and handover columns per sector, for dashboard/static/app.js's geoMap."""
+    from geo_twin.layout import load as load_world
+    w = load_world()
+    (tmp_path / "run_config.json").write_text(json.dumps(
+        {"condition": "full_ops", "backend": "mock", "radio_model": "geo", "geo_world": w.path}))
+    cell = {"n1_prb": 40.0, "n12_prb": 20.0, "avg_qos": 6.0, "n1_sleeping": False, "n1_cqi": 9.5,
+            "n12_cqi": 7.25, "n1_ho_out": 2.0, "n1_rlf": 0.0}
+    ues = {"x": [10, -300], "y": [5, 420], "cqi": [12, 3], "tp": [9.1, 0.0], "served": [1, 0], "indoor": [1, 0]}
+    row = {"iteration": 1, "timestamp": "2026-12-12T10:00:00", "approved_actions": [],
+           "post_kpis": {"avg_throughput_mbps": 6.0, "per_site": {"gNB01/C1": cell},
+                         "extra": {"geo": {"cqi_mean": 9.0, "handovers": 2, "ues": ues}}}}
+    (tmp_path / "iterations.jsonl").write_text(json.dumps(row) + "\n")
+    out = normalize(tmp_path)
+    geo = out["meta"]["geo"]
+    assert [s["name"] for s in geo["sites"]] == [f"gNB0{i}" for i in range(1, 8)]
+    assert geo["sites"][0]["sectors"] == {"C1": 0.0, "C2": 120.0, "C3": 240.0}
+    assert {z["name"] for z in geo["zones"]} >= {"downtown", "stadium"} and len(geo["roads"]) == 2
+    step = out["steps"][0]
+    assert step["geo"]["ues"] == ues
+    assert step["cells"]["gNB01/C1"]["n1_cqi"] == 9.5 and step["cells"]["gNB01/C1"]["n1_ho_out"] == 2.0
+
+
+def test_a_run_on_another_model_has_no_geo_map(tmp_path):
+    """Runs on the calibrated mock, VIAVI or oCUDU keep the schematic map."""
+    (tmp_path / "run_config.json").write_text(json.dumps({"condition": "full", "backend": "mock"}))
+    (tmp_path / "iterations.jsonl").write_text("")
+    assert normalize(tmp_path)["meta"]["geo"] is None
+
+
+def test_the_launcher_offers_the_geo_twin(monkeypatch):
+    """The geo mock is a backend of its own that sets MOCK_RSG_MODEL=geo for the run."""
+    from dashboard import server
+    started = {}
+
+    class _P:
+        def __init__(self, args, cwd, env, stdout, stderr):
+            started["env"] = env
+
+        def poll(self):
+            return None
+    monkeypatch.setattr(server.subprocess, "Popen", _P)
+    monkeypatch.setattr(server, "OUTPUT_DIR", Path(__import__("tempfile").mkdtemp()))
+    server.launch({"backend": "mock_geo", "condition": "rules"})
+    assert started["env"]["USE_MOCK_RSG"] == "1" and started["env"]["MOCK_RSG_MODEL"] == "geo"
+    monkeypatch.setenv("MOCK_RSG_MODEL", "geo")
+    server.launch({"backend": "mock", "condition": "rules"})
+    assert "MOCK_RSG_MODEL" not in started["env"]        # the plain mock is the calibrated one

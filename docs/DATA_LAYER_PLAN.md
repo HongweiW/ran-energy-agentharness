@@ -156,6 +156,23 @@ Tests: 6 more in `tests/test_geo_twin.py` (22), 302 in all.
 view, HO/RLF in the step table; the launcher can pick the geo mock.
 Done when: a geo run replays with moving dots and the existing runs still render.
 
+*Step 3 result (2026-12-12).* The step log carries the twin's data users (position, CQI, throughput, served,
+indoor) in `extra.geo.ues` (about 1 MB more per day at the peak) and per sector the twin's columns (`n1_cqi`,
+`n12_cqi`, `*_ho_out`, `*_ho_in`, `*_rlf`, `*_uncovered`, `*_active_ues`); `run_config.json` records
+`radio_model` and `geo_world`. `dashboard/runs.py` adds the map (sites, sector azimuths, zones, roads) to a geo
+run's meta. On the overview the map of a geo run is drawn to scale: zones and roads in grey, the sector wedges
+pointing where the sectors point with the PRB load colours, the users as dots in three CQI bands (QPSK, 16QAM,
+64QAM; hollow red: no service), with a 500 m scale bar and the step's users, mean CQI, handovers and link failures
+under it. A cell's page has mean CQI per band, handovers and link failures, and a CQI chart. The launcher has the
+backend "Geo twin mock" and a demo preset for it. A cell without users shows a gap in its throughput chart, not 0.
+3 more tests in `tests/test_dashboard.py`.
+
+Seen on the map at 19:15 (2× load, all awake): 385 data users of 550 connected, most of them red (mean CQI 7.2),
+the cells round downtown and the homes at full load, the stadium and campus cells nearly idle. What it also shows:
+a cell's PRB load jumps between 0 and 100 % from one step to the next. The twin reports one instant as the
+15-minute counter, and a cell has a handful of data users at a time. Counters averaged over the step come next
+(step 3b).
+
 **Step 4 — Days that differ.** A day seed from the date (`GEO_TWIN_DAY=auto|YYYY-MM-DD`; unset = one reference
 weekday, for reproducible runs): weekday or weekend schedules, a day-to-day level, events (a match at the stadium),
 noise within the day. Generators write `historical_kpi.csv`, `traffic_forecast.csv` and `service_mix.csv` from twin
@@ -178,8 +195,9 @@ maps of a real city; UL power control.
 |---|---|---|---|---|
 | 0 | plan | S | done 2026-12-12 | |
 | 1 | geo twin core: map, coverage, link, selection, scheduler, people at places, calibration | L | done 2026-12-12 | b5af8e0 |
-| 2 | movement, sessions, handovers, RLF | M | done 2026-12-12 | |
-| 3 | dashboard: users and CQI | M | | |
+| 2 | movement, sessions, handovers, RLF | M | done 2026-12-12 | e584ebc |
+| 3 | dashboard: users and CQI | M | done 2026-12-12 | |
+| 3b | counters averaged over the 15-minute step | S | | |
 | 4 | days that differ; history from the twin | M | | |
 | 5 | oCUDU users and per-UE CQI from the twin; VIAVI mobile config | M | | |
 

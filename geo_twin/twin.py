@@ -171,5 +171,15 @@ class GeoSimulation:
         return pd.DataFrame()
 
     def extra_kpis(self) -> dict:
-        """The twin's summary for the step record (kpis["extra"]["geo"])."""
-        return {"geo": dict(self._evaluated().summary, se_scale=round(self._twin.se_scale, 3))}
+        """The twin's summary for the step record (kpis["extra"]["geo"]), with the data users the dashboard
+        draws: position (m), CQI, throughput and whether they have service, as parallel lists."""
+        res = self._evaluated()
+        ue = res.ue
+        return {"geo": dict(res.summary, se_scale=round(self._twin.se_scale, 3), ues={
+            "x": ue["Geo.X"].round().astype(int).tolist(),
+            "y": ue["Geo.Y"].round().astype(int).tolist(),
+            "cqi": ue["Geo.CQI"].astype(int).tolist(),
+            "tp": ue["DRB.UEThpDl"].round(1).tolist(),
+            "served": ue["Geo.Served"].astype(int).tolist(),
+            "indoor": ue["Geo.Indoor"].astype(int).tolist(),
+        })}

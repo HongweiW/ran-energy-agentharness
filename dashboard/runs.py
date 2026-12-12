@@ -112,9 +112,13 @@ def _cells(state: dict) -> dict:
     """Per sector, what the page draws: N1 and N12 PRB, the users' throughput, asleep or not, and the user and
     uplink figures where the backend reports them.
     """
-    extra = ("n1_ues", "n12_ues", "n1_ul_prb", "n12_ul_prb", "p5_qos")     # where the backend reports them (step 4)
+    extra = ("n1_ues", "n12_ues", "n1_ul_prb", "n12_ul_prb", "p5_qos",     # where the backend reports them (step 4)
+             # the geo twin (docs/DATA_LAYER_PLAN.md): CQI, handovers, link failures, users without service
+             "n1_cqi", "n12_cqi", "n1_ho_out", "n12_ho_out", "n1_ho_in", "n12_ho_in", "n1_rlf", "n12_rlf",
+             "n1_uncovered", "n12_uncovered", "n1_active_ues", "n12_active_ues")
     return {k: {"n1_prb": round(v.get("n1_prb", 0.0), 1), "n12_prb": round(v.get("n12_prb", 0.0), 1),
                 "qos": round(v.get("avg_qos", 0.0), 3), "asleep": bool(v.get("n1_sleeping")),
+                **({"no_users": True} if v.get("ue_reports") == 0 else {}),      # no user on the N1 cell: no QoS
                 **{x: round(v[x], 2) for x in extra if x in v}}
             for k, v in (state.get("per_site") or {}).items()}
 
@@ -153,6 +157,28 @@ def _actions(acts: list[dict], keys: list[str]) -> list[dict]:
                     # the rules behind an action and the rule that rejected one (logs from 2026-12-11 on)
                     **{k: a[k] for k in ("rule_ids", "rejected_by", "source") if k in a}})
     return out
+
+
+def geo_map(cfg: dict) -> dict | None:
+    """The geo twin's map for a run on it (run_config radio_model geo): sites, sector azimuths, zones and
+    roads in metres, for the dashboard to draw users where they are; None for other runs."""
+    if cfg.get("radio_model") != "geo":
+        return None
+    try:
+        from geo_twin.layout import load as load_world
+        w = load_world(cfg.get("geo_world") if cfg.get("geo_world") and Path(cfg["geo_world"]).exists() else None)
+    except Exception:      # the world file is gone or unreadable: draw the schematic map
+        return None
+    sites = []
+    for c in w.n1:
+        site = next((x for x in sites if x["name"] == c.site), None)
+        if site is None:
+            site = {"name": c.site, "x": c.x, "y": c.y, "sectors": {}}
+            sites.append(site)
+        site["sectors"][c.sector] = c.azimuth
+    return {"sites": sites,
+            "zones": [{"name": z.name, "kind": z.kind, "x": z.x, "y": z.y, "r": z.r} for z in w.zones],
+            "roads": [{"name": r["name"], "points": r["points"]} for r in w.roads]}
 
 
 def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dict:
@@ -215,6 +241,7 @@ def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dic
             "cpu_w": (extra.get("server_power") or {}).get("cpu_w"),
             "offered_users": extra.get("offered_users"),
             "twin_error": extra.get("twin_error"),
+            "geo": extra.get("geo"),                           # the geo twin: summary and the users on the map
             "proposed": _actions(r.get("proposed_actions"), keys),
             "approved": _actions(r.get("approved_actions"), keys),
             "rejected": _actions(r.get("rejected_actions"), keys),
@@ -280,6 +307,7 @@ def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dic
                  "profile_description": profile.get("description", ""),
                  "phases": profile["phases"],
                  "cell_keys": keys,
+                 "geo": geo_map(cfg),
                  "intents": (cfg.get("intents") or {}).get("intents"),   # the run's structured intents
                  # a trace viewer's URL with {trace_id} (e.g. Jaeger's http://127.0.0.1:16686/trace/{trace_id})
                  "trace_ui": os.getenv("TRACE_UI_URL", "").strip() or None,

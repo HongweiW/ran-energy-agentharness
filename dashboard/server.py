@@ -20,7 +20,8 @@ for GETs and an operator's for POSTs; the user and the reason go into the run's 
 chain (agent/governance.py). Without --auth a loopback server treats callers as the local operator and any
 other address is read-only.
 
-Backends: "mock" (the VIAVI stand-in in mock_rsg/), "viavi" (needs RSG_HOST
+Backends: "mock" (the VIAVI stand-in in mock_rsg/), "mock_geo" (the same mock on the geo twin,
+geo_twin/: users on a map), "viavi" (needs RSG_HOST
 and the VIAVI ADK), "ocudu" (the live DU, ocudu_rsg/run/run.sh up) and
 "ocudu_fake" (oCUDU's offline fake). The launch endpoint starts processes,
 so the server listens on localhost unless --host says otherwise.
@@ -95,6 +96,8 @@ def meta() -> dict:
         "backends": [
             {"id": "mock", "label": "VIAVI mock (calibrated stand-in)", "available": True,
              "note": "mock_rsg/: fitted to logged VIAVI runs; seconds per day"},
+            {"id": "mock_geo", "label": "Geo twin mock (users on a map)", "available": True,
+             "note": "geo_twin/: people who move, CQI from SINR, handovers; fitted to VIAVI's throughput"},
             {"id": "viavi", "label": "VIAVI AI RSG", "available": adk and bool(rsg_host),
              "note": f"RSG_HOST={rsg_host or '(unset)'}; VIAVI ADK {'installed' if adk else 'not installed'}"},
             {"id": "ocudu", "label": "oCUDU live network", "available": _port_open(du_ws),
@@ -157,12 +160,15 @@ def launch(body: dict) -> dict:
         raise ValueError("Baselines B and C need an LLM; pick an Ollama or vLLM model")
 
     env = {k: v for k, v in os.environ.items()
-           if k not in ("USE_MOCK_RSG", "RAN_BACKEND", "OCUDU_FAKE", "TRAFFIC_PROFILE")}
+           if k not in ("USE_MOCK_RSG", "RAN_BACKEND", "OCUDU_FAKE", "TRAFFIC_PROFILE", "MOCK_RSG_MODEL")}
     env["PYTHONPATH"] = str(PROJECT_ROOT)
     env["PYTHONUNBUFFERED"] = "1"
     env["TRAFFIC_PROFILE"] = profile
     if backend == "mock":
         env["USE_MOCK_RSG"] = "1"
+    elif backend == "mock_geo":
+        env["USE_MOCK_RSG"] = "1"
+        env["MOCK_RSG_MODEL"] = "geo"
     elif backend == "viavi":
         if not (body.get("rsg_host") or env.get("RSG_HOST")):
             raise ValueError("VIAVI needs RSG_HOST")

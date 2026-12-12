@@ -109,6 +109,23 @@ main { padding: 14px 18px 40px; }
 .netmap .wl.sm { font-size: 12px; font-weight: 500; }
 .netmap .wl.asleep { fill: var(--asleep-ink); font-style: italic; }
 .netmap .site-lbl { fill: var(--ink-2); font-size: 14px; font-weight: 600; text-anchor: middle; }
+/* the geo twin's map: zones and roads under the sectors, users on top coloured by CQI (modulation bands) */
+.netmap .zone { fill: var(--surface-2); stroke: var(--grid); stroke-width: 1; }
+.netmap .zone-lbl { fill: var(--ink-3); font-size: 11px; text-anchor: middle; pointer-events: none; }
+.netmap .road { fill: none; stroke: var(--axis); stroke-width: 3; stroke-linejoin: round; stroke-linecap: round; opacity: .7; }
+.netmap .wedge.geo { fill-opacity: .55; stroke-width: 1; }
+.netmap .wedge.geo.asleep { fill-opacity: 1; fill: none; }
+.netmap .site { fill: var(--ink-2); }
+.netmap .scale { fill: none; stroke: var(--ink-3); stroke-width: 1.5; }
+.netmap .site-lbl.geo { font-size: 11px; }
+.netmap .ue { stroke: var(--surface); stroke-width: .8; }
+.netmap .ue:hover { stroke: var(--ink); stroke-width: 1.5; }
+.q0 { fill: var(--crit); background: var(--crit); }
+.q1 { fill: var(--warn); background: var(--warn); }
+.q2 { fill: var(--good); background: var(--good); }
+.netmap .ue.off, .dot.off { fill: none; stroke: var(--crit); stroke-width: 1.4; }
+.legend .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: 0; margin-right: 5px; }
+.legend .dot.off { background: transparent; border: 1.5px solid var(--crit); width: 7px; height: 7px; }
 /* five load bins, one blue from dim to bright; label ink flips where the fill gets light */
 .b0 { fill: var(--b0); background: var(--b0); }
 .b1 { fill: var(--b1); background: var(--b1); }
