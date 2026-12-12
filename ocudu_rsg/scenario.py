@@ -23,6 +23,10 @@ awake" and the caller replays the sleeping set with command(). run_for()
 reconciles the network to that set (unlock first, move traffic, then lock),
 so replaying a state the network is already in changes nothing.
 
+Users (plan step 5): OCUDU_USERS=geo takes the users per cell, and where a sleeping cell's users go, from
+the geo twin at the step's time (ocudu_rsg/geo_users.py) instead of the topology's sector weights and
+neighbour shares; OCUDU_SEND_CSI=1 adds the twin users' CQI and rank per test UE to the DU command.
+
 Layout: Scenario (config, connection) -> LiveSession (one observe or Sim 2)
 -> report parsing -> TwinScenario / TwinSession (Sim 1).
 """
@@ -153,8 +157,7 @@ class LiveSession:
     def run_for(self, duration: str) -> None:
         """Bring the network to the desired state, let it settle, measure."""
         scn, t = self.scn, self.scn.transport
-        users = users_per_cell(scn.topo, _ratio(scn.config) * scn.demand_factor(), self.desired,
-                               scn.sector_mult())
+        users = scn.users(_ratio(scn.config) * scn.demand_factor(), self.desired)
         wake = scn.locked - self.desired
         sleep = self.desired - scn.locked
 
@@ -168,7 +171,8 @@ class LiveSession:
         scn.apply_caps({c.name: (1.0 if c.name in self.desired else self.desired_caps.get(c.name, 1.0))
                         for c in scn.topo.n1 if c.name not in scn.locked})
         # 2. move the users (traffic) to the new layout; the cells to sleep already carry none
-        t.du_command(du_traffic_command(scn.topo, users, scn.locked | sleep))
+        csi = scn.geo.last_csi if scn.geo is not None else None
+        t.du_command(du_traffic_command(scn.topo, users, scn.locked | sleep, csi if scn.send_csi else None))
         # 3. lock the cells now empty
         for name in sorted(sleep):
             t.set_cell(scn.topo.cgi(scn.topo.by_name(name)), on=False)
@@ -183,6 +187,8 @@ class LiveSession:
         self._ue, self._cell = parse_reports(scn.topo, reports, users, scn.locked, scn.caps, now=time.time())
         self._extra = {"server_power": ps.mean() or t.power_w(),
                        "offered_users": {k: round(v, 1) for k, v in users.items()}}
+        if csi is not None:
+            self._extra["geo_csi"] = {k: [q for q, _ in v] for k, v in sorted(csi.items())}
         if any(f < 1.0 for f in scn.caps.values()):
             self._extra["dl_prb_caps"] = {k: v for k, v in sorted(scn.caps.items()) if v < 1.0}
         scn.twin.learn(self._cell, users, scn.caps)
@@ -214,6 +220,9 @@ class Scenario:
     capacity_levers = True        # set_capacity: a DL PRB cap per cell (DU cell_limits_set)
     local_schedules = True        # cell_multipliers: per-sector demand (plan step 6)
     cell_multipliers: dict = {}   # harness cell id -> load factor; experiments/common.py sets it each step
+    geo = None                    # GeoUsers with OCUDU_USERS=geo (set in __init__)
+    send_csi = False              # OCUDU_SEND_CSI=1
+    _clock = None                 # the step's virtual time (set_clock)
 
     def __init__(self, transport=None, topology_path: str | None = None) -> None:
         """Load the topology, choose the transport (FakeTransport with OCUDU_FAKE=1, else the live DU and
@@ -238,8 +247,29 @@ class Scenario:
         # can still breach (experiments/ops_ab.py uses this to test verification).
         self.demand_noise = float(os.getenv("OCUDU_DEMAND_NOISE", "0") or 0)
         self._rng = random.Random(int(os.getenv("OCUDU_DEMAND_SEED", "1")))
+        mode = os.getenv("OCUDU_USERS", "topology").strip().lower() or "topology"
+        if mode not in ("topology", "geo"):
+            raise ValueError(f"OCUDU_USERS={mode!r}: topology or geo")
+        if mode == "geo":
+            from ocudu_rsg.geo_users import GeoUsers
+            self.geo = GeoUsers(self.topo)
+        else:
+            self.geo = None
+        self.send_csi = os.getenv("OCUDU_SEND_CSI", "").strip().lower() in ("1", "true", "yes")
+        self._clock = None
         log.info("oCUDU scenario: %d cells (%d sleepable), %s, %d N1 locked at start",
                  len(self.topo.cells), len(self.topo.n1), type(self.transport).__name__, len(self.locked))
+
+    def set_clock(self, ts) -> None:
+        """The step's virtual time (experiments/common.make_sim_fns): the geo twin's users depend on it."""
+        self._clock = ts
+
+    def users(self, ratio: float, sleeping: set[str]) -> dict[str, float]:
+        """Users per cell at this level with these N1 cells asleep: from the geo twin (OCUDU_USERS=geo) or
+        the topology's emulation (traffic.users_per_cell)."""
+        if self.geo is not None:
+            return self.geo.users(self._clock, ratio, sleeping, self.sector_mult())
+        return users_per_cell(self.topo, ratio, sleeping, self.sector_mult())
 
     def sector_mult(self) -> dict[int, float]:
         """{sector index: load factor} of the local schedules (cell_multipliers is keyed by the
@@ -385,7 +415,7 @@ class TwinSession:
         throughput as the served load shared out.
         """
         topo, rate = self.twin.topo, self.twin.topo.user_rate_mbps
-        users = users_per_cell(topo, _ratio(self.twin.config), self.sleeping, self.twin.live_scn.sector_mult())
+        users = self.twin.live_scn.users(_ratio(self.twin.config), self.sleeping)
         cells, ues = [], []
         for c in topo.cells:
             off = c.name in self.sleeping

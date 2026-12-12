@@ -230,6 +230,31 @@ scenario config (speed on, fast fading on, on/off calls, a device mix, a seed pe
 continuous simulation, so movement carries across steps. Both need runs on the real stacks before they replace
 anything.
 
+*Step 5 result (2026-12-12), oCUDU half.* `OCUDU_USERS=geo` (`ocudu_rsg/geo_users.py`): the two oCUDU sites stand
+for two adjacent twin sites (`topology.yaml` `geo_sites`: S1 = gNB01, S2 = gNB04). Each step the twin is evaluated at
+the step's time (the scenario now takes `set_clock`) with the sleeping oCUDU cells asleep, and each oCUDU cell serves
+its twin cell's active users × `users_per_sector` × 21 / 200. Sim 1 (the oCUDU capacity twin) uses the same users.
+`sector_weights` and `neighbours:` are then unused: users move with the twin's people. A sleeping cell's users go
+where their signal takes them, and the share that goes to a twin site outside the two leaves the lab network.
+`OCUDU_SEND_CSI=1` adds `cqi` and `ri` lists per test-UE slot to `test_mode_traffic_set` (evenly spaced quantiles
+of the twin cell's users, best first; 0 for an inactive slot). The DU does not read them yet: the patch extension
+that applies them in test mode is still to be written on the MWC27 side, so leave the flag off on the live DU. The
+step log always carries `extra.geo_csi`. Default (`OCUDU_USERS` unset) is unchanged.
+
+On the offline fake (40 steps from midnight, stand-in): all six N1 cells empty and asleep at night. At 07:30
+S1/N1/C1 fills first. From 08:15 the offices sector (S2/N1/C2 = gNB04/C2) carries 75-140 users and the residential
+side 1-20. Test-UE CQIs run from 15 for the strong users down to 6 at the cell edge, instead of the config's
+single 15. 2 more tests in `tests/test_ocudu_rsg.py`.
+
+*VIAVI half: not done.* This machine has no VIAVI ADK. The repo has no record of the RSG scenario's mobility,
+fading or call-model fields: the harness only touches `UE_Groups[].distribution[].ues` and
+`serviceConfig[].targetTput_Mbps`. Writing a mobile scenario config without them would be guessing field names. Next,
+on the RSG host: dump `Scenario(...).config` to a file, find the UE speed, fast-fading, on/off traffic and device-type
+fields, and set them from the twin's numbers (vehicle share about 1-2 % of users, 8-11 m/s; sessions with a mean of
+10 minutes on and 10 off; 20 % single-receive-antenna phones, 5 % without the low band). Then give
+`full_harness_vtzcycle.py` a switch to `make_sim_fns_continuous`, which no runner calls yet, so that movement carries
+across steps.
+
 **Later.** Milan data for the zone curves (`ran-traffic-profiles`, waiting on the manual download); ray-traced coverage
 maps of a real city; UL power control.
 
@@ -242,8 +267,8 @@ maps of a real city; UL power control.
 | 2 | movement, sessions, handovers, RLF | M | done 2026-12-12 | e584ebc |
 | 3 | dashboard: users and CQI | M | done 2026-12-12 | feb7b0f |
 | 3b | counters averaged over the 15-minute step | S | done 2026-12-12 | 5994273 |
-| 4 | days that differ; history from the twin | M | done 2026-12-12 | |
-| 5 | oCUDU users and per-UE CQI from the twin; VIAVI mobile config | M | | |
+| 4 | days that differ; history from the twin | M | done 2026-12-12 | f825ccb |
+| 5 | oCUDU users and per-UE CQI from the twin; VIAVI mobile config | M | oCUDU done 2026-12-12; VIAVI needs the RSG host | |
 
 Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks.
 

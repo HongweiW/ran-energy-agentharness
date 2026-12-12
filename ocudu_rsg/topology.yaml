@@ -33,6 +33,10 @@ sector_weights: [0.4, 0.7, 1.0, 1.3, 1.6, 2.0]   # spatial spread, so only some 
 # its users not listed here move to its own sector's N12 cell. Written to
 # data/ocudu/load_shift_matrix.csv, so the interference tool predicts the same
 # shift the emulator applies.
+# OCUDU_USERS=geo (ocudu_rsg/geo_users.py): users per cell from the geo twin instead of sector_weights and
+# neighbours; each oCUDU site stands for this twin site (two adjacent sites of geo_twin/world.yaml)
+geo_sites: {S1: gNB01, S2: gNB04}
+
 neighbours:
   0: {1: 0.15, 2: 0.15}
   1: {0: 0.15, 2: 0.15}

@@ -138,3 +138,48 @@ def test_full_loop_on_fake_ocudu(tmp_path, scn):
     rows = [json.loads(x) for x in (tmp_path / "iterations.jsonl").read_text().splitlines()]
     assert rows[0]["pre_kpis"]["total_cells"] == 12
     assert any(r["post_kpis"]["sleeping_cells"] > 0 for r in rows)    # night: cells do sleep
+
+
+# ── users from the geo twin (docs/DATA_LAYER_PLAN.md step 5) ────────────────
+
+def test_geo_users_follow_the_twins_people_and_signal():
+    """OCUDU_USERS=geo: each oCUDU cell serves what its twin cell serves (S1 = gNB01, S2 = gNB04), scaled to
+    the topology's users per sector; the night is nearly empty, the morning is not; a sleeping cell's users go
+    where the twin sends them, and each active test UE gets a CQI and rank of the twin's users."""
+    import pandas as pd
+    from geo_twin.twin import Twin
+    from ocudu_rsg.geo_users import GeoUsers
+    t = topology.load()
+    g = GeoUsers(t, Twin(day="reference"))
+    assert g.to_twin["S2/N12/C3"] == "gNB04/N12/C3"
+    day = pd.Timestamp.now().normalize()
+    night = g.users(day + pd.Timedelta(hours=3), 0.1, set())
+    morning = g.users(day + pd.Timedelta(hours=10), 1.0, set())
+    assert sum(morning.values()) > 5 * sum(night.values()) > 0
+    assert len({round(v) for k, v in morning.items() if "/N1/" in k}) >= 4          # not one weight per sector
+    busy = max((c.name for c in t.n1), key=lambda n: morning[n])
+    after = g.users(day + pd.Timedelta(hours=10), 1.0, {busy})
+    assert after[busy] == 0.0
+    assert sum(after.values()) <= sum(morning.values()) + 1e-6                       # some leave for other sites
+    assert sum(after.values()) > sum(morning.values()) - morning[busy] + 1          # most stay in the lab
+    csi = g.last_csi
+    assert csi and all(1 <= q <= 15 and r in (1, 2) for v in csi.values() for q, r in v)
+    cmd = du_traffic_command(t, after, {busy}, csi)
+    n = t.test_ues_per_cell
+    assert len(cmd["cqi"]) == len(cmd["dl_mbps"]) == n * len(t.cells)
+    for c in t.cells:
+        k = c.du_index
+        active = cmd["active_ues"][k]
+        assert all(q > 0 for q in cmd["cqi"][k * n:k * n + active]) and not any(cmd["cqi"][k * n + active:(k + 1) * n])
+    assert "cqi" not in du_traffic_command(t, after, {busy})
+
+
+def test_ocudu_users_mode_is_checked(monkeypatch):
+    """OCUDU_USERS takes topology (default) or geo; anything else is refused."""
+    monkeypatch.setenv("OCUDU_FAKE", "1")
+    monkeypatch.setenv("OCUDU_USERS", "nope")
+    from ocudu_rsg.scenario import Scenario
+    with pytest.raises(ValueError, match="OCUDU_USERS"):
+        Scenario()
+    monkeypatch.setenv("OCUDU_USERS", "geo")
+    assert Scenario().geo is not None

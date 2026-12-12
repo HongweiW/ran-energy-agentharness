@@ -51,6 +51,8 @@ class Topology:
     # the harness computes UL PRB from the users a cell serves
     user_ul_rate_mbps: float = 0.0
     sector_ul_factors: list[float] = field(default_factory=list)
+    # OCUDU_USERS=geo (ocudu_rsg/geo_users.py): which geo twin site each oCUDU site stands for
+    geo_sites: dict[str, str] = field(default_factory=dict)
 
     def ul_prb(self, cell: Cell, users: float) -> float:
         """Modelled uplink PRB % of a cell serving these users (0 without ul_capacity_mbps)."""
@@ -123,4 +125,5 @@ def load(path: str | Path | None = None) -> Topology:
         neighbours={int(k): {int(a): float(b) for a, b in v.items()}
                     for k, v in (raw.get("neighbours") or {}).items()},
         cells=cells,
+        geo_sites={str(k): str(v) for k, v in (raw.get("geo_sites") or {}).items()},
     )

@@ -49,20 +49,32 @@ def users_per_cell(topo: Topology, ratio: float, sleeping: set[str],
     return out
 
 
-def du_traffic_command(topo: Topology, users: dict[str, float], locked: set[str]) -> dict:
+def du_traffic_command(topo: Topology, users: dict[str, float], locked: set[str],
+                       csi: dict[str, list[tuple[int, int]]] | None = None) -> dict:
     """The DU's test_mode_traffic_set command for these users per cell.
 
     active_ues is per DU cell (PCI order); dl_mbps is per test-UE offset
     (cell c owns offsets c*T .. (c+1)*T - 1). Locked cells get no traffic.
     UL is a small constant (the harness only scores DL).
+
+    csi: {cell: [(cqi, rank)] per active test UE} (ocudu_rsg/geo_users.py): adds per-offset "cqi" and "ri"
+    lists (0 for an inactive slot) for a DU patch that applies them in test mode; None leaves them out.
     """
     t = topo.test_ues_per_cell
     by_du = sorted(topo.cells, key=lambda c: c.du_index)
-    active, dl = [], []
+    active, dl, cqi, ri = [], [], [], []
     for c in by_du:
         u = 0.0 if c.name in locked else users.get(c.name, 0.0)
         n = min(t, math.ceil(u)) if u > 0 else 0
         active.append(n)
         rate = round(u * topo.user_rate_mbps / n, 3) if n else 0.0
         dl += [rate] * n + [0.0] * (t - n)
-    return {"cmd": "test_mode_traffic_set", "active_ues": active, "dl_mbps": dl, "ul_mbps": 0.5}
+        if csi is not None:
+            mine = list((csi.get(c.name) or [])[:n])
+            mine += [mine[-1] if mine else (15, 2)] * (n - len(mine))     # no twin users: the config's CSI
+            cqi += [q for q, _ in mine] + [0] * (t - n)
+            ri += [r for _, r in mine] + [0] * (t - n)
+    out = {"cmd": "test_mode_traffic_set", "active_ues": active, "dl_mbps": dl, "ul_mbps": 0.5}
+    if csi is not None:
+        out.update(cqi=cqi, ri=ri)
+    return out
