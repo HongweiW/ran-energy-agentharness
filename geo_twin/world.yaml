@@ -1,0 +1,118 @@
+# The geo twin's world (geo_twin/layout.py reads it; docs/DATA_LAYER_PLAN.md explains the model).
+#
+# Every number the twin uses is here. "VIAVI" marks a value copied from ai_rsg_config/config.conf, so the twin and
+# the VIAVI scenario agree; "assumed" marks a value the VIAVI config does not give (it has no site map), taken from
+# 3GPP urban-macro practice until an operator's site list replaces it. Coordinates are metres, x east, y north;
+# azimuths are degrees clockwise from north.
+#
+# Edit this file, not the code, to change the map. GEO_TWIN_WORLD=<path> uses another file.
+
+seed: 7                      # every random draw (shadowing, people, activity) derives from this, the day and the time
+
+grid: {x_min: -1200, x_max: 1200, y_min: -1200, y_max: 1200, step_m: 10}   # coverage maps are computed on it
+
+# 7 sites on a hexagon, inter-site distance 500 m (assumed: TR 38.901 UMa). gNB01 is the centre (downtown).
+sites:
+  - {name: gNB01, x: 0,    y: 0}
+  - {name: gNB02, x: 433,  y: -250}
+  - {name: gNB03, x: 0,    y: 500}
+  - {name: gNB04, x: 433,  y: 250}
+  - {name: gNB05, x: 0,    y: -500}
+  - {name: gNB06, x: -433, y: -250}
+  - {name: gNB07, x: -433, y: 250}
+sectors:                     # VIAVI cellsConfig azimuths
+  - {name: C1, azimuth: 0}
+  - {name: C2, azimuth: 120}
+  - {name: C3, azimuth: 240}
+
+# The two layers of every sector. N1 is the capacity cell the harness may put to sleep, N12 the coverage cell.
+# VIAVI: NR-2100 and NR-700, 20 MHz each, numerology 0 (106 PRB), 47 dBm. tx_ports: assumed.
+bands:
+  N1:  {freq_ghz: 2.1, n_prb: 106, scs_khz: 15, power_dbm: 47, tx_ports: 2}
+  N12: {freq_ghz: 0.7, n_prb: 106, scs_khz: 15, power_dbm: 47, tx_ports: 2}
+
+antenna:                     # 3GPP sector pattern (TR 38.901 7.3); VIAVI has 10 m masts, 0 dBi, tilt 5: assumed here
+  height_m: 25
+  gain_dbi: 15               # including feeder loss
+  h_beamwidth_deg: 65
+  v_beamwidth_deg: 10
+  tilt_deg: 6
+  max_attenuation_db: 30
+
+radio:
+  ue_height_m: 1.5
+  shadow_sigma_los_db: 4.0   # TR 38.901 UMa
+  shadow_sigma_nlos_db: 6.0
+  shadow_decorrelation_m: 50
+  shadow_inter_site_corr: 0.5   # the same site's sectors and bands share one field
+  noise_figure_db: 7         # UE
+  gnb_noise_figure_db: 5     # uplink
+  ue_power_dbm: 23
+  ul_margin_db: 3            # uplink interference margin (assumed)
+  fast_fading_sigma_db: 2.0  # spread of the wideband SINR from report to report (assumed)
+  min_load: 0.05             # a cell with no users still sends SSB and reference signals: its interference floor
+  min_sinr_db: -6.7          # below CQI 1: no service
+  dl_share: 0.8              # DL slots x (1 - control overhead): VIAVI frame 9 DL : 1 UL, minus PDCCH/RS (assumed)
+  ul_share: 0.2
+  se_scale: 1.0              # scale on the CQI table's spectral efficiency; geo_twin.calibrate fits it to VIAVI's
+                             # throughput (above 1: VIAVI's Shannon link model gets more from a given SINR)
+  rank2_sinr_db: 12          # a two-antenna device uses two layers above this SINR
+  rank2_gain: 1.7
+  o2i_high_loss_share: 0.3   # TR 38.901 7.4.3: buildings with IRR glass and concrete vs standard glass (assumed)
+  indoor_depth_max_m: 25
+
+# Which layer serves a user. N1 is the capacity layer: a user moves up to it when its best N1 cell is at or above
+# n1_enter (A4) and back down below n1_leave (A2). VIAVI sets -100 / -110 and camps idle users on N12, so its N1 cells
+# carry about a fifth of the users (N1 PRB 20 % at the morning level); here N1 carries about two thirds, as a capacity
+# layer does in a live network (assumed).
+selection:
+  n1_enter_rsrp_dbm: -105
+  n1_leave_rsrp_dbm: -112
+  min_rsrp_dbm: {N1: -115, N12: -120}   # no service below. N1: VIAVI Qrxlevmin. N12: assumed (VIAVI's -110 would
+                                        # leave 12 % of deep-indoor users without service on this map)
+  a3_offset_db: 3            # intra-frequency handover offset
+  hysteresis_db: 1
+
+# Places people go. kind decides who goes there and when (geo_twin/people.py); indoor is the share of people
+# there who are inside a building; ul_mbps the upload rate of an active data user there (uploads, cameras).
+zones:
+  - {name: downtown,    kind: downtown,    x: 0,    y: 250,  r: 330, indoor: 0.75}
+  - {name: offices,     kind: office,      x: 470,  y: 280,  r: 230, indoor: 0.9}
+  - {name: campus,      kind: campus,      x: 760,  y: -20,  r: 160, indoor: 0.7, ul_mbps: 1.5}
+  - {name: stadium,     kind: stadium,     x: 433,  y: -520, r: 110, indoor: 0.1, ul_mbps: 1.0}
+  - {name: south_homes, kind: residential, x: -120, y: -560, r: 330, indoor: 0.85}
+  - {name: west_homes,  kind: residential, x: -560, y: -150, r: 300, indoor: 0.85}
+  - {name: north_homes, kind: residential, x: 250,  y: 760,  r: 280, indoor: 0.85}
+  - {name: park,        kind: park,        x: -450, y: 430,  r: 220, indoor: 0.1}
+roads:
+  - {name: east_west,   points: [[-1150, -130], [-400, -100], [300, -120], [1150, -60]]}
+  - {name: north_south, points: [[220, 1150], [200, 400], [230, -300], [260, -1150]]}
+
+# Who lives here and what they do on a weekday (geo_twin/people.py). share: of the population.
+population:
+  size: 3000
+  kinds:
+    commuter:  {share: 0.33}   # home -> work -> (downtown) -> home
+    at_home:   {share: 0.22}   # home, with outings to downtown or the park
+    student:   {share: 0.10}   # home -> campus -> home or downtown
+    inbound:   {share: 0.20}   # lives elsewhere: at work in office hours only
+    visitor:   {share: 0.10}   # downtown in the day and the evening
+    driver:    {share: 0.05}   # on the roads only while driving
+  home_zones: {residential: 0.75, downtown: 0.15, background: 0.10}
+  work_zones: {office: 0.5, downtown: 0.35, campus: 0.15}
+
+devices:                     # share of people, receive antennas, layers it can use
+  - {name: phone_2rx, share: 0.75, rx: 2, bands: [N1, N12]}
+  - {name: phone_1rx, share: 0.20, rx: 1, bands: [N1, N12]}
+  - {name: no_700,    share: 0.05, rx: 2, bands: [N1]}
+
+# What connected users do. data: the users the harness's throughput is about (the UEReports rows): 200 of them at
+# traffic ratio 1.0 and 8 Mbit/s each, as in the VIAVI scenario. voice and light users count as connected
+# (RRC.ConnMean) and use a few PRBs; per data user at the same time.
+services:
+  data:  {active_at_ratio_1: 200, target_mbps: 8.0, ul_mbps: 0.25}
+  voice: {per_data_user: 0.08, dl_mbps: 0.05, ul_mbps: 0.05}
+  light: {per_data_user: 0.35, dl_mbps: 0.02, ul_mbps: 0.05}
+  # how likely someone is to be an active data user, by where they are (relative)
+  propensity: {residential: 1.2, downtown: 1.0, office: 0.7, campus: 1.1, stadium: 1.4, park: 0.9, road: 0.6,
+               background: 1.0}

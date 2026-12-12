@@ -18,6 +18,12 @@ Two radio models:
         Evening (2.0× → 400 UEs, 17 cells awake):    tp ≈ 4.1 Mbps/UE
 MOCK_RSG_CALIBRATION=<path> uses another calibration file.
 
+A third model, the geo twin (MOCK_RSG_MODEL=geo; geo_twin/, docs/DATA_LAYER_PLAN.md): a map with
+people at places, coverage per cell, CQI from SINR, a proportional-fair scheduler. Scenario then hands
+out geo_twin.twin.GeoSimulation instead of MockSimulation; the step's virtual time reaches it through
+set_clock. MOCK_RSG_MODEL unset or "calibrated" keeps the two models above ("analytic" is the
+second, as MOCK_RSG_CALIBRATION=none).
+
 Role in the blueprint: the digital twin for everything that cannot afford a
 VIAVI run. Tuned policies (policies/tuned*.yaml) are searched on this model
 and only then confirmed on VIAVI, so the calibrated model's fidelity
@@ -473,13 +479,29 @@ class Scenario:
 
     def __init__(self, config_path: str, rsg_address: str = "mock://") -> None:
         """Load the RSG config (ai_rsg_config/config.conf, or a built-in
-        200-UE default) and the calibration. rsg_address is only logged."""
+        200-UE default) and the calibration, or the geo twin (MOCK_RSG_MODEL=geo).
+        rsg_address is only logged."""
         self._sim_counter = 0
         self.config = self._load_config(config_path)
         self._base_ues = self._total_ues()      # before any traffic profile is applied
         self.calibration = load_calibration()
+        self._clock = None                      # the step's virtual time (set_clock), for the geo twin
+        self.model = os.getenv("MOCK_RSG_MODEL", "").strip().lower() or "calibrated"
+        if self.model not in ("calibrated", "analytic", "geo"):
+            raise ValueError(f"MOCK_RSG_MODEL={self.model!r}: use calibrated, analytic or geo")
+        if self.model == "analytic":            # the same as MOCK_RSG_CALIBRATION=none
+            self.calibration = None
+        self.geo = None
+        if self.model == "geo":
+            from geo_twin.twin import Twin
+            self.geo = Twin()
         log.info("Mock RSG ready. rsg_address=%s  config=%s  radio model=%s", rsg_address, config_path,
-                 "VIAVI-calibrated" if self.calibration else "analytic")
+                 "geo twin" if self.geo else "VIAVI-calibrated" if self.calibration else "analytic")
+
+    def set_clock(self, ts) -> None:
+        """The virtual time of the step about to be simulated (experiments/common.make_sim_fns calls it);
+        only the geo twin uses it."""
+        self._clock = ts
 
     @staticmethod
     def _load_config(path: str) -> dict:
@@ -521,6 +543,9 @@ class Scenario:
         log.info(
             "Starting a new simulation for Scenario with 2 layers, static + indoor UE v5"
         )
+        if self.geo is not None:
+            from geo_twin.twin import GeoSimulation
+            return GeoSimulation(sim_id, self.geo, self._clock, n_ues / self._base_ues, self.cell_multipliers)
         cal = (_calibrated_profile(self.calibration, n_ues / self._base_ues)
                if self.calibration else None)
         return MockSimulation(sim_id, n_ues, cal, self.cell_multipliers, self.calibration)

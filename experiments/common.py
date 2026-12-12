@@ -334,6 +334,8 @@ def _compute_kpis(sim_ue: pd.DataFrame, sim_cell: pd.DataFrame) -> dict:
             s["ue_reports"] = len(qos)
             if extra:
                 s["p5_qos"] = round(float(pd.Series(qos).quantile(0.05)), 3)
+        elif len(sim_ue) > 0:
+            s["ue_reports"] = 0     # a sector with no users (the geo twin, oCUDU): its avg_qos 0.0 is not a QoS
 
     sleeping = sum(1 for s in per_site.values() if s["n1_sleeping"])
     out = {
@@ -457,6 +459,8 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
         ts = current_vts[0] if current_vts[0] is not None else pd.Timestamp.now()
         profile = _get_profile(ts)
         _apply_profile(profile)
+        if hasattr(scenario, "set_clock"):      # the geo twin places its people by the time of day
+            scenario.set_clock(ts)
         # local schedules (plan step 6): the cells of a stadium sector follow their own phases
         mult = _local_multipliers(ts.hour)
         if mult and not getattr(scenario, "local_schedules", False):
@@ -830,7 +834,7 @@ def _kpi_to_text_viavi(kpis: dict) -> str:
         cap = f"  N1_CAP={s['n1_capacity']:.0%}" if s.get("n1_levers") else ""   # a capacity lever cut it
         lines.append(
             f"  cell_id={idx}  {site}: N1_PRB={s['n1_prb']:.1f}%  N12_PRB={s['n12_prb']:.1f}%  "
-            f"QoS={s['avg_qos']:.2f} Mbps  [{state}]{cap}"
+            f"QoS={s['avg_qos']:.2f} Mbps{' (no users)' if s.get('ue_reports') == 0 else ''}  [{state}]{cap}"
         )
     return "\n".join(lines)
 
@@ -864,6 +868,8 @@ def get_current_kpis(scenario, timestamp: pd.Timestamp | None = None) -> dict:
     The *_vtzcycle.py runners read the state via sim_test_fn([]) instead.
     """
     profile = _get_profile(timestamp if timestamp is not None else pd.Timestamp.now())
+    if hasattr(scenario, "set_clock"):          # the geo twin places its people by the time of day
+        scenario.set_clock(timestamp if timestamp is not None else pd.Timestamp.now())
 
     orig = []
     for grp in scenario.config["UE_Configuration"]["UE_Groups"]:

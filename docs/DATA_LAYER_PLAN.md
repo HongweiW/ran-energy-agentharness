@@ -98,6 +98,34 @@ their places (they change place between steps, no travel yet); `MOCK_RSG_MODEL=g
 Done when: a geo mock day runs through `full_harness_vtzcycle.py` with the stand-ins; CQI varies by user; a sleep
 moves users by signal; tests pin determinism, coverage, selection and calibration error.
 
+*Step 1 result (2026-12-12).* What was built:
+- `geo_twin/`: `world.yaml` (7 sites, 42 cells, 8 zones, 2 roads, 3000 people, devices, services), `layout.py`,
+  `radio.py` (coverage maps on a 10 m grid, 0.4 s per world), `people.py` (six kinds of people with daily schedules),
+  `network.py` (selection, load-coupled SINR, CQI, rank, proportional-fair scheduler, uplink; about 6 ms per
+  evaluation), `twin.py` (`Twin`, `GeoSimulation`), `calibrate.py`.
+- `mock_rsg.Scenario`: `MOCK_RSG_MODEL=calibrated|analytic|geo`, and `set_clock`, which `make_sim_fns` and
+  `get_current_kpis` call with the step's virtual time.
+- `_compute_kpis`: a sector with no user rows gets `ue_reports: 0` (its `avg_qos` 0.0 is not a QoS shortfall),
+  and the KPI text says "(no users)". Both the twin and oCUDU have such sectors; the calibrated mock never does.
+- Users without service: a data user that a sleep left without service (its strongest usable cell is asleep) is a
+  UEReports row with 0 Mbit/s on that cell; a user with no coverage anyway has no row, as in a live network.
+
+Calibration (`geo_twin/calibration.json`): `se_scale` 1.70, close to the ~1.5× gap between Shannon (VIAVI's link
+model) and the CQI table. All-awake throughput against VIAVI: 7.97 / 7.10 / 5.23 / 4.46 / 3.82 against
+7.66 / 6.89 / 5.74 / 4.37 / 3.56 Mbit/s (largest error 0.51, at the morning level, when people crowd the offices). The
+sleep response was not fitted, yet over 30 sleeping sets VIAVI logged it is off by 0.19 Mbit/s on average (for example
+18 of 21 asleep at level 0.5: VIAVI loses 0.76, the twin 0.75; 20 asleep at level 2: 1.02 against 1.04).
+
+How the twin differs from VIAVI, on purpose: its N1 layer carries about two thirds of the users (VIAVI's about a
+fifth), so N1 cells are busier by day (median PRB 34 % at level 0.5 against VIAVI's 11 %) and fewer are sleep
+candidates outside the night; load is uneven (offices and downtown full by day, homes in the evening, some sectors
+nearly empty); and 5 % of phones cannot use 700 MHz, so sleeping every N1 cell at night strands a user or two.
+
+A stand-in day (`full_ops`, 5 Mbit/s): on the calibrated mock every user gets the same throughput (p5 = mean), 11.9
+N1 cells asleep on average, 92 switches; on the twin CQI averages 7 at peak and 12 at night, p5 falls to about
+0.5 Mbit/s at peak, 6.1 cells asleep on average (no day-time sleep: the cells cold enough are blocked by the load-shift
+check, their neighbours being hot), 71 switches. Tests: `tests/test_geo_twin.py` (16), 296 in all.
+
 **Step 2 — Movement, sessions, handovers.** Travel between places (walking, driving, the road), wandering at a place;
 session arrivals and durations per service; handovers between steps with the A3 offset and hysteresis, a forced
 handover when the serving cell sleeps, radio link failure when no cell is good enough; per-cell HO and RLF counts.
@@ -128,7 +156,7 @@ maps of a real city; UL power control.
 | Step | Scope | Effort | Status | Commit |
 |---|---|---|---|---|
 | 0 | plan | S | done 2026-12-12 | |
-| 1 | geo twin core: map, coverage, link, selection, scheduler, people at places, calibration | L | | |
+| 1 | geo twin core: map, coverage, link, selection, scheduler, people at places, calibration | L | done 2026-12-12 | |
 | 2 | movement, sessions, handovers, RLF | M | | |
 | 3 | dashboard: users and CQI | M | | |
 | 4 | days that differ; history from the twin | M | | |

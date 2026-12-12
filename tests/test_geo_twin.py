@@ -1,0 +1,236 @@
+"""Data-layer plan step 1: the geo twin core (geo_twin/, MOCK_RSG_MODEL=geo).
+
+Role in the harness: the regression tests of the twin's physics and of its place behind the mock. They
+hold that users get channels that differ by where they are, that a sleep moves users by signal and
+removes interference, that the same time gives the same network, and that the twin plugs into the
+harness's KPI path and stays near VIAVI's throughput.
+"""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from experiments.common import _compute_kpis
+from geo_twin import layout, network, people, radio
+from geo_twin.twin import CALIBRATION_PATH, GeoSimulation, Twin
+from mock_rsg import scenario as ms
+
+DAY = pd.Timestamp("2026-12-11")
+WORLD = layout.load()
+MAPS = radio.maps_for(WORLD)
+REF = people.day_for(WORLD, "reference")
+
+
+def at(h: float) -> pd.Timestamp:
+    """A time on the reference day."""
+    return DAY + pd.Timedelta(minutes=round(h * 60))
+
+
+@pytest.fixture(scope="module")
+def twin() -> Twin:
+    """One twin for the module (its maps are cached per process)."""
+    return Twin()
+
+
+def _users_by_cell(res: network.Result) -> pd.Series:
+    """Served data users per serving cell."""
+    ue = res.ue[res.ue["Geo.Served"] == 1]
+    return ue.groupby("Viavi.Cell.Name").size()
+
+
+# ── the map and the radio ────────────────────────────────────────────────────
+
+def test_the_world_has_the_mocks_cells_in_the_harness_order():
+    """42 cells with the mock's names; the N1 cells in the order the harness numbers them."""
+    assert len(WORLD.cells) == 42
+    assert [c.name for c in WORLD.n1] == ms._N1_NAMES == sorted(ms._N1_NAMES)
+    assert [c.name for c in WORLD.n12] == ms._N12_NAMES
+    assert [c.sector_idx for c in WORLD.n1] == list(range(21))
+
+
+def test_path_loss_grows_with_distance_and_indoor_loss_with_frequency():
+    """Farther is weaker; a concrete building costs more at 2.1 GHz than at 700 MHz."""
+    pl, _ = radio.pathloss_uma(np.array([50.0, 200.0, 800.0]), 2.1, 25.0, 1.5)
+    assert pl[0] < pl[1] < pl[2]
+    high = np.array([True])
+    assert radio.o2i_loss(2.1, high, np.zeros(1))[0] > radio.o2i_loss(0.7, high, np.zeros(1))[0] + 4.0
+
+
+def test_cqi_follows_the_ts_38_214_table():
+    """Below CQI 1 there is no service; the table's switch points and its top."""
+    assert radio.cqi_of(np.array([-10.0, -6.7, 0.2, 10.3, 30.0])).tolist() == [0, 1, 4, 9, 15]
+    assert radio.se_of(np.array([0, 15])).tolist() == [0.0, 5.5547]
+
+
+# ── the people ──────────────────────────────────────────────────────────────
+
+def test_people_are_at_home_at_night_and_at_work_by_day():
+    """Offices are empty at 03:00 and full at 11:00; inbound commuters are not in the area at night."""
+    office = people.PLACE["office"]
+    night, day = REF.at(3.0), REF.at(11.0)
+    assert (night.place[night.present] == office).sum() == 0
+    assert (day.place[day.present] == office).sum() > 300
+    inbound = list(WORLD.population["kinds"]).index("inbound")
+    assert not night.present[REF.kind == inbound].any() and day.present[REF.kind == inbound].mean() > 0.9
+
+
+def test_the_same_day_has_the_same_people():
+    """A day is drawn from the world seed and the day key, nothing else."""
+    a, b = people.build_day(WORLD, "reference"), people.build_day(WORLD, "reference")
+    assert np.array_equal(a.x0, b.x0) and np.array_equal(a.kind, b.kind)
+    assert not np.array_equal(a.x0, people.build_day(WORLD, "another day").x0)
+
+
+# ── the network ─────────────────────────────────────────────────────────────
+
+def test_users_get_channels_that_differ(twin):
+    """CQI spreads over the table at the morning peak; indoor users hear the cells weaker (lower RSRP; their
+    SINR need not be lower, since the building weakens the interference as much as the signal)."""
+    res = twin.evaluate(at(10.0), 1.0, set())
+    ue = res.ue[res.ue["Geo.Served"] == 1]
+    assert ue["Geo.CQI"].nunique() >= 10
+    assert ue["Geo.CQI"].std() > 2.0
+    assert ue[ue["Geo.Indoor"] == 1]["Geo.RSRP"].mean() < ue[ue["Geo.Indoor"] == 0]["Geo.RSRP"].mean() - 5.0
+    assert ue["DRB.UEThpDl"].quantile(0.05) < 0.5 * ue["DRB.UEThpDl"].mean()   # not everyone gets the same
+
+
+def test_a_sleep_moves_users_by_signal_not_by_a_fixed_share(twin):
+    """A sleeping N1 cell's users go to more than one cell, on both layers, as their signal decides."""
+    base = twin.evaluate(at(10.0), 1.0, set())
+    on = _users_by_cell(base)
+    busiest = max((c.name for c in WORLD.n1), key=lambda n: on.get(n, 0))
+    ids = set(base.ue[(base.ue["Viavi.Cell.Name"] == busiest) & (base.ue["Geo.Served"] == 1)]["Geo.UeId"])
+    slept = twin.evaluate(at(10.0), 1.0, {busiest})
+    moved = slept.ue[slept.ue["Geo.UeId"].isin(ids)]
+    targets = set(moved[moved["Geo.Served"] == 1]["Viavi.Cell.Name"])
+    assert busiest not in targets and len(targets) >= 2
+    assert any("/N1/" in t for t in targets) and any("/N12/" in t for t in targets)
+    cell = slept.cell.set_index("Viavi.Cell.Name")
+    assert cell.loc[busiest, "RRU.PrbTotDl"] == 0.0 and cell.loc[busiest, "Viavi.isEnergySaving"] == 1
+
+
+def test_a_sleep_also_removes_its_interference(twin):
+    """Users who stay on the N1 layer see a better SINR on the whole once a loaded N1 cell sleeps. Not every one
+    of them: the sleeping cell's users move onto other cells, whose load (and interference) rises."""
+    base = twin.evaluate(at(10.0), 1.0, set())
+    loaded = base.cell[base.cell["Viavi.Cell.Name"].str.contains("/N1/")].sort_values("RRU.PrbTotDl").iloc[-1]
+    victim = loaded["Viavi.Cell.Name"]
+    slept = twin.evaluate(at(10.0), 1.0, {victim})
+    stay = base.ue[(base.ue["Geo.Served"] == 1) & base.ue["Viavi.Cell.Name"].str.contains("/N1/")
+                   & (base.ue["Viavi.Cell.Name"] != victim)]
+    after = slept.ue.set_index("Geo.UeId").loc[stay["Geo.UeId"]]
+    same = after["Viavi.Cell.Name"].values == stay["Viavi.Cell.Name"].values
+    gain = after["Geo.SINR"].values[same] - stay["Geo.SINR"].values[same]
+    assert gain.mean() > 0.1 and gain.max() > 2.0
+
+
+def test_a_phone_without_the_coverage_band_is_stranded_by_a_sleep(twin):
+    """At night with every N1 cell asleep a phone that cannot use N12 has no service, and its row shows
+    0 Mbit/s on the cell that slept (so the sector that caused it sees it)."""
+    all_n1 = {c.name for c in WORLD.n1}
+    stranded = 0
+    for h in (1.0, 2.0, 3.0, 4.0):
+        res = twin.evaluate(at(h), 0.1, all_n1)
+        lost = res.ue[res.ue["Geo.Served"] == 0]
+        assert (lost["DRB.UEThpDl"] == 0).all() and lost["Viavi.Cell.Name"].str.contains("/N1/").all()
+        stranded += res.summary["stranded"]
+    assert stranded > 0
+
+
+def test_the_same_time_gives_the_same_network():
+    """Sim 1 and Sim 2 of a step see the same people, activity and fading: only the actions differ."""
+    tw = Twin()
+    a, b = GeoSimulation("a", tw, at(9.0), 1.0), GeoSimulation("b", tw, at(9.0), 1.0)
+    for s in (a, b):
+        s.command("turn_off", cell="gNB03/N1/C2")
+        s.run_for("10s")
+    pd.testing.assert_frame_equal(a.query("UEReports"), b.query("UEReports"))
+    pd.testing.assert_frame_equal(a.query("CellReports"), b.query("CellReports"))
+
+
+def test_a_local_schedule_adds_users_in_its_sector_only(twin):
+    """A stadium multiplier on sector 4 brings more users onto sector 4's cells and leaves others alone."""
+    base = twin.evaluate(at(15.0), 0.5, set())
+    event = twin.evaluate(at(15.0), 0.5, set(), multipliers={4: 3.0})
+
+    def sector(res: network.Result, i: int) -> float:
+        """Data users on the sector's two cells."""
+        c = res.cell.set_index("Viavi.Cell.Name")["DRB.MeanActiveUeDl"]
+        return c[ms._N1_NAMES[i]] + c[ms._N12_NAMES[i]]
+
+    assert sector(event, 4) >= 2.0 * max(sector(base, 4), 1.0)
+    assert sector(event, 0) == pytest.approx(sector(base, 0), abs=1.0)
+
+
+def test_a_capacity_cut_raises_the_cells_prb():
+    """set_capacity keeps the cell's users on a smaller carrier: its PRB use rises."""
+    tw = Twin()
+    full = GeoSimulation("f", tw, at(15.0), 0.5)
+    cut = GeoSimulation("c", tw, at(15.0), 0.5)
+    cut.command("set_capacity", cell="gNB01/N1/C3", capacity=0.5)
+    prb = [s.query("CellReports").set_index("Viavi.Cell.Name").loc["gNB01/N1/C3", "RRU.PrbTotDl"] for s in (full, cut)]
+    assert prb[1] > prb[0] > 0
+
+
+# ── in the harness ──────────────────────────────────────────────────────────
+
+def test_the_mock_hands_out_the_twin_and_its_tables_feed_the_kpis(monkeypatch):
+    """MOCK_RSG_MODEL=geo: the mock's simulations are the twin's, set_clock moves its people, and the
+    harness's KPI dict has users, uplink and a 5th percentile per sector."""
+    monkeypatch.setenv("MOCK_RSG_MODEL", "geo")
+    scn = ms.Scenario("no-such-config.conf")
+    out = {}
+    for h in (3, 10):
+        scn.set_clock(at(h))
+        for grp in scn.config["UE_Configuration"]["UE_Groups"]:
+            for d in grp["distribution"]:
+                d["ues"] = {3: 5, 10: 50}[h] if grp is scn.config["UE_Configuration"]["UE_Groups"][0] else \
+                    {3: 15, 10: 150}[h]
+        sim = scn.simulation()
+        assert isinstance(sim, GeoSimulation)
+        sim.start()
+        sim.run_for("10s")
+        out[h] = _compute_kpis(sim.query("UEReports"), sim.query("CellReports"))
+        assert sim.extra_kpis()["geo"]["connected"] > 0
+    assert out[3]["avg_throughput_mbps"] > out[10]["avg_throughput_mbps"]
+    assert out[10]["ue_reports"] > 5 * out[3]["ue_reports"]
+    site = next(v for v in out[10]["per_site"].values() if v.get("ue_reports"))
+    assert {"n1_ues", "n12_ues", "n1_ul_prb", "p5_qos"} <= set(site)
+    assert any(v.get("ue_reports") == 0 for v in out[3]["per_site"].values())   # empty sectors are marked
+
+
+def test_an_unknown_model_is_refused(monkeypatch):
+    """A typo in MOCK_RSG_MODEL fails instead of silently running another model."""
+    monkeypatch.setenv("MOCK_RSG_MODEL", "goe")
+    with pytest.raises(ValueError):
+        ms.Scenario("no-such-config.conf")
+
+
+def test_the_calibration_keeps_the_twin_near_viavi():
+    """The fitted file exists for this world, its scale is inside the bounds, and the twin's all-awake
+    throughput is within 0.8 Mbit/s of VIAVI at every level."""
+    cal = json.loads(CALIBRATION_PATH.read_text())
+    assert cal["world_file"] == "world.yaml" and 0.5 < cal["se_scale"] < 2.5
+    assert cal["error"]["all_awake_max_abs_mbps"] < 0.8
+    for lv in cal["levels"].values():
+        assert abs(lv["twin_mbps"] - lv["viavi_mbps"]) < 0.8
+    assert Twin().se_scale == cal["se_scale"]
+
+
+def test_a_stand_in_day_runs_on_the_twin(monkeypatch, tmp_path):
+    """The full harness runs a day on the twin with the rule stand-ins, and logs the twin's summary."""
+    monkeypatch.setenv("MOCK_RSG_MODEL", "geo")
+    monkeypatch.setenv("USE_MOCK_RSG", "1")
+    from experiments.common import connect_scenario
+    from experiments.full_harness_vtzcycle import run
+    from experiments.tune_policy import FallbackPlanner, RuleValidator
+    results = run(connect_scenario(), "5 Mbps", 96, llm=FallbackPlanner(), validator_llm=RuleValidator(),
+                  run_dir=tmp_path, verbose=False)
+    assert len(results) == 96
+    asleep = [(r.get("post_kpis") or r["pre_kpis"])["sleeping_cells"] for r in results]
+    assert max(asleep[:24]) >= 10                       # night: most capacity cells asleep
+    geo = [(r.get("post_kpis") or r["pre_kpis"]).get("extra", {}).get("geo") for r in results]
+    assert all(g and g["connected"] > 0 for g in geo)
