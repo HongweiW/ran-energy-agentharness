@@ -1,6 +1,6 @@
 """One evaluation of the geo twin: who is connected, which cell serves them, what they get.
 
-Role in the twin: GeoSimulation (geo_twin/sim.py) calls evaluate() with the time, the traffic level, the
+Role in the twin: GeoSimulation (geo_twin/twin.py) calls evaluate() with the time, the traffic level, the
 sleeping cells and the capacity levers, and gets back the VIAVI-shaped UEReports and CellReports the harness
 reads (experiments/common._compute_kpis), plus Geo.* columns the harness does not need yet.
 
@@ -11,6 +11,9 @@ Steps:
   2. select: each user's received power from every cell (coverage maps + building or car loss per band);
      N1 if its best awake N1 cell is at or above the A4 threshold, else its best N12 cell, else its best
      N1 above that layer's minimum, else no service. A phone without the 700 MHz band cannot use N12.
+     A user that was connected at the previous step (prev, plan step 2) keeps its cell while it is awake
+     and within the handover offset of the best (A3 offset + hysteresis), and stays on N1 down to the A2
+     threshold: connected-mode mobility with hysteresis instead of a fresh choice every step.
   3. link + scheduler, iterated to a fixed point: SINR against same-band cells weighted by their load,
      a fast-fading draw, CQI, spectral efficiency, rank; per cell a proportional-fair share (small users
      first, then equal time for data users, none above its 8 Mbit/s target); load = time used.
@@ -18,6 +21,11 @@ Steps:
      left without service (its strongest usable cell is asleep) adds a row with 0 Mbit/s on that cell,
      so the harm shows in the sector that caused it; a user with no coverage anyway has no row. One
      CellReports row per cell; Geo.Uncovered counts the users without service by the cell they would use.
+  5. mobility counters against the previous step (prev): a user connected at both steps on another cell
+     now made a handover (Geo.HoOut on the old cell, Geo.HoIn on the new; forced when the old cell is
+     asleep); one that arrives below ho_fail_sinr_db failed it (Geo.HoFail); one with service then and
+     none now lost the link (Geo.Rlf, on its old cell). Counted between two steps, so several handovers
+     of one user within 15 minutes count as one.
 """
 from __future__ import annotations
 
@@ -75,6 +83,7 @@ class Result:
     ue: pd.DataFrame
     cell: pd.DataFrame
     summary: dict = field(default_factory=dict)
+    serving: dict = field(default_factory=dict)     # {user id: cell index} of the users with service
 
 
 def minute_of(t_h: float) -> int:
@@ -89,12 +98,22 @@ def connected_users(world: World, maps: RadioMaps, day: Day, t_h: float, ratio: 
     svc = world.services
     slot = minute_of(t_h)
     rng = day_rng(world, day.key, 2, slot)
-    u_data, u_voice, u_light = rng.random(day.n), rng.random(day.n), rng.random(day.n)
+    u_voice, u_light = rng.random(day.n), rng.random(day.n)
     prop = svc.get("propensity", {})
-    w = np.array([prop.get(p, 1.0) for p in PLACES])[st.place] * st.present
+    busy, mark = day.sessions(t_h)
+    w = np.array([prop.get(p, 1.0) for p in PLACES])[st.place] * (st.present & busy)
     target = svc["data"]["active_at_ratio_1"] * ratio
-    p_data = np.minimum(1.0, target * w / max(w.sum(), 1e-9))
-    data = st.present & (u_data < p_data)
+    # a busy person is an active data user when its session's mark is under q x its propensity there, q set so
+    # that the expected count is the level's target: a session stays active from step to step at one level
+    q = target / max(w.sum(), 1e-9)
+    for _ in range(3):                                  # people at 1 hold more than their share: spread the rest
+        p_data = np.minimum(1.0, q * w)
+        short = target - p_data.sum()
+        free = w[(q * w < 1.0) & (w > 0)].sum()
+        if short <= 1e-6 or free <= 0:
+            break
+        q += short / free
+    data = st.present & busy & (mark < np.minimum(1.0, q * w))
     rest = st.present & ~data
     n_rest = max(int(rest.sum()), 1)
     voice = rest & (u_voice < svc["voice"]["per_data_user"] * target / n_rest)
@@ -171,8 +190,11 @@ def _water_fill(need: np.ndarray, budget: float) -> np.ndarray:
 
 
 def evaluate(world: World, maps: RadioMaps, users: Users, t_h: float, sleeping: set[str],
-             caps: dict[str, float] | None = None, se_scale: float | None = None, day_key: str = "") -> Result:
-    """Serve these users with these cells asleep and these capacity shares; the VIAVI-shaped tables."""
+             caps: dict[str, float] | None = None, se_scale: float | None = None, day_key: str = "",
+             prev: dict[int, int] | None = None) -> Result:
+    """Serve these users with these cells asleep and these capacity shares; the VIAVI-shaped tables.
+    prev: {user id: cell index} at the previous step (the state the network was in), for hysteresis and the
+    handover and link-failure counters; None for a fresh choice and no counters."""
     caps = caps or {}
     rad, sel, svc = world.radio, world.selection, world.services
     se_scale = float(rad["se_scale"] if se_scale is None else se_scale)
@@ -198,11 +220,15 @@ def evaluate(world: World, maps: RadioMaps, users: Users, t_h: float, sleeping: 
                      np.where(rs12 >= min_rsrp["N12"], b12, np.where(rs1 >= min_rsrp["N1"], b1, -1)))
     # where a user with no service would go: its strongest usable cell, asleep or not
     home_cell = np.argmax(np.where(can_use, rsrp, neg), axis=1)
+    before = np.array([(prev or {}).get(int(i), -1) for i in users.pid], dtype=int)
+    if prev:
+        serve = _hysteresis(sel, is_n1, usable, rsrp, before, serve, b1, rs1, rs12)
 
     # link: SINR against same-band cells weighted by load, to a fixed point with the scheduler
     s_mw = 10.0 ** ((maps.power_dbm[None, :] + gain) / 10.0)
     noise_mw = 10.0 ** (maps.noise_dbm / 10.0)
     ff = day_rng(world, day_key, 4, minute_of(t_h)).normal(0.0, rad["fast_fading_sigma_db"], max(n_u, 1))[:n_u]
+    ff = ff * np.where(users.in_car, 1.5, 1.0)          # a moving user's channel changes more between reports
     on = serve >= 0
     srv = np.where(on, serve, 0)
     band_cols = {b: maps.band_of == b for b in world.bands}
@@ -250,6 +276,19 @@ def evaluate(world: World, maps: RadioMaps, users: Users, t_h: float, sleeping: 
     ul_want = np.where((users.service == DATA) & ~np.isnan(users.ul_mbps), users.ul_mbps, ul_default)
     ul_need = np.where(ok & (ul_rate > 0), ul_want / np.maximum(ul_rate, 1e-9), 0.0)
 
+    # mobility counters against the previous step
+    n_c = len(cells)
+    ho_out, ho_in, ho_fail, rlf = (np.zeros(n_c, dtype=int) for _ in range(4))
+    was = before >= 0
+    moved = was & ok & (srv != before)
+    lost_link = was & ~ok
+    failed = moved & (sinr < sel.get("ho_fail_sinr_db", -3.0))
+    np.add.at(ho_out, before[moved], 1)
+    np.add.at(ho_in, srv[moved], 1)
+    np.add.at(ho_fail, before[failed], 1)
+    np.add.at(rlf, before[lost_link], 1)
+    forced = moved & ~awake[np.maximum(before, 0)]
+
     # tables
     cell_rows = []
     for c, name in enumerate(names):
@@ -267,6 +306,10 @@ def evaluate(world: World, maps: RadioMaps, users: Users, t_h: float, sleeping: 
             "Geo.CqiLowShare": round(float((cq <= 6).mean()), 3) if len(cq) else np.nan,
             "Geo.SinrMean": round(float(sinr[mine].mean()), 2) if mine.any() else np.nan,
             "Geo.Uncovered": float(lost.sum()),
+            "Geo.HoOut": int(ho_out[c]),
+            "Geo.HoIn": int(ho_in[c]),
+            "Geo.HoFail": int(ho_fail[c]),
+            "Geo.Rlf": int(rlf[c]),
         })
     stranded = ~ok & ~awake[home_cell]              # no service because the cell it would use is asleep
     data_idx = np.nonzero((users.service == DATA) & (ok | stranded))[0]
@@ -291,8 +334,33 @@ def evaluate(world: World, maps: RadioMaps, users: Users, t_h: float, sleeping: 
         "data_users": int((users.service == DATA).sum()),
         "unserved": int(n_u - served),
         "stranded": int(stranded.sum()),
+        "handovers": int(moved.sum()),
+        "forced_handovers": int(forced.sum()),
+        "ho_failures": int(failed.sum()),
+        "rlf": int(lost_link.sum()),
+        "in_vehicle": int(users.in_car.sum()),
         "on_n1": round(float((ok & is_n1[srv]).sum() / max(served, 1)), 3),
         "cqi_mean": round(float(cqi[ok].mean()), 2) if served else None,
         "cqi_low_share": round(float((cqi[ok] <= 6).mean()), 3) if served else None,
     }
-    return Result(ue=ue, cell=pd.DataFrame(cell_rows), summary=summary)
+    serving = {int(pid): int(c) for pid, c in zip(users.pid[ok], srv[ok])}
+    return Result(ue=ue, cell=pd.DataFrame(cell_rows), summary=summary, serving=serving)
+
+
+def _hysteresis(sel: dict, is_n1: np.ndarray, usable: np.ndarray, rsrp: np.ndarray, before: np.ndarray,
+                fresh: np.ndarray, b1: np.ndarray, rs1: np.ndarray, rs12: np.ndarray) -> np.ndarray:
+    """The serving cell of users who had one at the previous step: keep it while it is awake, usable and
+    within A3 offset + hysteresis of the best cell of its layer (on N1: down to the A2 threshold; on N12:
+    until the best N1 reaches A4); a better N1 cell by more than the offset takes an N1 user over.
+    Users without a previous cell, or whose cell cannot keep them, get the fresh choice."""
+    rows = np.arange(len(before))
+    has = (before >= 0) & usable[rows, np.maximum(before, 0)]
+    p = np.maximum(before, 0)
+    p_rsrp = rsrp[rows, p]
+    margin = sel["a3_offset_db"] + sel["hysteresis_db"]
+    on_n1 = has & is_n1[p] & (p_rsrp >= sel["n1_leave_rsrp_dbm"])
+    keep_n1 = on_n1 & (p_rsrp >= rs1 - margin)
+    to_n1 = on_n1 & ~keep_n1                                   # a stronger N1 neighbour by more than the offset
+    keep_n12 = (has & ~is_n1[p] & (rs1 < sel["n1_enter_rsrp_dbm"]) & (p_rsrp >= rs12 - margin)
+                & (p_rsrp >= sel["min_rsrp_dbm"]["N12"]))
+    return np.where(keep_n1 | keep_n12, before, np.where(to_n1, b1, fresh))

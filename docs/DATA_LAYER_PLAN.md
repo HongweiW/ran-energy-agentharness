@@ -131,6 +131,27 @@ session arrivals and durations per service; handovers between steps with the A3 
 handover when the serving cell sleeps, radio link failure when no cell is good enough; per-cell HO and RLF counts.
 Done when: a vehicle crosses cells over a day; a sleep at peak shows its forced handovers and any RLF.
 
+*Step 2 result (2026-12-12).* What was built:
+- `people.py`: travel legs between places (on foot below 600 m, else car or public transport, with the car
+  penetration loss), legs in from and out to the road ends for people from outside, drivers crossing the area end to
+  end along a road at about 40 km/h, wandering in downtown, the park and the stadium (pauses of 5-25 minutes, walks of
+  up to 100 m). Data sessions as an on/off process per person (log-normal sessions with a mean of 10 minutes and a long
+  tail, gaps of 10 minutes): about a quarter of the sessions on at one step are still on 15 minutes later. A session's
+  mark decides whether it is active at the level, so an active user stays active from step to step.
+- `network.py`: hysteresis against the previous step (keep the cell within A3 offset + hysteresis of the best; on N1
+  down to A2; a better N1 neighbour takes over), and per cell `Geo.HoOut`, `Geo.HoIn`, `Geo.HoFail` (arrival below
+  −3 dB SINR) and `Geo.Rlf` (service at the previous step, none now); a vehicle's channel varies 1.5× more between
+  reports.
+- `twin.py`: the commands a simulation receives first with the reason "accumulated state" are the previous step's
+  state; the twin evaluates that state 15 minutes earlier (at that time's traffic level) for the hysteresis and the
+  counters, cached per step. Sim 1 and Sim 2 of a step share it.
+
+Recalibrated: `se_scale` 1.65; all-awake error at most 0.54 Mbit/s, sleep drop error 0.18 Mbit/s on average.
+
+A stand-in day (`full_ops`, 5 Mbit/s, 6.6 s for 96 steps): 407 handovers between steps (19 in the step to 08:45, 17
+to 19:15, one or none at night), 7 forced by sleeps, 12 failed, 15 link failures, 17 users stranded by night sleeps.
+Tests: 6 more in `tests/test_geo_twin.py` (22), 302 in all.
+
 **Step 3 — Dashboard.** The map from the twin's coordinates, users as dots coloured by CQI, CQI per cell in the cell
 view, HO/RLF in the step table; the launcher can pick the geo mock.
 Done when: a geo run replays with moving dots and the existing runs still render.
@@ -156,8 +177,8 @@ maps of a real city; UL power control.
 | Step | Scope | Effort | Status | Commit |
 |---|---|---|---|---|
 | 0 | plan | S | done 2026-12-12 | |
-| 1 | geo twin core: map, coverage, link, selection, scheduler, people at places, calibration | L | done 2026-12-12 | |
-| 2 | movement, sessions, handovers, RLF | M | | |
+| 1 | geo twin core: map, coverage, link, selection, scheduler, people at places, calibration | L | done 2026-12-12 | b5af8e0 |
+| 2 | movement, sessions, handovers, RLF | M | done 2026-12-12 | |
 | 3 | dashboard: users and CQI | M | | |
 | 4 | days that differ; history from the twin | M | | |
 | 5 | oCUDU users and per-UE CQI from the twin; VIAVI mobile config | M | | |

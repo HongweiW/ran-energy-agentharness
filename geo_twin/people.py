@@ -5,8 +5,12 @@ world.yaml (population, zones, devices): each person gets a kind (commuter, at h
 commuter, visitor, driver), a home and a workplace, a phone and a building, and a schedule of
 segments (where, from when to when). Day.at(t) gives everyone's position at time t, vectorised.
 
-A segment goes from (x0, y0) at t0 to (x1, y1) at t1; a stay has the same start and end point. In
-plan step 1 every segment is a stay: people change place between two steps without travelling.
+A segment goes from (x0, y0) at t0 to (x1, y1) at t1; a stay has the same start and end point. Between
+two places people travel (plan step 2): on foot below 600 m, else by car or public transport (in a
+vehicle: car penetration loss); people from outside drive in from the end of a road and out again;
+drivers cross the area along a road; in downtown, the park and the stadium people wander between
+nearby points. Data sessions are an on/off process per person (Day.sessions): a session that is on at
+one step is often still on at the next, so handovers between steps can be counted.
 
 Everything is drawn from the world seed and the day key, so the same day always has the same people.
 """
@@ -23,7 +27,11 @@ from geo_twin.layout import World, Zone
 PLACES = ("residential", "downtown", "office", "campus", "stadium", "park", "road", "background")
 PLACE = {p: i for i, p in enumerate(PLACES)}
 BACKGROUND_RADIUS_M = 1100.0
-K_MAX = 10                       # segments per person
+WALK_MPS, CAR_MPS, TRANSIT_MPS, ROAD_MPS = 1.4, 8.0, 5.0, 11.0
+WALK_MAX_M = 600.0               # farther than this people ride
+WANDER_KINDS = ("downtown", "park", "stadium")
+SESSION_ON_MIN, SESSION_OFF_MIN = 10.0, 10.0   # mean data session and gap (minutes): about half the time busy
+SESSION_SIGMA = 1.0              # log-normal spread of a session: most are short, some last an hour (video)
 
 
 def day_rng(world: World, day: str, stream: int, *more: int) -> np.random.Generator:
@@ -65,6 +73,9 @@ class Day:
     indoor: np.ndarray
     in_car: np.ndarray
     ul: np.ndarray
+    s_start: np.ndarray | None = None      # data sessions (people x S, hours; inf = none)
+    s_end: np.ndarray | None = None
+    s_mark: np.ndarray | None = None       # a uniform draw per session: which sessions are active at a level
 
     @property
     def n(self) -> int:
@@ -83,6 +94,13 @@ class Day:
         y = self.y0[rows, k] + (self.y1[rows, k] - self.y0[rows, k]) * frac
         return State(present=present, x=x, y=y, place=self.place[rows, k], indoor=self.indoor[rows, k] & present,
                      in_car=self.in_car[rows, k] & present, ul_mbps=self.ul[rows, k])
+
+    def sessions(self, t_h: float) -> tuple[np.ndarray, np.ndarray]:
+        """(busy, mark): whether each person has a data session on at t_h, and that session's mark."""
+        on = (self.s_start <= t_h) & (t_h < self.s_end)
+        busy = on.any(axis=1)
+        k = np.argmax(on, axis=1)
+        return busy, np.where(busy, self.s_mark[np.arange(self.n), k], 1.0)
 
 
 # ── drawing places ──────────────────────────────────────────────────────────
@@ -221,6 +239,120 @@ def _on_road(rng: np.random.Generator, world: World) -> tuple[float, float, str,
     return pts[-1][0], pts[-1][1], "road", None
 
 
+def _road_ends(world: World) -> list[tuple[float, float]]:
+    """Where the roads leave the area: people from outside come in and go out there."""
+    return [tuple(map(float, r["points"][e])) for r in world.roads for e in (0, -1)]
+
+
+def _leg(rng: np.random.Generator, a: tuple, b: tuple, t0: float, outside: bool = False) -> tuple[list[tuple], float]:
+    """Travel from point a to point b starting at t0: ([segment], hours). Mode by distance (on foot below
+    WALK_MAX_M, else car or public transport); from or to outside always by car."""
+    d = math.dist(a, b)
+    if outside or (d > WALK_MAX_M and rng.random() < 0.5):
+        v, car = CAR_MPS, True
+    elif d > WALK_MAX_M:
+        v, car = TRANSIT_MPS, True                      # a bus or tram: vehicle loss, like a car
+    else:
+        v, car = WALK_MPS, False
+    dur = d / v / 3600.0
+    return [(t0, t0 + dur, a[0], a[1], b[0], b[1], "road" if car else "background", False, car, np.nan)], dur
+
+
+def _drive(rng: np.random.Generator, world: World, t0: float) -> list[tuple]:
+    """A drive through the area along one road, end to end, from t0."""
+    lengths = np.array([world.road_length(r) for r in world.roads])
+    road = world.roads[int(rng.choice(len(world.roads), p=lengths / lengths.sum()))]
+    pts = [tuple(map(float, p)) for p in road["points"]]
+    if rng.random() < 0.5:
+        pts = pts[::-1]
+    v = ROAD_MPS * rng.uniform(0.8, 1.2)
+    out, t = [], t0
+    for a, b in zip(pts, pts[1:]):
+        dt = math.dist(a, b) / v / 3600.0
+        out.append((t, t + dt, a[0], a[1], b[0], b[1], "road", False, True, np.nan))
+        t += dt
+    return out
+
+
+def _wander(rng: np.random.Generator, x: float, y: float, kind: str, zone: Zone | None, t0: float, t1: float,
+            p_in: float) -> list[tuple]:
+    """A stay in a busy place as a walk between nearby points: pauses of 5-25 minutes (indoor or out),
+    walks of up to 100 m between them."""
+    out, t, here = [], t0, (x, y)
+    ul = zone.ul_mbps if zone is not None and zone.ul_mbps is not None else np.nan
+    while t < t1 - 1e-6:
+        pause = min(t1, t + rng.uniform(5.0, 25.0) / 60.0)
+        out.append((t, pause, here[0], here[1], here[0], here[1], kind, bool(rng.random() < p_in), False, ul))
+        t = pause
+        if t >= t1 - 1e-6:
+            break
+        a, r = rng.random() * 2 * math.pi, rng.uniform(20.0, 100.0)
+        nxt = (here[0] + r * math.cos(a), here[1] + r * math.sin(a))
+        if zone is not None and math.dist(nxt, (zone.x, zone.y)) > zone.r:      # stay inside the place
+            nxt = (zone.x + (nxt[0] - zone.x) * zone.r / math.dist(nxt, (zone.x, zone.y)),
+                   zone.y + (nxt[1] - zone.y) * zone.r / math.dist(nxt, (zone.x, zone.y)))
+        end = min(t1, t + math.dist(here, nxt) / WALK_MPS / 3600.0)
+        out.append((t, end, here[0], here[1], nxt[0], nxt[1], kind, False, False, ul))
+        here, t = nxt, end
+    return out
+
+
+def _segments(rng: np.random.Generator, world: World, stays: list[tuple], home: tuple) -> list[tuple]:
+    """A person's stays as segments (t0, t1, x0, y0, x1, y1, place, indoor, in_car, ul): travel legs between
+    places, legs in from and out to the area's edge, drives along roads, wandering in busy places."""
+    ends = _road_ends(world)
+    out: list[tuple] = []
+    prev = None                                          # (x, y, end time) of the last stay
+    for a, b, (x, y, kind, zone) in stays:
+        if kind == "road":                               # a driver crossing the area
+            out += _drive(rng, world, a)
+            prev = None
+            continue
+        start = a
+        if prev is not None and abs(prev[2] - a) < 1e-6 and (prev[0], prev[1]) != (x, y):
+            legs, dur = _leg(rng, (prev[0], prev[1]), (x, y), a)
+            if dur < 0.8 * (b - a):
+                out += legs
+                start = a + dur
+        elif prev is None and a > 1e-6:                  # coming in from outside
+            entry = min(ends, key=lambda e: math.dist(e, (x, y)))
+            legs, dur = _leg(rng, entry, (x, y), max(0.0, a - math.dist(entry, (x, y)) / CAR_MPS / 3600), True)
+            out += [(lg[0], min(lg[1], a), *lg[2:]) for lg in legs]
+        p_in = 0.95 if (x, y) == (home[0], home[1]) else (zone.indoor if zone else 0.8)
+        if kind in WANDER_KINDS and b - start > 0.3:
+            out += _wander(rng, x, y, kind, zone, start, b, p_in)
+        else:
+            ul = zone.ul_mbps if zone is not None and zone.ul_mbps is not None else np.nan
+            out.append((start, b, x, y, x, y, kind, bool(rng.random() < p_in), False, ul))
+        prev = (x, y, b)
+    if prev is not None and prev[2] < 24.0 - 1e-6 and not any(
+            abs(st[0] - prev[2]) < 1e-6 for st in stays):    # leaves the area after its last stay
+        exit_ = min(ends, key=lambda e: math.dist(e, (prev[0], prev[1])))
+        legs, _ = _leg(rng, (prev[0], prev[1]), exit_, prev[2], True)
+        out += [(lg[0], min(lg[1], 24.0), *lg[2:]) for lg in legs]
+    return [sg for sg in out if sg[1] - sg[0] > 1e-9]
+
+
+def _sessions(rng: np.random.Generator, n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each person's data sessions over the day: on (log-normal, mean SESSION_ON_MIN) and off
+    (exponential, mean SESSION_OFF_MIN) in turn; a mark per session. Arrays people x S, padded with inf."""
+    rows = []
+    for _ in range(n):
+        t = rng.exponential(SESSION_OFF_MIN) / 60.0
+        starts, ends = [], []
+        while t < 24.0:
+            on = rng.lognormal(math.log(SESSION_ON_MIN) - SESSION_SIGMA ** 2 / 2, SESSION_SIGMA) / 60.0
+            starts.append(t)
+            ends.append(min(24.0, t + on))
+            t += on + rng.exponential(SESSION_OFF_MIN) / 60.0
+        rows.append((starts, ends))
+    width = max(len(r[0]) for r in rows)
+    s0, s1 = np.full((n, width), np.inf), np.full((n, width), -np.inf)
+    for i, (a, b) in enumerate(rows):
+        s0[i, :len(a)], s1[i, :len(b)] = a, b
+    return s0, s1, rng.random((n, width))
+
+
 def build_day(world: World, day: str = "reference") -> Day:
     """Draw the population of one day from the world."""
     pop = world.population
@@ -239,7 +371,15 @@ def build_day(world: World, day: str = "reference") -> Day:
     depth = rng.uniform(0.0, rad["indoor_depth_max_m"], n)
     o2i_noise = np.where(high_loss, rng.normal(0, 6.5, n), rng.normal(0, 4.4, n))   # TR 38.901 sigma_P
 
-    shape = (n, K_MAX)
+    per_person, home_x, home_y = [], np.zeros(n), np.zeros(n)
+    for i in range(n):
+        home = places.pick(pop["home_zones"])
+        work = places.pick(pop["work_zones"])
+        home_x[i], home_y[i] = home[0], home[1]
+        stays = [s for s in _schedule(kinds[kind[i]], rng, places, home, work, world) if s[1] - s[0] > 1e-6]
+        per_person.append(_segments(rng, world, stays, home))
+    k_max = max(1, max(len(p) for p in per_person))
+    shape = (n, k_max)
     t0 = np.full(shape, np.inf)
     t1 = np.full(shape, -np.inf)
     x0, y0, x1, y1 = (np.zeros(shape) for _ in range(4))
@@ -247,25 +387,16 @@ def build_day(world: World, day: str = "reference") -> Day:
     indoor = np.zeros(shape, dtype=bool)
     in_car = np.zeros(shape, dtype=bool)
     ul = np.full(shape, np.nan)
-    home_x, home_y = np.zeros(n), np.zeros(n)
-    for i in range(n):
-        home = places.pick(pop["home_zones"])
-        work = places.pick(pop["work_zones"])
-        home_x[i], home_y[i] = home[0], home[1]
-        segs = [s for s in _schedule(kinds[kind[i]], rng, places, home, work, world) if s[1] - s[0] > 1e-6]
-        for k, (a, b, (x, y, pk, zone)) in enumerate(segs[:K_MAX]):
+    for i, segs in enumerate(per_person):
+        for k, (a, b, xa, ya, xb, yb, pk, ind, car, u) in enumerate(segs):
             t0[i, k], t1[i, k] = a, b
-            x0[i, k] = x1[i, k] = x
-            y0[i, k] = y1[i, k] = y
+            x0[i, k], y0[i, k], x1[i, k], y1[i, k] = xa, ya, xb, yb
             place[i, k] = PLACE[pk]
-            p_in = 0.95 if (x, y) == (home[0], home[1]) else (zone.indoor if zone else 0.8)
-            in_car[i, k] = pk == "road"
-            indoor[i, k] = (not in_car[i, k]) and rng.random() < p_in
-            if zone is not None and zone.ul_mbps is not None:
-                ul[i, k] = zone.ul_mbps
+            indoor[i, k], in_car[i, k], ul[i, k] = ind, car, u
+    s0, s1, mark = _sessions(day_rng(world, day, 5), n)
     return Day(key=day, kind=kind, rx=rx, has_700=has_700, high_loss=high_loss, depth=depth, o2i_noise=o2i_noise,
                home_x=home_x, home_y=home_y, t0=t0, t1=t1, x0=x0, y0=y0, x1=x1, y1=y1, place=place,
-               indoor=indoor, in_car=in_car, ul=ul)
+               indoor=indoor, in_car=in_car, ul=ul, s_start=s0, s_end=s1, s_mark=mark)
 
 
 _DAYS: dict[tuple, Day] = {}

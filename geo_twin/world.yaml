@@ -70,8 +70,9 @@ selection:
   n1_leave_rsrp_dbm: -112
   min_rsrp_dbm: {N1: -115, N12: -120}   # no service below. N1: VIAVI Qrxlevmin. N12: assumed (VIAVI's -110 would
                                         # leave 12 % of deep-indoor users without service on this map)
-  a3_offset_db: 3            # intra-frequency handover offset
-  hysteresis_db: 1
+  a3_offset_db: 3            # intra-frequency handover offset (VIAVI)
+  hysteresis_db: 1           # (VIAVI)
+  ho_fail_sinr_db: -3        # a handover that arrives below this SINR fails (assumed)
 
 # Places people go. kind decides who goes there and when (geo_twin/people.py); indoor is the share of people
 # there who are inside a building; ul_mbps the upload rate of an active data user there (uploads, cameras).

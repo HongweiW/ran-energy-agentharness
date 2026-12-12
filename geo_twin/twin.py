@@ -9,6 +9,11 @@ so Sim 1 and Sim 2 of a step differ only by the actions.
 
 The scenario tells the twin the step's virtual time (set_clock, called by make_sim_fns); the traffic
 level comes from the scenario's UE count, as on the mock.
+
+Memory between steps (plan step 2): the commands a simulation receives first, with the reason
+"accumulated state", replay what the previous step applied (make_sim_fns does that). The twin evaluates
+that state at the previous step's time (STEP before, at that time's traffic level) and uses who was on
+which cell then for hysteresis and for the handover and link-failure counters of this evaluation.
 """
 from __future__ import annotations
 
@@ -24,6 +29,8 @@ from geo_twin import layout, network, people, radio
 log = logging.getLogger(__name__)
 
 CALIBRATION_PATH = Path(__file__).with_name("calibration.json")
+STEP = pd.Timedelta(minutes=15)          # the harness's step (experiments/common.VTZ_STEP_S)
+REPLAY_REASON = "accumulated state"      # the reason make_sim_fns gives the commands that replay the state
 
 
 def load_calibration(world: layout.World) -> dict | None:
@@ -55,20 +62,49 @@ class Twin:
         self.maps = radio.maps_for(self.world)
         self.calibration = load_calibration(self.world)
         self.se_scale = float(self.calibration["se_scale"] if self.calibration else self.world.radio["se_scale"])
+        self._prev_cache: dict[tuple, dict] = {}
 
     def day_key(self, ts: pd.Timestamp | None) -> str:
         """Which day's people to use: one reference weekday (plan step 4 adds dated days)."""
         return "reference"
 
     def evaluate(self, ts: pd.Timestamp | None, ratio: float, sleeping: set[str],
-                 caps: dict[str, float] | None = None, multipliers: dict[int, float] | None = None
-                 ) -> network.Result:
-        """The network at time ts, traffic level ratio, with these N1 cells asleep."""
+                 caps: dict[str, float] | None = None, multipliers: dict[int, float] | None = None,
+                 baseline: tuple[set[str], dict[str, float]] | None = None) -> network.Result:
+        """The network at time ts, traffic level ratio, with these N1 cells asleep. baseline: the sleeping set
+        and capacity shares the network was in at the previous step; None for no memory of a previous step."""
         ts = pd.Timestamp(ts) if ts is not None else pd.Timestamp.now()
-        t_h = ts.hour + ts.minute / 60.0 + ts.second / 3600.0
+        t_h = _hours(ts)
         day = people.day_for(self.world, self.day_key(ts))
         users = network.connected_users(self.world, self.maps, day, t_h, ratio, multipliers)
-        return network.evaluate(self.world, self.maps, users, t_h, sleeping, caps, self.se_scale, day.key)
+        prev = self._previous(ts, ratio, *baseline) if baseline is not None else None
+        return network.evaluate(self.world, self.maps, users, t_h, sleeping, caps, self.se_scale, day.key, prev)
+
+    def _previous(self, ts: pd.Timestamp, ratio: float, sleeping: set[str], caps: dict[str, float]) -> dict:
+        """{user id: cell index} one step before ts, with the network in the given state, at that time's
+        traffic level and local schedules (from the active traffic profile); cached."""
+        from tools.traffic_profile import active_name, load, local_multipliers, ratio_at
+        before = ts - STEP
+        profile = load(active_name())
+        now_r = ratio_at(profile["phases"], ts.hour)
+        ratio_before = ratio * ratio_at(profile["phases"], before.hour) / now_r if now_r else ratio
+        mult = local_multipliers(before.hour, profile)
+        key = (self.day_key(before), round(_hours(before), 4), round(ratio_before, 4), frozenset(sleeping),
+               tuple(sorted(caps.items())), tuple(sorted(mult.items())))
+        if key not in self._prev_cache:
+            if len(self._prev_cache) > 64:
+                self._prev_cache.clear()
+            day = people.day_for(self.world, key[0])
+            t_h = _hours(before)
+            users = network.connected_users(self.world, self.maps, day, t_h, ratio_before, mult)
+            self._prev_cache[key] = network.evaluate(self.world, self.maps, users, t_h, set(sleeping), caps,
+                                                     self.se_scale, day.key).serving
+        return self._prev_cache[key]
+
+
+def _hours(ts: pd.Timestamp) -> float:
+    """Hours after midnight."""
+    return ts.hour + ts.minute / 60.0 + ts.second / 3600.0
 
 
 class GeoSimulation:
@@ -86,6 +122,7 @@ class GeoSimulation:
         self._caps: dict[str, float] = {}
         self._result: network.Result | None = None
         self._t = 0
+        self._baseline: tuple[set[str], dict[str, float]] | None = None   # frozen at the first new action
 
     def start(self) -> None:
         """SDK-style log lines only."""
@@ -96,7 +133,10 @@ class GeoSimulation:
         log.info("Simulation %s finished.", self._id)
 
     def command(self, cmd: str, cell: str, reason: str = "", capacity: float | None = None) -> None:
-        """turn_off / turn_on an N1 cell, or set_capacity (the share of the carrier it keeps)."""
+        """turn_off / turn_on an N1 cell, or set_capacity (the share of the carrier it keeps). The commands
+        before the first one with another reason than REPLAY_REASON are the state of the previous step."""
+        if reason != REPLAY_REASON and self._baseline is None:
+            self._baseline = (set(self._sleeping), dict(self._caps))
         if cmd == "turn_off":
             self._sleeping.add(cell)
         elif cmd == "turn_on":
@@ -112,7 +152,8 @@ class GeoSimulation:
         """Advance the clock by "<n>s" and evaluate the network in its state at the end."""
         self._t += int(duration.rstrip("s"))
         ts = None if self._ts is None else pd.Timestamp(self._ts) + pd.Timedelta(seconds=self._t)
-        self._result = self._twin.evaluate(ts, self._ratio, set(self._sleeping), self._caps, self._mult)
+        base = self._baseline or (set(self._sleeping), dict(self._caps))
+        self._result = self._twin.evaluate(ts, self._ratio, set(self._sleeping), self._caps, self._mult, base)
 
     def _evaluated(self) -> network.Result:
         """The result of the last run_for (evaluating now if there was none since the last command)."""

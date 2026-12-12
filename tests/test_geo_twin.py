@@ -234,3 +234,97 @@ def test_a_stand_in_day_runs_on_the_twin(monkeypatch, tmp_path):
     assert max(asleep[:24]) >= 10                       # night: most capacity cells asleep
     geo = [(r.get("post_kpis") or r["pre_kpis"]).get("extra", {}).get("geo") for r in results]
     assert all(g and g["connected"] > 0 for g in geo)
+
+
+# ── plan step 2: movement, sessions, handovers ──────────────────────────────
+
+def test_people_travel_between_places_and_drivers_cross_the_area():
+    """A commuter is somewhere between home and work during the commute, in a vehicle or on foot; a driver's
+    position moves along a road through several cells."""
+    kinds = list(WORLD.population["kinds"])
+    drivers = np.nonzero(REF.kind == kinds.index("driver"))[0]
+    i = drivers[0]
+    start, end = REF.t0[i][np.isfinite(REF.t0[i])].min(), REF.t1[i][np.isfinite(REF.t1[i])].max()
+    times = np.linspace(start + 1e-4, min(end, start + 0.1) - 1e-4, 12)
+    pos = [(REF.at(t).x[i], REF.at(t).y[i]) for t in times]
+    assert np.hypot(np.diff([p[0] for p in pos]), np.diff([p[1] for p in pos])).sum() > 500.0
+    cells = {int(MAPS.best_n1_sector[MAPS.pixel(np.array([x]), np.array([y]))][0]) for x, y in pos}
+    assert len(cells) >= 2
+    rush = REF.at(7.9)
+    assert rush.in_car.sum() > 10                     # people on the way in
+
+
+def test_a_data_session_often_lasts_into_the_next_step():
+    """Sessions are an on/off process: a quarter or so of the busy people at 10:00 are still in the same
+    session at 10:15, so a connected user can hand over between two steps."""
+    b1, m1 = REF.sessions(10.0)
+    b2, m2 = REF.sessions(10.25)
+    same = (b1 & b2 & (m1 == m2)).sum() / b1.sum()
+    assert 0.1 < same < 0.5
+    assert 0.4 < b1.mean() < 0.6
+
+
+def test_a_connected_user_keeps_its_cell_within_the_handover_offset():
+    """With a previous cell inside A3 offset + hysteresis of the best, the user stays; a fresh choice would
+    take the best."""
+    t = 10.0
+    users = network.connected_users(WORLD, MAPS, REF, t, 1.0)
+    fresh = network.evaluate(WORLD, MAPS, users, t, set(), day_key=REF.key)
+    gain = MAPS.coupling(users.x, users.y)
+    n1 = np.nonzero(MAPS.band_of == "N1")[0]
+    prev = {}
+    for k, pid in enumerate(users.pid):
+        g = gain[k, n1]
+        best, second = np.argsort(g)[-1], np.argsort(g)[-2]
+        if fresh.serving.get(int(pid)) == n1[best] and g[best] - g[second] < 2.0:
+            prev[int(pid)] = int(n1[second])          # it was on the second-best, less than 2 dB down
+    assert len(prev) >= 3
+    kept = network.evaluate(WORLD, MAPS, users, t, set(), day_key=REF.key, prev=prev)
+    assert sum(kept.serving.get(p) == c for p, c in prev.items()) >= 0.8 * len(prev)
+    assert kept.summary["handovers"] <= 0.2 * len(prev)
+
+
+def test_a_sleep_shows_as_forced_handovers_on_the_sleeping_cell():
+    """In a simulation that replays the previous state and then sleeps a busy cell, its users hand over
+    (forced), counted as Geo.HoOut on that cell."""
+    tw = Twin()
+    probe = tw.evaluate(at(10.0), 1.0, set())
+    on = _users_by_cell(probe)
+    busiest = max((c.name for c in WORLD.n1), key=lambda n: on.get(n, 0))
+    sim = GeoSimulation("s", tw, at(10.0), 1.0)
+    for c in WORLD.n1:
+        sim.command("turn_on", cell=c.name, reason="accumulated state")
+    sim.command("turn_off", cell=busiest, reason="energy optimization")
+    sim.run_for("10s")
+    cell = sim.query("CellReports").set_index("Viavi.Cell.Name")
+    geo = sim.extra_kpis()["geo"]
+    assert geo["forced_handovers"] > 0
+    assert cell.loc[busiest, "Geo.HoOut"] == geo["forced_handovers"]     # every user it had left it
+    assert cell.loc[busiest, "Geo.HoIn"] == 0
+
+
+def test_a_user_who_had_service_and_loses_it_is_a_link_failure_on_its_old_cell():
+    """Night, every N1 cell asleep after a step with all awake: users on N1 without the coverage band lose
+    the link, counted on the N1 cell they were on."""
+    lost = 0
+    for t in (1.0, 2.0, 3.0, 4.0, 5.0):
+        users = network.connected_users(WORLD, MAPS, REF, t, 0.1)
+        before = network.evaluate(WORLD, MAPS, users, t, set(), day_key=REF.key)
+        after = network.evaluate(WORLD, MAPS, users, t, {c.name for c in WORLD.n1}, day_key=REF.key,
+                                 prev=before.serving)
+        rlf = after.cell.set_index("Viavi.Cell.Name")["Geo.Rlf"]
+        assert rlf[rlf > 0].index.str.contains("/N1/").all()
+        assert after.summary["rlf"] == rlf.sum()
+        lost += after.summary["rlf"]
+    assert lost > 0
+
+
+def test_the_replayed_state_is_the_previous_step():
+    """Commands with the replay reason are the previous step's state; the first other command freezes it, so
+    a step that only observes counts mobility handovers and no forced ones."""
+    tw = Twin()
+    sim = GeoSimulation("o", tw, at(8.75), 1.5)
+    sim.command("turn_off", cell="gNB07/N1/C3", reason="accumulated state")
+    sim.run_for("10s")
+    geo = sim.extra_kpis()["geo"]
+    assert geo["forced_handovers"] == 0 and geo["handovers"] > 0      # people moving at the morning rush
