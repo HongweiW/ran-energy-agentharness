@@ -1,0 +1,148 @@
+# Data layer: a geographic twin that decides where every user is
+
+Written 2026-12-12. The harness now has a good decision loop, but the data under it is too clean to test it: every UE
+sees a good channel, nobody moves, a sleeping cell's users move by fixed percentages, and every day is the same day.
+This plan replaces those shortcuts with one small system-level model of the network, the **geo twin**, and feeds the
+mock, oCUDU and the generated history from it. Each step is small enough to finish, test and commit on its own. Where
+this plan and the code disagree, the code wins.
+
+## Why the data looks artificial today
+
+| What you see | Where it comes from |
+|---|---|
+| CQI is always good | VIAVI: `fastfadingEnabled: false`, Shannon link model, every UE one SISO device (`ai_rsg_config/config.conf`). oCUDU: `cqi: 15, ri: 2` for every test UE (`ocudu_rsg/run/du_12c.yml`). Mock: no radio at all; one network-wide throughput per set of sleeping cells, no noise when calibrated. |
+| UEs don't move | The VIAVI pedestrian group is `type: Manhattan` with `speed: 0`. Each 15-minute step is a fresh 10 s simulation from the same seed (`SIM_DURATION = 10`), so nothing could build up even with speed on. `make_sim_fns_continuous` exists, but no runner uses it. |
+| Users move by percentages | oCUDU: `topology.yaml` `neighbours:` (15 % to each listed neighbour, the rest to N12). Mock: UEs round-robin over awake cells; a sleeping cell's users all go to N12. |
+| Load is flat and identical every day | Every UE is always active at 8 Mbit/s (`initial_call_state: Active`, no gap between calls). The day is 7 flat phases, the same every day. The spread between cells is a hand-written list (`_CELL_LOAD_FACTORS`). |
+
+## Goals
+
+1. **Channels that differ per user.** CQI, SINR and rank come from where the user is, indoor or out, and how loaded the
+   neighbour cells are.
+2. **Users who are somewhere and move.** Load per cell comes from people at places (homes, offices, the stadium, a
+   road), not from a factor list; it shifts between cells over the day.
+3. **Sleep effects that come from physics.** A sleeping cell's users go where their signal takes them (a neighbour N1,
+   their N12, or out of coverage), and the sleep also removes that cell's interference.
+4. **Days that differ.** Weekday and weekend, events, noise from day to day, so history and forecasts mean something.
+5. **One world for every consumer.** The mock, oCUDU's offered load and the generated history all read the same twin.
+
+Principles kept: the harness keeps reading VIAVI-shaped `UEReports` / `CellReports` (new columns only add); every new
+model has an off switch and the old default reproduces the published numbers; assumptions are labelled as such.
+
+## Design
+
+A new package `geo_twin/` next to `mock_rsg/` and `ocudu_rsg/`. Plain numpy, no new dependencies.
+
+```
+geo_twin/
+  world.yaml     the map and every number the model uses (sites, bands, zones, roads, people, services, thresholds)
+  layout.py      world.yaml -> sites, cells (harness names gNB<ss>/<band>/C<c>), zones, roads
+  radio.py       per-cell coverage maps on a grid: 3GPP TR 38.901 UMa path loss, correlated shadowing, antenna
+                 pattern, building-entry loss per band; SINR -> CQI (TS 38.214 table) -> spectral efficiency, rank
+  people.py      the population of a day: who is where at time t, indoor or out, device, what they are doing
+  network.py     one evaluation: cell selection with the VIAVI thresholds, load-coupled interference, a
+                 proportional-fair scheduler, VIAVI-shaped tables plus Geo.* columns
+  calibrate.py   fits the twin's few global knobs to the VIAVI calibration (mock_rsg/viavi_calibration.json)
+```
+
+**Map.** 7 sites × 3 sectors on a hexagonal grid; each sector has an N1 capacity cell and an N12 coverage cell, the
+same 42 cells and names as the mock. Bands, bandwidth, power, azimuths and handover thresholds follow the VIAVI
+config (N1 2.1 GHz and N12 700 MHz, 20 MHz each, 47 dBm, sectors at 0/120/240°, A4 −100 dBm, A2 −110 dBm). Antenna
+gain, height and inter-site distance are not in the VIAVI config; the twin uses 3GPP urban-macro values, labelled
+assumed. Zones (downtown, offices, homes, the stadium, a park) and a main road are named as in `data/places.yaml`.
+
+**Coverage maps.** For each cell, once per world, on a 10 m grid: path loss (UMa, LOS-probability weighted), shadowing
+correlated in space (50 m) and between the sectors and bands of a site, the 3GPP sector antenna pattern. Building-entry
+loss for indoor users (TR 38.901 O2I low- and high-loss, frequency dependent: 2.1 GHz loses about 5 dB more than
+700 MHz in a concrete building, which is why some indoor users can only use N12). A later option swaps this block for
+ray tracing on a real city map; nothing else changes.
+
+**Link.** SINR per user from the serving cell against same-band interferers weighted by their PRB load (iterated to a
+fixed point, so sleeping a cell lowers its neighbours' interference). A fast-fading draw per report. SINR -> CQI with
+the TS 38.214 CQI table thresholds -> spectral efficiency; rank 2 for two-antenna devices above an SINR threshold.
+
+**People.** A population per day: residents (home, short walks), commuters (home -> office -> home, some via
+downtown in the evening), visitors (downtown, the stadium on match days), vehicles on the main road. Each has a
+schedule of places, so the density of each zone follows the time of day without a hand-written curve. Most people are
+indoor. The network-wide number of active data users follows the active traffic profile (200 × `ue_ratio`, as VIAVI),
+so profiles, forecasts and tuned policies keep their meaning; where those users are comes from the people.
+
+**Services.** Connected is not active. Data users (the `UEReports` rows; target 8 Mbit/s as VIAVI's `targetTput`),
+voice calls (guaranteed bit rate, few PRBs), light users (messaging, IoT). `RRC.ConnMean` counts all connected users,
+`DRB.MeanActiveUeDl` the data users.
+
+**Scheduler.** Per cell, a proportional-fair share: every data user gets an equal share of time, a user who needs less
+than its share leaves the rest to the others, and nobody gets more than its target. PRB load is the share used.
+
+**Output.** The tables the harness reads, plus: per UE `Geo.CQI`, `Geo.SINR`, `Geo.RSRP`, `Geo.Rank`, `Geo.X`, `Geo.Y`,
+`Geo.Indoor`; per cell `DRB.MeanActiveUeDl`, `Geo.CqiMean`, `Geo.CqiLowShare` (CQI ≤ 6), `Geo.SinrMean`,
+`Geo.Uncovered`, and from step 2 `Geo.HoIn`, `Geo.HoOut`, `Geo.Rlf`.
+
+**Selection.** `MOCK_RSG_MODEL=geo` (with `USE_MOCK_RSG=1`). `calibrated` (the default) and `analytic` stay as they
+are. The twin reads the step's virtual time through a `set_clock` hook in `experiments/common.py`.
+
+**Keeping the link to VIAVI.** `python -m geo_twin.calibrate` fits the twin's global spectral-efficiency factor so its
+all-awake network throughput matches VIAVI at each traffic level (7.66 / 6.89 / 5.74 / 4.37 / 3.56 Mbit/s at
+0.1 / 0.5 / 1 / 1.5 / 2×), then scores it against VIAVI's logged runs with cells asleep and writes the errors next to
+the fit (`geo_twin/calibration.json`). Policies tuned on it stay comparable with the calibrated mock.
+
+## Steps
+
+Each step ends with: tests green, the default mock unchanged, this tracker updated, a commit.
+
+**Step 0 — Plan.** This file.
+
+**Step 1 — Geo twin core.** `geo_twin/` with the map, coverage maps, link, cell selection, scheduler and people at
+their places (they change place between steps, no travel yet); `MOCK_RSG_MODEL=geo`; the clock hook; local schedules
+(stadium) as extra people in those sectors; calibration to VIAVI.
+Done when: a geo mock day runs through `full_harness_vtzcycle.py` with the stand-ins; CQI varies by user; a sleep
+moves users by signal; tests pin determinism, coverage, selection and calibration error.
+
+**Step 2 — Movement, sessions, handovers.** Travel between places (walking, driving, the road), wandering at a place;
+session arrivals and durations per service; handovers between steps with the A3 offset and hysteresis, a forced
+handover when the serving cell sleeps, radio link failure when no cell is good enough; per-cell HO and RLF counts.
+Done when: a vehicle crosses cells over a day; a sleep at peak shows its forced handovers and any RLF.
+
+**Step 3 — Dashboard.** The map from the twin's coordinates, users as dots coloured by CQI, CQI per cell in the cell
+view, HO/RLF in the step table; the launcher can pick the geo mock.
+Done when: a geo run replays with moving dots and the existing runs still render.
+
+**Step 4 — Days that differ.** A day seed from the date (`GEO_TWIN_DAY=auto|YYYY-MM-DD`; unset = one reference
+weekday, for reproducible runs): weekday or weekend schedules, a day-to-day level, events (a match at the stadium),
+noise within the day. Generators write `historical_kpi.csv`, `traffic_forecast.csv` and `service_mix.csv` from twin
+days (`--source geo`), so the history the agents learn from and the day they face come from one world.
+Done when: two dates differ, a weekend differs from a weekday, and the regenerated history is not one repeated day.
+
+**Step 5 — Other backends.** oCUDU: users per cell from the twin instead of `neighbours:` percentages (a topology
+switch), and the traffic command carries a CQI and rank per test UE for a DU patch extension (the test-mode adapter
+already fakes CSI from the config's single `cqi`); the patch side is written up, not built here. VIAVI: a mobile
+scenario config (speed on, fast fading on, on/off calls, a device mix, a seed per group) and a runner switch for the
+continuous simulation, so movement carries across steps. Both need runs on the real stacks before they replace
+anything.
+
+**Later.** Milan data for the zone curves (`ran-traffic-profiles`, waiting on the manual download); ray-traced coverage
+maps of a real city; UL power control.
+
+## Tracker
+
+| Step | Scope | Effort | Status | Commit |
+|---|---|---|---|---|
+| 0 | plan | S | done 2026-12-12 | |
+| 1 | geo twin core: map, coverage, link, selection, scheduler, people at places, calibration | L | | |
+| 2 | movement, sessions, handovers, RLF | M | | |
+| 3 | dashboard: users and CQI | M | | |
+| 4 | days that differ; history from the twin | M | | |
+| 5 | oCUDU users and per-UE CQI from the twin; VIAVI mobile config | M | | |
+
+Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks.
+
+## Risks and open questions
+
+- **Calibration vs physics.** One global factor cannot match every VIAVI level exactly; the residuals are written next
+  to the fit. The twin's sleep response comes from its own physics, so it may differ from VIAVI's logged sleep sets;
+  that difference is reported, not hidden.
+- **Assumed numbers.** Antenna gain, inter-site distance, building mix, the population and its schedules are
+  assumptions until a site list and real traffic replace them. All are in `world.yaml`.
+- **Speed.** The policy tuner runs hundreds of days; the twin has to stay within milliseconds per evaluation. Coverage
+  maps are computed once per world and cached.
+- **Determinism.** Runs must reproduce: everything random is seeded from the world seed, the day and the time.
