@@ -57,7 +57,8 @@ class GeoUsers:
     def users(self, ts, ratio: float, sleeping: set[str],
               sector_mult: dict[int, float] | None = None) -> dict[str, float]:
         """{oCUDU cell: users} at time ts and this level with these oCUDU N1 cells asleep; the CSI of the
-        same evaluation is kept in last_csi."""
+        same evaluation is kept in last_csi. Called by Scenario.users for every live measurement and every
+        Sim 1 prediction, so the DU traffic and the capacity twin see the same users."""
         twin_sleep = {self.to_twin[n] for n in sleeping}
         twin_sector = {c.sector_idx: next(t.sector_idx for t in self.twin.world.cells if t.name == self.to_twin[c.name])
                        for c in self.topo.n1}

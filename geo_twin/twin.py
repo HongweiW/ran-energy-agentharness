@@ -94,7 +94,8 @@ class Twin:
                  caps: dict[str, float] | None = None, multipliers: dict[int, float] | None = None,
                  baseline: tuple[set[str], dict[str, float]] | None = None) -> network.Result:
         """The network at time ts, traffic level ratio, with these N1 cells asleep. baseline: the sleeping set
-        and capacity shares the network was in at the previous step; None for no memory of a previous step."""
+        and capacity shares the network was in at the previous step; None for no memory of a previous step.
+        Called by GeoSimulation.run_for (every observation, Sim 1 and Sim 2) and by ocudu_rsg/geo_users.py."""
         ts = pd.Timestamp(ts) if ts is not None else pd.Timestamp.now()
         day = people.day_for(self.world, self.day_key(ts))
         samples = [(t_h, network.connected_users(self.world, self.maps, day, t_h, ratio, multipliers))

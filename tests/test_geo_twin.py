@@ -333,6 +333,7 @@ def test_the_replayed_state_is_the_previous_step():
 # ── plan step 3b: a step's report covers its 15 minutes ─────────────────────
 
 def _snapshots(t: float, ratio: float, n: int = 3):
+    """The (time, users) snapshots of a report starting at t, as Twin.evaluate builds them."""
     return [(t + k * 0.25 / n, network.connected_users(WORLD, MAPS, REF, t + k * 0.25 / n, ratio)) for k in range(n)]
 
 
@@ -361,6 +362,7 @@ def test_a_cell_load_moves_less_from_step_to_step_than_a_snapshot():
     n1 = [c.name for c in WORLD.n1]
 
     def jumps(n):
+        """Mean step-to-step change of the N1 cells' PRB load with n snapshots per report."""
         prb = [network.report(WORLD, MAPS, _snapshots(t, 1.0, n), set(), day_key=REF.key)
                .cell.set_index("Viavi.Cell.Name").loc[n1, "RRU.PrbTotDl"].to_numpy() for t in hours]
         return float(np.mean(np.abs(np.diff(prb, axis=0))))

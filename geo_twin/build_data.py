@@ -69,7 +69,8 @@ def _night(hour: float) -> bool:
 
 
 def history(tw: Twin, start: str, days: int, every: int = 1) -> pd.DataFrame:
-    """historical_kpi.csv rows for `days` dated days from start, every `every` steps."""
+    """historical_kpi.csv rows for `days` dated days from start, every `every` steps: what
+    tools/historical_kpi.py summarises for the Planner and what traffic_forecast.csv is computed from."""
     n1 = [c.name for c in tw.world.n1]
     n12_of = {c.name: f"{c.site}/N12/{c.sector}" for c in tw.world.n1}
     rows, prev = [], None
@@ -151,7 +152,8 @@ def service_mix(tw: Twin) -> pd.DataFrame:
 
 def load_shift(tw: Twin) -> tuple[pd.DataFrame, dict]:
     """(load_shift_matrix rows, neighbour graph): for each N1 cell asleep alone, the share of its users that
-    each other N1 cell takes, averaged over SHIFT_HOURS of the reference weekday."""
+    each other N1 cell takes, averaged over SHIFT_HOURS of the reference weekday. tools/interference.py
+    reads the matrix to predict a sleep's load on the neighbours."""
     day = people.day_for(tw.world, "reference")
     n1 = [c.name for c in tw.world.n1]
     cid = {name: i for i, name in enumerate(n1)}
@@ -184,7 +186,8 @@ def load_shift(tw: Twin) -> tuple[pd.DataFrame, dict]:
 
 
 def build(out: Path, start: str = "2024-01-01", days: int = 7, every: int = 1, tw: Twin | None = None) -> dict:
-    """Write the folder (see the module docstring); returns where each file came from."""
+    """Write the folder (see the module docstring); returns where each file came from. main() prints it, and
+    PROVENANCE.json keeps it next to the files so a reader of data/geo/ knows what is twin and what synthetic."""
     if not (SYNTHETIC / "catalog.yaml").exists():
         sys.exit("data/synthetic/ is missing: run python generators/generate_all.py --n-cells 21 first")
     tw = tw or Twin(day="reference")

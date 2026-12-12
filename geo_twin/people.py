@@ -19,6 +19,9 @@ the stadium: attendees come from the population, in from outside for those who l
 of them are active data users while there, on top of the network's level).
 
 Everything is drawn from the world seed and the day key, so the same day always has the same people.
+
+Layout: Day and State -> day_info (calendar) -> places -> schedules (weekday, weekend, events) -> travel
+segments -> sessions -> build_day / day_for.
 """
 from __future__ import annotations
 
@@ -103,7 +106,8 @@ class Day:
         return len(self.kind)
 
     def at(self, t_h: float) -> State:
-        """Everyone's state at t_h hours after midnight (0 <= t_h < 24)."""
+        """Everyone's state at t_h hours after midnight (0 <= t_h < 24): network.connected_users reads where
+        each person is and whether indoors or in a vehicle. Vectorised over people, about a millisecond."""
         inside = (self.t0 <= t_h) & (t_h < self.t1)
         present = inside.any(axis=1)
         k = np.argmax(inside, axis=1)
@@ -116,7 +120,9 @@ class Day:
                      in_car=self.in_car[rows, k] & present, ul_mbps=self.ul[rows, k])
 
     def sessions(self, t_h: float) -> tuple[np.ndarray, np.ndarray]:
-        """(busy, mark): whether each person has a data session on at t_h, and that session's mark."""
+        """(busy, mark): whether each person has a data session on at t_h, and that session's mark.
+        network.connected_users compares the mark with the level, so the same session stays active from one
+        step to the next and its handovers can be counted."""
         on = (self.s_start <= t_h) & (t_h < self.s_end)
         busy = on.any(axis=1)
         k = np.argmax(on, axis=1)
@@ -124,7 +130,8 @@ class Day:
 
 
 def day_info(world: World, day: str) -> tuple[str, float, tuple]:
-    """(day type, level, events) of a day key: the reference weekday, or a date (YYYY-MM-DD)."""
+    """(day type, level, events) of a day key: the reference weekday, or a date (YYYY-MM-DD).
+    Used by build_day; a bad key raises here, which is how GEO_TWIN_DAY typos surface."""
     if day == "reference":
         return "weekday", 1.0, ()
     try:
@@ -472,7 +479,9 @@ def _sessions(rng: np.random.Generator, n: int) -> tuple[np.ndarray, np.ndarray,
 
 
 def build_day(world: World, day: str = "reference") -> Day:
-    """Draw the population of one day from the world."""
+    """Draw the population of one day from the world (about 0.7 s for 3000 people). Called through day_for
+    by Twin.evaluate, the calibration bench and build_data; everything the network model knows about people
+    comes from the Day it returns."""
     pop = world.population
     n = int(pop["size"])
     rng = day_rng(world, day, 1)
@@ -538,7 +547,8 @@ _DAYS: dict[tuple, Day] = {}
 
 
 def day_for(world: World, day: str = "reference") -> Day:
-    """The population of a day, drawn once per process."""
+    """The population of a day, drawn once per process (at most 9 days kept). Every caller goes through here,
+    so Sim 1 and Sim 2 of a step see the same people."""
     key = (world.path, world.seed, day)
     if key not in _DAYS:
         if len(_DAYS) > 8:

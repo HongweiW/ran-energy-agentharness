@@ -147,7 +147,8 @@ _CACHE: dict[tuple, RadioMaps] = {}
 
 
 def maps_for(world: World) -> RadioMaps:
-    """The radio maps of a world, computed once per process and world file (a second or two)."""
+    """The radio maps of a world, computed once per process and world file (a second or two). Twin, the
+    calibration bench and build_data all share this copy."""
     key = (world.path, world.seed)
     if key not in _CACHE:
         _CACHE[key] = RadioMaps(world)

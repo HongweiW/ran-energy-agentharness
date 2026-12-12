@@ -32,6 +32,9 @@ counters over a reporting period: the gauges (PRB load, users, CQI) are the mean
 event counters (handovers, link failures) their sum, and a user's throughput its mean over the snapshots
 it was active in, as DRB.UEThpDl is. One snapshot reported as 15 minutes would make a cell's PRB load jump
 with the handful of data users it has at one instant.
+
+Layout: Users and Result -> connected_users (+ local schedules) -> losses, scheduler -> evaluate ->
+report and merge -> hysteresis.
 """
 from __future__ import annotations
 
@@ -99,7 +102,9 @@ def minute_of(t_h: float) -> int:
 
 def connected_users(world: World, maps: RadioMaps, day: Day, t_h: float, ratio: float,
                     multipliers: dict[int, float] | None = None) -> Users:
-    """Who is connected at t_h: active data users (200 x ratio on average), voice and light users."""
+    """Who is connected at t_h: active data users (200 x ratio x the day's level on average, plus the users of
+    an event), voice and light users. Called once per snapshot by Twin.evaluate, the calibration bench and
+    build_data; the result goes to evaluate."""
     st = day.at(t_h)
     svc = world.services
     slot = minute_of(t_h)
@@ -201,6 +206,7 @@ def evaluate(world: World, maps: RadioMaps, users: Users, t_h: float, sleeping: 
              caps: dict[str, float] | None = None, se_scale: float | None = None, day_key: str = "",
              prev: dict[int, int] | None = None) -> Result:
     """Serve these users with these cells asleep and these capacity shares; the VIAVI-shaped tables.
+    One snapshot: report() calls it per snapshot, build_data.load_shift and the tests call it directly.
     prev: {user id: cell index} at the previous step (the state the network was in), for hysteresis and the
     handover and link-failure counters; None for a fresh choice and no counters."""
     caps = caps or {}
@@ -367,7 +373,8 @@ def report(world: World, maps: RadioMaps, samples: list[tuple[float, Users]], sl
            caps: dict[str, float] | None = None, se_scale: float | None = None, day_key: str = "",
            prev: dict[int, int] | None = None) -> Result:
     """The reports of one period: evaluate() at each (t_h, users) snapshot in order, each with the serving
-    cells of the one before (the first with prev), merged (see the module docstring)."""
+    cells of the one before (the first with prev), merged (see the module docstring). This is what the harness
+    reads as a step (through Twin.evaluate and GeoSimulation.query), and what the calibration fits."""
     results = []
     for t_h, users in samples:
         res = evaluate(world, maps, users, t_h, sleeping, caps, se_scale, day_key, prev)
