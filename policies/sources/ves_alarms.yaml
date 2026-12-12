@@ -1,0 +1,7 @@
+# Live alarms (tools/sources.py, tools/ves.py; plan step 10): the alarm tool reads VES 7.x fault and heartbeat
+# events from a spool file, as the operator's VES collector forwards them, instead of data/*/faults.csv.
+# The spool path is relative to the project (or absolute). A feed whose newest event is older than
+# $max_alarm_age_s (policies/energy/parameters.yaml), failed or silent, holds every new sleep and cut.
+#   python -m tools.ves heartbeat --spool output/fm/ves.jsonl --every 60      # the FM stand-in
+sources:
+  alarm_fault: {adapter: ves, spool: output/fm/ves.jsonl}

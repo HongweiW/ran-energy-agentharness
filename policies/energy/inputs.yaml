@@ -11,6 +11,9 @@
 #   dataset:<d> a synthetic dataset read directly (tools/service_mix.py), only
 #              while a rule group that needs it is switched on
 #   intent     the operator intent
+#   kpi_age    how old the step's measurement is, where the backend timestamps its
+#              reports (oCUDU; plan step 10). Elsewhere unavailable: a capability the
+#              backend lacks, not a measurement that failed, so not logged as skipped
 #   harness    the harness's own record of the run so far: rollbacks, last step's
 #              pre-check, the forecast's confidence (plan step 7)
 # When the source is off or has no value for a cell, the input takes
@@ -138,6 +141,22 @@ inputs:
       Sleeping cells with a major alarm (severity high or critical) that was not on a sleeping cell at the last
       step: an alarm's onset (or a cell put to sleep with one), once, not every step it lasts. Needs the
       harness's record ($agentic).
+  net.alarm_age_s:
+    type: float
+    unit: s
+    source: tool:alarm_fault
+    doc: >-
+      How old the alarm feed is (plan step 10, tools/sources.py): seconds since its newest event. The synthetic
+      file is read at the step's time (0). A live feed (tools/ves.py) that failed or never answered is
+      infinitely old.
+  cell.pm_age_s:
+    type: float
+    unit: s
+    source: kpi_age
+    doc: >-
+      How old the sector's measurement is (plan step 10): the older of its coverage cell's newest report and,
+      while awake, its capacity cell's. Where the backend timestamps its reports (oCUDU); elsewhere unavailable.
+      A cell that should report and did not is infinitely old, not idle.
   net.intent_mbps:
     type: float
     unit: Mbit/s

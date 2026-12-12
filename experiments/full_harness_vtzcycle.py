@@ -94,6 +94,7 @@ def run(
     agents: frozenset[str] | set[str] = frozenset(),
     intents=None,
     governance=None,
+    sources=None,
 ) -> list[dict]:
     """Run n_iterations 15-minute steps of the closed loop; return the log rows.
 
@@ -111,6 +112,8 @@ def run(
     network's sectors at the first step.
     governance: an agent/governance.GovernanceConfig (plan step 9); its approvals, operator events and
     audit log live in run_dir/governance/ (in memory without a run_dir).
+    sources: a checked sources config (tools/sources.load_sources, plan step 10): live feeds in place of a
+    tool's synthetic file; every tool it does not name reads its file as before.
     """
     if intents is not None and intents.network_mbps() is not None:
         operator_intent = f"{intents.network_mbps():g} Mbps"
@@ -135,6 +138,7 @@ def run(
         agents=agents,
         intents=intents,
         governance=_governance(governance, run_dir),
+        sources=_sources(sources),
     )
 
     # midnight today (or the resumed run's); iterations advance virtually
@@ -213,6 +217,24 @@ def run(
 
 
 SUBAGENTS = frozenset({"explainer", "investigator"})
+
+
+def _sources(cfg):
+    if not cfg:
+        return None
+    from tools.sources import build
+    return build(cfg, Path(__file__).resolve().parent.parent)
+
+
+def load_sources_file(path: str | None):
+    """--sources FILE -> the checked config (None without one); a bad file stops the run."""
+    if not path:
+        return None
+    from tools.sources import SourcesError, load_sources
+    try:
+        return load_sources(path)
+    except SourcesError as e:
+        raise SystemExit(f"--sources {path}: rejected\n  " + "\n  ".join(str(e).splitlines()))
 
 
 def _governance(cfg, run_dir):
@@ -299,6 +321,11 @@ def main():
              "Planner prompt planner.v1.",
     )
     parser.add_argument(
+        "--sources", default=None,
+        help="live data in place of a tool's synthetic file (tools/sources.py, e.g. "
+             "policies/sources/ves_alarms.yaml: alarms from a VES spool).",
+    )
+    parser.add_argument(
         "--governance", default=None,
         help="autonomy levels, approvals and the audit log (agent/governance.py, e.g. "
              "policies/governance/recommend.yaml for shadow mode).",
@@ -322,6 +349,7 @@ def main():
     planner_prompt = LEGACY_SYSTEM_PROMPT if args.legacy else None
     intents = load_intent_file(args.intents)
     governance = load_governance_file(args.governance)
+    sources = load_sources_file(args.sources)
 
     enabled    = frozenset(args.tools)
     discovery  = None
@@ -354,6 +382,8 @@ def main():
         label += "_intents"
     if governance is not None:
         label += f"_gov-{governance.name}"
+    if sources:
+        label += "_live-" + "-".join(sorted(sources))
     condition  = f"{label}__{model_slug}"
 
     planner_id   = args.model or os.getenv("LLM_MODEL", "")
@@ -384,6 +414,7 @@ def main():
             "planner_prompt":  prompt_id(planner_prompt),
             **({"intents": intents.to_dict()} if intents is not None else {}),
             **({"governance": governance.to_dict()} if governance is not None else {}),
+            **({"sources": sources} if sources else {}),
         })
 
     print(f"Running: {condition}")
@@ -395,7 +426,7 @@ def main():
         planner_model_id=planner_id, validator_model_id=validator_id, policy=policy,
         bindings=discovery.bindings if discovery is not None else None, resume=resume, ops=ops,
         safety=safety, planner_prompt=planner_prompt, agents=parse_agents(args.agents),
-        intents=intents, governance=governance)
+        intents=intents, governance=governance, sources=sources)
 
 
 if __name__ == "__main__":

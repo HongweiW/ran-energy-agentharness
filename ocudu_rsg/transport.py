@@ -97,6 +97,7 @@ class LiveTransport:
                 except TimeoutError:
                     break
                 if isinstance(m, dict) and m.get("cells"):
+                    m["_rx"] = time.time()      # when the harness heard it: the PM age (plan step 10)
                     out.append(m)
         return out
 
@@ -142,6 +143,7 @@ class FakeTransport:
         self.traffic: dict | None = None
         self.limits: dict[int, int] = {}     # du_index -> dl_max_rbs (absent or 0: no cap)
         self.log: list[dict] = []
+        self.silent: set[int] = set()        # pci: on air but its reports stop (a stale-PM test; plan step 10)
 
     def du_command(self, cmd: dict) -> dict:
         self.log.append(cmd)
@@ -182,8 +184,8 @@ class FakeTransport:
         t = self.topo.test_ues_per_cell
         cells = []
         for c in sorted(self.topo.cells, key=lambda c: c.du_index):
-            if c.nci in self.locked:
-                continue                       # a deactivated cell sends no report
+            if c.nci in self.locked or c.pci in self.silent:
+                continue                       # a deactivated (or silent) cell sends no report
             lay = self.topo.layers[c.layer]
             n_act = self.traffic["active_ues"][c.du_index] if self.traffic else 0
             rates = (self.traffic["dl_mbps"][c.du_index * t: c.du_index * t + n_act]
@@ -202,7 +204,8 @@ class FakeTransport:
         return cells
 
     def du_metrics(self, seconds: float) -> list[dict]:
-        return [{"timestamp": time.time(), "cells": self._cells()}]
+        now = time.time()
+        return [{"timestamp": now, "_rx": now, "cells": self._cells()}]
 
     def power_w(self) -> dict[str, float]:
         cells = self._cells()

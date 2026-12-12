@@ -54,6 +54,8 @@ def main() -> None:
     p.add_argument("--policy", default=None,
                    help="policy YAML for the full conditions (e.g. policies/user_aware.yaml); "
                         "full_tuned defaults to policies/tuned_calibrated.yaml")
+    p.add_argument("--sources", default=None,
+                   help="live data sources (tools/sources.py, plan step 10) for the full conditions")
     p.add_argument("--governance", default=None,
                    help="governance config (agent/governance.py, plan step 9) for the full conditions")
     p.add_argument("--intents", default=None,
@@ -108,7 +110,8 @@ def main() -> None:
     else:
         from agent.ops import config_dict, load_ops
         from agent.policy import load_policy
-        from experiments.full_harness_vtzcycle import load_governance_file, load_intent_file, parse_agents, run
+        from experiments.full_harness_vtzcycle import (load_governance_file, load_intent_file, load_sources_file,
+                                                       parse_agents, run)
         policy_path = a.policy or ("policies/tuned_calibrated.yaml" if a.condition == "full_tuned" else None)
         policy = load_policy(str(PROJECT_ROOT / policy_path) if policy_path else None)
         kwargs = {}
@@ -121,16 +124,18 @@ def main() -> None:
         agents = parse_agents(a.agents)
         intents = load_intent_file(str(PROJECT_ROOT / a.intents) if a.intents else None)
         governance = load_governance_file(str(PROJECT_ROOT / a.governance) if a.governance else None)
+        sources = load_sources_file(str(PROJECT_ROOT / a.sources) if a.sources else None)
         if intents is not None and intents.network_mbps() is not None:
             config["intent"] = f"{intents.network_mbps():g} Mbps"
         save_run_config(run_dir, {**config, "policy": policy_path or "default",
                                   **({"ops": config_dict(ops)} if ops else {}),
                                   **({"agents": sorted(agents)} if agents else {}),
                                   **({"intents": intents.to_dict()} if intents is not None else {}),
-                                  **({"governance": governance.to_dict()} if governance is not None else {})})
+                                  **({"governance": governance.to_dict()} if governance is not None else {}),
+                                  **({"sources": sources} if sources else {})})
         run(scenario, a.intent, a.iterations, condition_name=a.condition, run_dir=run_dir,
             planner_model_id=model, validator_model_id=model, policy=policy, verbose=False, ops=ops,
-            agents=agents, intents=intents, governance=governance, **kwargs)
+            agents=agents, intents=intents, governance=governance, sources=sources, **kwargs)
     print(f"✓ Results saved to {run_dir}", flush=True)
 
 

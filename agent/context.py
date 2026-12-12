@@ -86,6 +86,7 @@ def assemble(
     forecaster=None,
     names: dict[int, str] | None = None,
     harness: dict | None = None,
+    sources: dict | None = None,
 ) -> tuple[dict[str, Any], str]:
     """
     Build the tool context for one cycle.
@@ -118,6 +119,11 @@ def assemble(
     (rollbacks, finished deep warm-ups) as ctx["ops_forced_wake"].
     n12_prb ({cell_id: coverage cell PRB %}) orders the staggered wakes and
     lets the load-shift model check each sleeping cell's coverage cell.
+
+    sources ({tool: a tools/sources.DataSource}, plan step 10) replaces a tool's synthetic file with a live
+    feed (tools/ves.py for alarm_fault); a tool not named reads its file as before. What each live source
+    returned, with its age, goes into ctx["sources"] (logged as `sources`, read back by replay), and its age
+    into the freshness inputs (net.alarm_age_s).
 
     raw_context_dict  — structured data for logging / correlation analysis
     formatted_prompt_block — human-readable text injected into the LLM prompt
@@ -164,10 +170,23 @@ def assemble(
         lines.append("")
 
     if "alarm_fault" in enabled_tools:
-        data = alarm_fault_query(timestamp=timestamp)
+        src = (sources or {}).get("alarm_fault")
+        if src is None:                         # the synthetic file, read at the step's time: age 0
+            data = alarm_fault_query(timestamp=timestamp)
+            ctx["alarm_age_s"] = 0.0
+        else:
+            obs = src.fetch(timestamp, names=names)
+            data = obs.value
+            ctx.setdefault("sources", {})["alarm_fault"] = {**obs.meta(), "value": data}
+            ctx["alarm_age_s"] = obs.age
         ctx["alarm_fault"] = data
         active = {cid: v for cid, v in data.items() if v["active"]}
         lines.append("**Active faults (DO NOT sleep these cells):**")
+        if src is not None and (not obs.ok or obs.age > params_for(policy, spec=spec)["max_alarm_age_s"]):
+            lines.append(f"  ⚠ ALARM FEED {'DOWN: ' + obs.error if not obs.ok else 'STALE'}"
+                         + (f": last event {obs.age:.0f} s ago" if obs.ok and obs.age_s is not None else
+                            ": no event yet" if obs.ok else "")
+                         + " — alarms may be missing; no new sleeps or capacity cuts.")
         if active:
             for cid, v in active.items():
                 lines.append(f"  Cell {cid}: {field(v['fault_type'])} (severity={field(v['severity'])})")

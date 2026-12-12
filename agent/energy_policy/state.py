@@ -17,6 +17,7 @@ state here and hands it to agent/energy_policy/rules.evaluate.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import Any
 
 from agent.energy_policy.expr import Unavailable
@@ -39,6 +40,8 @@ COMPUTED = frozenset({
     # the exceptions (plan step 7): the harness's record of the run so far, and alarms on sleeping cells
     "net.rollbacks", "net.repeat_rollbacks", "net.precheck_rejected", "net.forecast_confident",
     "net.faults_on_sleeping", "net.new_faults_on_sleeping",
+    # freshness (plan step 10): how old the alarm feed and each sector's measurement are
+    "net.alarm_age_s", "cell.pm_age_s",
 })
 MAJOR_ALARMS = frozenset({"high", "critical"})     # severities that need a person on a sleeping cell
 
@@ -95,6 +98,14 @@ def full_carrier_load(utilization: dict[int, float], kpi_cells: dict[int, dict] 
     return {c: round(u * float((kpi_cells.get(c) or {}).get("n1_capacity") or 1.0), 2) for c, u in utilization.items()}
 
 
+def pm_age(k: dict) -> float:
+    """The age of a sector's measurement (plan step 10): the older of its coverage cell's and, while awake, its
+    capacity cell's newest report. A cell that should report and did not counts as infinitely old (null in
+    the log), never as an idle cell: a silent cell reads 0 % PRB and would look like the best one to sleep."""
+    ages = [k.get("n12_pm_age_s", 0.0)] + ([] if k.get("n1_sleeping") else [k.get("n1_pm_age_s", 0.0)])
+    return max(math.inf if a is None else float(a) for a in ages)
+
+
 def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float], sleeping: list[int] | None,
                 n12_prb: dict[int, float] | None, enabled_tools, tool_data: dict[str, Any],
                 role_blocked: dict[str, list[int]] | None, throughput_mbps: float | None,
@@ -135,6 +146,7 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
         for key, name in KPI_INPUTS.items():
             put(d, name, k.get(key), k.get(key) is not None)
         put(d, "cell.throughput_mbps", k.get("avg_qos"), bool(k.get("ue_reports")))
+        put(d, "cell.pm_age_s", pm_age(k), "n12_pm_age_s" in k or "n1_pm_age_s" in k)
         cf = cell_fc.get(c)
         put(d, "cell.surge_imminent", bool(cf and cf.get("surge_step") is not None), cf is not None)
         put(d, "cell.surge_step", (cf or {}).get("surge_step"), cf is not None)
@@ -163,6 +175,7 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
     put(net, "net.sector_median_mbps", median, median is not None)
     for key, name in HARNESS_INPUTS.items():
         put(net, name, (harness or {}).get(key), (harness or {}).get(key) is not None)
+    put(net, "net.alarm_age_s", tool_data.get("alarm_age_s", 0.0), "alarm_fault" in on)
     put(net, "net.faults_on_sleeping", sum(1 for c in asleep if (faults.get(c) or {}).get("active")),
         "alarm_fault" in on)
     before = (harness or {}).get("alarms_asleep")

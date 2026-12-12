@@ -63,7 +63,7 @@ def _ratio(config: dict) -> float:
 # ── report parsing ──────────────────────────────────────────────────────────
 
 def parse_reports(topo, reports: list[dict], users: dict[str, float], locked: set[str],
-                  caps: dict[str, float] | None = None):
+                  caps: dict[str, float] | None = None, now: float | None = None):
     """DU reports -> (UEReports, CellReports) in VIAVI's column names.
 
     PRB %: per cell, the mean of the PDSCH PRBs used over its DL slots (TDD
@@ -75,12 +75,19 @@ def parse_reports(topo, reports: list[dict], users: dict[str, float], locked: se
     Cells without a report (locked, or down) read 0 PRB and 0 Mbit/s.
     RRC.ConnMean is the users the cell serves (those its test UEs stand for),
     RRU.PrbTotUl their modelled uplink (Topology.ul_prb); 0 when locked.
+    With now (a live session, plan step 10): PM.AgeS, seconds since the
+    cell's newest report reached the harness; None for a cell with no report
+    in the window (asleep, or on air and silent: the stale-PM case).
     """
     prb_rows: dict[int, list[list[float]]] = {}
     rate: dict[int, list[float]] = {}
+    heard: dict[int, float] = {}
     for m in reports:
         for c in m.get("cells", []):
             pci = c.get("cell_metrics", {}).get("pci")
+            t = m.get("_rx", m.get("timestamp"))
+            if t is not None:
+                heard[pci] = max(heard.get(pci, 0.0), float(t))
             slots = c.get("cell_metrics", {}).get("pdsch_prbs_used_per_tdd_slot_idx") or []
             prb_rows.setdefault(pci, []).append(slots)
             rate.setdefault(pci, []).append(sum(u.get("dl_brate", 0.0) for u in c.get("ue_list", [])))
@@ -101,7 +108,9 @@ def parse_reports(topo, reports: list[dict], users: dict[str, float], locked: se
         cell_rows.append({"Viavi.Cell.Name": cell.name, "RRU.PrbTotDl": prb_pct,
                           "Viavi.isEnergySaving": int(not on),
                           "RRC.ConnMean": round(u, 1) if on else 0.0,
-                          "RRU.PrbTotUl": topo.ul_prb(cell, u) if on else 0.0})
+                          "RRU.PrbTotUl": topo.ul_prb(cell, u) if on else 0.0,
+                          **({"PM.AgeS": round(max(0.0, now - heard[cell.pci]), 1) if cell.pci in heard else None}
+                             if now is not None else {})})
         if u > 0 and cell.name not in locked:
             mbps = sum(rate.get(cell.pci, [0.0])) / max(1, len(rate.get(cell.pci, []))) / 1e6
             ue_rows += [{"DRB.UEThpDl": mbps / u, "Viavi.Cell.Name": cell.name}] * max(1, round(u))
@@ -163,7 +172,7 @@ class LiveSession:
         reports = t.du_metrics(scn.window_s)
         if not reports:
             raise RuntimeError("no DU metrics report in the window (DU down or metrics disabled?)")
-        self._ue, self._cell = parse_reports(scn.topo, reports, users, scn.locked, scn.caps)
+        self._ue, self._cell = parse_reports(scn.topo, reports, users, scn.locked, scn.caps, now=time.time())
         self._extra = {"server_power": t.power_w(),
                        "offered_users": {k: round(v, 1) for k, v in users.items()}}
         if any(f < 1.0 for f in scn.caps.values()):

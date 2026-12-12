@@ -55,7 +55,7 @@ What changes against today:
 policies/energy/                 ← read this to know why the harness acts; edit it to change that
   levers.yaml        the lever catalogue: states, power per state, capacity factor, transition time and energy,
                      which backends can apply it (real, emulated, simulated)
-  inputs.yaml        the decision inputs (cell state): name, unit, meaning, source per backend, max age
+  inputs.yaml        the decision inputs (cell state): name, unit, meaning, source per backend (max ages: parameters, step 10)
   rules.yaml         per lever: enter, exit (with hysteresis offset), block; network-wide guards; change control
   parameters.yaml    the numbers the rules use, each with bounds and a safety floor; this is what the tuner tunes
   objective.yaml     what the solver maximises (€ or kWh) and the QoS constraints it must keep
@@ -187,9 +187,9 @@ beat its code-only baseline is not kept.
 | 5 Intent as an interface | step 8 (done); its words-to-intents front end follows the policy author of step 7 |
 | 6 Observability and eval gate | step 2 (policy hash, rule ids in logs), step 7 (tracing, gate) |
 | 7 Governance and autonomy levels | step 9 (done) |
-| 8 Live data with freshness | step 4 (input max age in `inputs.yaml`), step 6 (real forecaster); adapters in step 10+ |
-| 9 Memory across days | step 6 (learned per-cell overrides, lite); full in step 10+ |
-| 10 Scale and measured value | step 10+ |
+| 8 Live data with freshness | step 6 (real forecaster), step 10 (done: sources, VES alarms, PM age, freshness rules) |
+| 9 Memory across days | step 6 (learned per-cell overrides, lite); full in step 11+ |
+| 10 Scale and measured value | step 11+ |
 
 ## Steps
 
@@ -1183,7 +1183,100 @@ Not done:
 - The audit chain anchored outside the run folder.
 - Governance on oCUDU's live stack: no live run with governance yet.
 
-**Step 10 and later — product items (roadmap #8 adapters, #9, #10),** one at a time, in the roadmap's order.
+**Step 10 — Live data with freshness (roadmap #8).** Built 2026-12-12.
+
+Before this step every tool read a synthetic file by time of day, and nothing said how old an input was. On oCUDU a
+cell that stopped reporting read 0 % PRB: the best-looking cell to put to sleep. Now each tool can read a live
+source, every answer is timestamped, and the policy holds sleeps when a safety-critical input is stale or missing.
+
+What was built:
+- **`tools/sources.py`, a source per tool:** `fetch(t) -> Observation(value, observed_at, source, age_s, ok,
+  error)`.
+  - The synthetic files stay the default adapter, read at the step's time: age 0, nothing else changes.
+  - `--sources FILE` (in the runner and the launcher; example `policies/sources/ves_alarms.yaml`) names the
+    tools that read a live source.
+  - A live source's answers go into the log at every step (`sources`: value, age, ok, error), and replay reads
+    them back instead of asking the source again.
+- **`tools/ves.py`, alarms from VES 7.2.1 fault and heartbeat events.** VES is the O-RAN / ONAP event format.
+  - The adapter reads them from a spool file, one event per line, the way a VES collector forwards them.
+  - `NORMAL` clears an alarm. A cell's alarm also holds its sector's coverage cell, and a site name holds the
+    whole site. Alarms that match no cell are logged as unmapped.
+  - The feed's age is the time since its newest event, heartbeats included. A feed that never answered is
+    infinitely old; a missing spool is `ok: false`.
+  - `python -m tools.ves raise | clear | heartbeat | show` is the FM stand-in for tests and the lab.
+- **PM age on oCUDU:**
+  - The DU reports every second. Each cell's measurement now carries the time since its newest report reached
+    the harness (`n1_pm_age_s`, `n12_pm_age_s`).
+  - A cell on air with no report in the window gets null (infinitely old), not 0 % PRB.
+  - The fake transport can silence a cell, for tests.
+- **Freshness in the policy:**
+  - Inputs `net.alarm_age_s` and `cell.pm_age_s`, with a new source `kpi_age`: unavailable on backends without
+    timestamped reports, and not logged as a skipped check there.
+  - Parameters `$max_alarm_age_s` (900 s, one step) and `$max_pm_age_s` (60 s). A policy file can set them per
+    deployment, from the feed's heartbeat interval.
+  - Rules:
+    - `guard.alarm_feed`: no new sleep anywhere while the alarm feed is stale, failed or silent;
+    - `blk.pm_stale`: a sector with a stale measurement is not slept;
+    - `cl.alarm_feed` and `cl.pm_stale`: the same for capacity cuts.
+  - Wakes always go.
+  - The alarm block in the prompt says when the feed is stale or down. "None" there would read as "no faults".
+- **Not rebuilt: the forecaster with uncertainty (the roadmap's step 3).** Step 6 built it, with deep sleep
+  allowed by forecast confidence (`ops_deep_anytime`).
+
+Checks:
+- **Without `--sources`, nothing changes.** The matrix (112 runs) and the stress set (37) match step 9 at every
+  step (`output/ops_ab/step10`). The oCUDU fake's new PM ages are about 0 s and never stale.
+- **Tests:** 243 pass, 6 of them new (`tests/test_sources.py`):
+  - the VES adapter: raise, clear, a site alarm, unmapped alarms, a half-written line, a broken line, a rotated
+    file;
+  - a stale feed holds every sleep on a mock night;
+  - a missing spool holds every sleep, and the prompt says the feed is down;
+  - an alarm from the feed holds its cell while the rest sleep;
+  - a silent oCUDU cell is not slept, while without the silence it sleeps;
+  - replay of runs with a live source matches.
+
+**Done: the harness ran a day on oCUDU with live PM and alarms through the adapters** (live stack `run.sh up`,
+weekday, 96 steps, stand-ins, `--sources` with the VES feed, `max_alarm_age_s` 60). An FM stand-in wrote VES
+events into the run's spool (`fm/ves.jsonl`) at set steps.
+
+| Live day | Control: steady heartbeats, no alarm | Test: an alarm and a silent feed |
+|---|---|---|
+| FM events | a heartbeat every 15 s | MAJOR "RU temperature high" on S1/N1/C1 until step 8; heartbeats off from step 84 to 94 |
+| kWh saved | 6.10 | 5.17 |
+| Switches | 22 | 19 |
+| QoS violations | 0 | 0 |
+| PM age, max / mean | 1.0 / 0.52 s | 1.0 / 0.64 s |
+| Alarm feed age, max | 14.6 s | 105.0 s |
+
+Runs: `output/run_20261212_024052_*_fmcontrol` and `output/run_20261212_021956_*_fmtest`.
+
+- **The alarm held its cell.** From 00:00 to 01:45, S1/C1 was held by `blk.fault` while the other five slept; on
+  the control day it slept at 00:15. After the clear it slept at 02:15.
+- **The silent feed held every new sleep.**
+  - The heartbeats stopped at step 84 (21:00) and resumed at step 94. The feed passed its 60 s limit at step 90.
+  - `guard.alarm_feed` held steps 90–94 (22:15–23:15), at ages 65–105 s.
+  - The control slept five cells between 22:15 and 22:45. The test day slept two at 23:45, once the feed was back;
+    the other three did not sleep before the day ended.
+- **The two holds cost 0.93 kWh of the day's 6.10.** That is the price of not sleeping on an unknown state. QoS
+  was unaffected.
+- **Every measurement was at most 1 s old,** so `blk.pm_stale` never fired live. The silent-cell case is in the
+  tests, on the fake DU.
+- **Both days replay 96 of 96 steps from the log,** the live alarm feed read back from `sources`.
+- **One DU metrics read came back empty** on the test day, which ran 13 s a step. The harness's retry took it after
+  60 s.
+
+**Done: a stale alarm feed blocks sleeps,** in the tests on the mock and on the live day above.
+
+Not done:
+- Live sources for the other tools. Topology and CM from inventory, and the tariff from the energy provider, still
+  come from files.
+- PM from O1 / VES measurement events. On oCUDU the harness reads the DU's own reports.
+- A transport into the spool. A real deployment needs its VES collector to write the spool (or an HTTP / Kafka
+  reader in place of the file).
+- An FM system that is not a stand-in: the events on the live day were written by `tools.ves`, not raised by the
+  DU.
+
+**Step 11 and later — product items (roadmap #9, #10),** one at a time, in the roadmap's order.
 
 ## Tracker
 
@@ -1198,8 +1291,9 @@ Not done:
 | 6 | per-cell forecast and policy | M | done 2026-12-11 | 5111e32 |
 | 7 | solver + exception agent, sub-agents, tracing, eval gate | L | done 2026-12-11 | e59bc38 |
 | 8 | structured intent: scopes, windows, conflict check, intent report and panel (roadmap #5) | M | done 2026-12-11 | 6af8ab9 |
-| 9 | governance: autonomy levels, approvals, overrides, audit chain, dashboard roles, injection guard (roadmap #7) | M | done 2026-12-12 | |
-| 10+ | live data, memory, scale | XL | todo | |
+| 9 | governance: autonomy levels, approvals, overrides, audit chain, dashboard roles, injection guard (roadmap #7) | M | done 2026-12-12 | 09e4d29 |
+| 10 | live data with freshness: sources per tool, VES alarms, PM age, freshness rules, live oCUDU day (roadmap #8) | L | done 2026-12-12 | |
+| 11+ | memory, scale | XL | todo | |
 
 Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks.
 

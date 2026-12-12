@@ -26,7 +26,7 @@ build is in exceptions, intent and explanation.
 | 5 | [Intent as a real interface](#5-intent-as-a-real-interface) | P1 | M | 2 | done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 8): `agent/intent.py`, scopes by sector, site or place with windows; floors become sector overrides and area checks in the ops layer; energy targets are reported, not enforced; open: slices, € targets, an energy bound from the forecast |
 | 6 | [Agent observability and eval-gated releases](#6-agent-observability-and-eval-gated-releases) | P1 | M | 2 | partly done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 7): a trace per step in the log (`agent/trace.py`, not OpenTelemetry yet), `eval/gate.py` with offline and model tiers; open: export to a collector, the dashboard reading the trace, drift alerts |
 | 7 | [Governance, autonomy levels, human in the loop](#7-governance-autonomy-levels-human-in-the-loop) | P1 | M | 1 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 9): `agent/governance.py` (levels per scope, blast radius, pin / pause / safe mode, hash-chained audit log), `dashboard/auth.py` (viewer and operator tokens), the Control view, `agent/guard.py` and `discovery.v2`, `eval/eval_injection.py`; open: SSO, TLS, approvals per area owner, an external anchor for the chain |
-| 8 | [Live data with freshness checks](#8-live-data-with-freshness-checks) | P2 | L | 1 | todo |
+| 8 | [Live data with freshness checks](#8-live-data-with-freshness-checks) | P2 | L | 1 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 10): `tools/sources.py` (a source per tool, timestamped answers, logged and replayed), `tools/ves.py` (alarms from VES fault and heartbeat events), PM age per cell on oCUDU, freshness rules (`guard.alarm_feed`, `blk.pm_stale`, `cl.*`); a live oCUDU day with VES alarms; open: live sources for topology and tariff, PM over O1 / VES, the collector's transport, a real FM |
 | 9 | [Memory and learning across days](#9-memory-and-learning-across-days) | P2 | L | 3, 6 | todo |
 | 10 | [Scale, coordination and measured value](#10-scale-coordination-and-measured-value) | P2 | XL | 4, 8 | todo |
 
@@ -290,6 +290,11 @@ value timestamped, and stale data blocks risky actions.
 **Done when**
 - The harness runs on oCUDU with live PM and alarms through the adapters, and the CSV path still passes all tests.
 - A stale-alarm test blocks sleeps.
+
+**Built** (plan step 10, 2026-12-12): steps 1, 2 for alarms and PM, and 4; step 3 was built in plan step 6. On a
+live oCUDU day an alarm from the VES feed held its cell and a silent feed held every new sleep (0.93 kWh of 6.10);
+each measurement was at most 1 s old. The events came from an FM stand-in (`tools.ves`), not a real FM. Without
+`--sources` every run matches the previous step.
 
 ---
 

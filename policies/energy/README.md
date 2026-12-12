@@ -219,6 +219,11 @@ Every step in `iterations.jsonl` carries:
   switching), `lever_switch_kwh` and `symbol_kwh`. Every ops run has `by_lever` and `symbol_kwh`.
 - with the per-cell forecast: `tool_blocks.cell_surge` (`{cell: steps to its surge}`), `forecast_confident` and
   `forecast_error`; `ue_reports` (users measured) for the network and per sector in `pre_kpis` / `post_kpis`.
+- with `--sources` (plan step 10, `tools/sources.py`): `sources`, per live source what it returned (`value`, for the
+  alarm feed the active alarms per cell), `observed_at`, `age_s` (null: never answered), `ok` and `error`; replay reads
+  it back. On oCUDU every run has `n1_pm_age_s` / `n12_pm_age_s` per sector in `pre_kpis` / `post_kpis` (null: no
+  report in the window). The freshness rules `guard.alarm_feed`, `blk.pm_stale`, `cl.alarm_feed` and `cl.pm_stale`
+  appear in `rule_hits` when they hold.
 - `trace`: the step's trace id and its spans (`assemble`, `planner` or `agent`, `tool.<name>`, `llm.<reply id>`,
   `sim1`, `validator`, `sim2`, `subagent.*`), each with its duration in ms. An LLM span has the model, status, reply
   format and attempts.

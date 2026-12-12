@@ -410,9 +410,9 @@ def load_spec(folder: str | Path | None = None) -> Spec:
         if scope not in SCOPES:
             errors.append(f"{where}: name must be <scope>.<name> with scope in {sorted(SCOPES)}")
         src = str((d or {}).get("source", ""))
-        if not (src in ("kpi", "intent", "catalog", "harness") or (src.startswith("tool:") and src[5:] in TOOLS)
+        if not (src in ("kpi", "kpi_age", "intent", "catalog", "harness") or (src.startswith("tool:") and src[5:] in TOOLS)
                 or (src.startswith("dataset:") and src[8:] in DATASETS) or src == "lever"):
-            errors.append(f"{where}: source {src!r} must be kpi, intent, catalog, harness, tool:<tool>, "
+            errors.append(f"{where}: source {src!r} must be kpi, kpi_age, intent, catalog, harness, tool:<tool>, "
                           f"dataset:<dataset> or lever (opt.* only)")
         elif (src == "lever") != (scope == "opt"):
             errors.append(f"{where}: opt.* inputs, and only they, have source lever")

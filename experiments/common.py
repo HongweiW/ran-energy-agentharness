@@ -286,6 +286,9 @@ def _compute_kpis(sim_ue: pd.DataFrame, sim_cell: pd.DataFrame) -> dict:
     avg_throughput_mbps is the mean per-UE DL throughput, the number compared
     with the operator intent. This dict is logged as pre_kpis/post_kpis.
 
+    A live oCUDU session adds n1_pm_age_s / n12_pm_age_s (plan step 10): seconds
+    since the cell's newest report, None when it sent none in the window.
+
     Where the backend reports them (mock, oCUDU; plan step 4), each entry also
     has n1_ues / n12_ues (RRC.ConnMean), n1_ul_prb / n12_ul_prb (RRU.PrbTotUl)
     and p5_qos, the 5th-percentile user throughput of the sector; the dict has
@@ -314,6 +317,9 @@ def _compute_kpis(sim_ue: pd.DataFrame, sim_cell: pd.DataFrame) -> dict:
         if band in ("N1", "N12"):
             for col, key in extra.items():
                 per_site[site][f"{band.lower()}_{key}"] = float(row[col])
+            if "PM.AgeS" in sim_cell.columns:      # plan step 10: how old the cell's newest report is (oCUDU)
+                age = row["PM.AgeS"]
+                per_site[site][f"{band.lower()}_pm_age_s"] = None if age is None or pd.isna(age) else float(age)
 
     for _, row in sim_ue.iterrows():
         parts = row["Viavi.Cell.Name"].split("/")

@@ -22,6 +22,8 @@ would have saved (for that, run it: experiments/ops_ab.py).
 
 Not replayed: certified datasets chosen by discovery (their bindings are not
 in the log); steps whose guidance named one are reported as not comparable.
+A live source (plan step 10: the VES alarm feed) is not asked again: what it
+returned at each step is in the log (`sources`) and is read back from there.
 
 Must run with the run's environment (data folder, traffic profile, backend)
 set before the tools are imported; __main__ does that by starting this in a
@@ -159,12 +161,14 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
                       "alarms_asleep": set(alarms_asleep)}
             rolled_before |= rolled
         precheck_last = sum(1 for x in r.get("rejected_actions") or [] if x.get("rejected_by") == "verify.precheck")
+        from tools.sources import Recorded      # live sources (plan step 10): what they returned, as logged
+        recorded = {tool: Recorded(tool, e) for tool, e in (r.get("sources") or {}).items()}
         ctx, text = assemble(timestamp=ts, cell_ids=cell_ids, current_utilization=util,
                              enabled_tools=frozenset(r.get("tools_used") or []), sleeping_cell_ids=sleeping,
                              current_throughput_mbps=pre.get("avg_throughput_mbps"), intent_mbps=intent,
                              policy=policy, bindings=None, ops=layer, n12_prb=n12, spec=spec,
                              kpi_cells=kpi_cells, forecaster=forecaster, names=dict(enumerate(keys)),
-                             harness=record)
+                             harness=record, sources=recorded)
         alarms_asleep = alarmed_asleep(ctx.get("alarm_fault") or {}, sleeping)
         tb_log, tb_new = r.get("tool_blocks") or {}, ctx.get("tool_blocks") or {}
         if tb_log.get("role_blocked"):

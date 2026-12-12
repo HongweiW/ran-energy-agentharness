@@ -90,6 +90,13 @@ carrier_sleep:
       when: net.surge_imminent
       label: surge forecast
       doc: No new sleep anywhere when the forecast expects a surge in the next 3 steps.
+    # Freshness (plan step 10)
+    - id: blk.pm_stale
+      when: cell.pm_age_s > $max_pm_age_s
+      label: stale measurement
+      doc: >-
+        The sector's newest measurement is older than $max_pm_age_s, or a cell that should report did not: its
+        load is unknown, and a silent cell reads as idle.
     # Per-cell forecast and policy (group per_cell; plan step 6)
     - id: blk.cell_surge
       when: cell.surge_imminent
@@ -159,6 +166,14 @@ carrier_sleep:
 
   # Network guards: when one holds, no cell is a sleep candidate this step.
   guards:
+    - id: guard.alarm_feed
+      when: net.alarm_age_s > $max_alarm_age_s
+      say: >-
+        ⚠ ALARM FEED STALE: no event for {net.alarm_age_s:.0f} s (max {$max_alarm_age_s:g} s) — alarms may be
+        missing; all sleep candidates suppressed until the feed is back.
+      doc: >-
+        Plan step 10: an alarm feed older than $max_alarm_age_s, failed, or silent since the run began holds
+        every new sleep. An alarm that did not arrive looks like a healthy cell.
     - id: guard.throughput
       when: net.throughput_mbps < tp_floor and (not $per_cell or net.sector_median_mbps < tp_floor)
       say: >-
@@ -245,6 +260,14 @@ capacity_levers:
     - id: cl.fault
       when: cell.fault_active
       label: fault
+    - id: cl.alarm_feed
+      when: net.alarm_age_s > $max_alarm_age_s
+      label: stale alarm feed
+      doc: No cut while the alarm feed is stale or down (guard.alarm_feed).
+    - id: cl.pm_stale
+      when: cell.pm_age_s > $max_pm_age_s
+      label: stale measurement
+      doc: No cut of a cell whose load is unknown (blk.pm_stale).
     - id: cl.surge
       when: net.surge_imminent
       label: surge forecast

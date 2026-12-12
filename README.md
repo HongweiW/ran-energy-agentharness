@@ -156,6 +156,12 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
    python -m agent.governance verify output/<run>
    python -m dashboard.auth add ana operator --file tokens.yaml  # prints a token once
    python dashboard/server.py --host 0.0.0.0 --auth tokens.yaml  # viewer / operator roles
+   # Live data with freshness (tools/sources.py): alarms from VES fault and heartbeat events
+   # instead of the synthetic file; a stale or missing feed holds every new sleep
+   python -m tools.ves heartbeat --spool output/fm/ves.jsonl --every 60 &    # an FM stand-in
+   python -m tools.ves raise --spool output/fm/ves.jsonl --cell gNB02/N1/C2 --condition "RU temperature high"
+   USE_MOCK_RSG=1 python experiments/full_harness_vtzcycle.py --intent "5 Mbps" \
+       --sources policies/sources/ves_alarms.yaml
    ```
 
 ### Local

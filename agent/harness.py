@@ -148,6 +148,8 @@ class IterationResult:
     # governance (plan step 9, agent/governance.py): what was not applied and why
     recommended_actions: list = field(default_factory=list)  # approved by the loop, not applied (recommend, paused)
     governance:         dict = field(default_factory=dict)   # levels in play, approval request and outcome, overrides
+    # live data (plan step 10, tools/sources.py): what each live source returned, when, how old
+    sources:            dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         """JSON-safe log row. Keys are read by the analysis notebook and
@@ -194,6 +196,7 @@ class IterationResult:
             **({"intents": self.intents} if self.intents else {}),
             **({"recommended_actions": self.recommended_actions} if self.recommended_actions else {}),
             **({"governance": self.governance} if self.governance else {}),
+            **({"sources": self.sources} if self.sources else {}),
             **(self.subagents or {}),
         }
 
@@ -247,6 +250,7 @@ class AgentHarness:
         agents: frozenset[str] | set[str] = frozenset(),
         intents: "IntentSet | None" = None,
         governance=None,
+        sources: dict | None = None,
     ):
         """Wire the loop together.
 
@@ -273,6 +277,8 @@ class AgentHarness:
         it on; every step is reported against each intent (the log's "intents").
         governance: an agent/governance.Governance (plan step 9): autonomy levels, approvals, operator
         overrides and the audit log, applied between the Validator and Sim 2; None applies what is approved.
+        sources: {tool: tools/sources.DataSource}, the live feeds that replace a tool's synthetic file (plan
+        step 10); what they return is logged per step as `sources`.
         """
         self.llm                    = llm
         self.validator_llm          = validator_llm or llm
@@ -284,6 +290,7 @@ class AgentHarness:
         self.policy                 = for_backend(policy)   # + oCUDU's coverage-cell ratio
         self.intents                = intents
         self.gov                    = governance
+        self.sources                = dict(sources or {})
         if intents is not None and intents.scoped() and not self.policy.per_cell:
             self.policy = replace(self.policy, per_cell=True)     # sector floors are per-cell rules
         self._intents_applied       = False
@@ -448,6 +455,7 @@ class AgentHarness:
                 names=names,
                 harness=record,
                 spec=self.spec,
+                sources=self.sources,
             )
 
         # Step 2 — planner proposes actions (unless the circuit breaker is open). With $agentic on: the
@@ -793,6 +801,7 @@ class AgentHarness:
                                     intent_mbps) if self.intents is not None else {}),
             recommended_actions=recommended,
             governance=gov_info,
+            sources=tool_ctx.get("sources") or {},
         )
         if "explainer" in self.agents:
             from agent.subagents.explainer import explain_step

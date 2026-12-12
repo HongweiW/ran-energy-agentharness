@@ -76,6 +76,9 @@ class Policy:
     # the agentic layer (plan step 7): the solver decides normal steps, the Planner agent the exceptions
     agentic: bool = _P["agentic"]
     agent_max_tool_calls: int = _P["agent_max_tool_calls"]
+    # freshness of the inputs (plan step 10): set per deployment, from the feeds' heartbeat and report periods
+    max_alarm_age_s: float = _P["max_alarm_age_s"]
+    max_pm_age_s: float = _P["max_pm_age_s"]
 
 
 DEFAULT_POLICY = Policy()

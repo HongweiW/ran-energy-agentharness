@@ -45,7 +45,9 @@ It reuses the existing work:
 | Service mix (`service_mix.csv`) | synthetic, cut to the topology's cells (`generators/generate_service_mix.py`) |
 | Capacity levers (RF channels, bandwidth; plan step 5) | **emulated**: a DL PRB cap per cell (DU `cell_limits_set`, `dl_max_rbs = round(nof_prb × share)`, 0 = none), so the scheduler, the PRB use and the users' throughput react for real; read back at start with `cell_limits_get`. A cut cell's PRB % is of its capped PRBs. The watts are modelled (`levers.yaml`): the DU runs on `ru_dummy` |
 | Neighbour / load-shift data | from `topology.yaml`, the same rule the emulation applies |
-| Faults, maintenance, prices | still synthetic (`data/ocudu/PROVENANCE.json` lists each file) |
+| Faults | synthetic (`data/ocudu/faults.csv`), or with `--sources` (plan step 10) VES fault and heartbeat events from a spool (`tools/ves.py`). On the lab stack an FM stand-in writes them; a real deployment points the spool at its VES collector |
+| PM freshness | **real** (plan step 10): each cell's measurement carries its age, the time since its newest DU report reached the harness (`n1_pm_age_s`, `n12_pm_age_s`). A cell on air that stops reporting is infinitely old, so it is not slept, rather than read as idle at 0 % PRB |
+| Maintenance, prices | still synthetic (`data/ocudu/PROVENANCE.json` lists each file) |
 
 The topology (`ocudu_rsg/topology.yaml`) has 2 sites × 3 sectors × (N1 + N12) = 12 cells, the size MWC27's DU already runs.
 Six N1 cells can sleep, against 21 in the VIAVI scenario. Cell counts in the harness come from the KPIs, so nothing else

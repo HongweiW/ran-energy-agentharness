@@ -215,6 +215,25 @@ parameters:
     bounds: [0, 10]
     doc: The most tool calls the Planner agent makes in one step before it must answer.
 
+  # ── Freshness of the inputs (tools/sources.py; plan step 10) ──────────────
+  max_alarm_age_s:
+    value: 900.0
+    unit: s
+    bounds: [60.0, 3600.0]
+    doc: >-
+      An alarm feed whose newest event (a fault or a heartbeat) is older than this, or that failed or never
+      answered, holds every new sleep and capacity cut (guard.alarm_feed, cl.alarm_feed): an alarm may be
+      missing. Wakes go. One step by default; the feed's heartbeat interval is the floor. The synthetic file is
+      read at each step's time and is never stale.
+  max_pm_age_s:
+    value: 60.0
+    unit: s
+    bounds: [5.0, 900.0]
+    doc: >-
+      A sector whose newest measurement (its coverage cell's, and its capacity cell's while awake) is older than
+      this is not put to sleep or cut (blk.pm_stale, cl.pm_stale). Only where the backend timestamps its
+      reports (oCUDU: the DU reports every second). A cell that should report and did not is infinitely old.
+
   # ── Change control (agent/ops.py, stage change_control) ───────────────────
   sleep_entry_steps:
     value: 2
