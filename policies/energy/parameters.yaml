@@ -234,6 +234,53 @@ parameters:
       this is not put to sleep or cut (blk.pm_stale, cl.pm_stale). Only where the backend timestamps its
       reports (oCUDU: the DU reports every second). A cell that should report and did not is infinitely old.
 
+  # ── Memory across days (agent/memory.py; plan step 11) ────────────────────
+  memory:
+    value: false
+    doc: >-
+      Switches on the rules of group memory (blk.past_rollbacks, wake.past_rollbacks, blk.twin_untrusted),
+      which read the sectors' past days from the memory store. The harness switches it on for a run given a
+      store (--memory); without one their inputs are unavailable and they never fire.
+  memory_days:
+    value: 7
+    unit: days
+    bounds: [1, 60]
+    doc: >-
+      How many past days (runs of the same network, newest first) a run reads from the memory store when it
+      starts (--memory). Read once, at the start, and logged with the run.
+  max_past_rollbacks:
+    value: 2
+    unit: rollbacks
+    bounds: [1, 20]
+    doc: >-
+      A sector rolled back this many times on past days, within $memory_window_h of the current time of day,
+      is not put to sleep then (blk.past_rollbacks), and is woken if asleep (wake.past_rollbacks): the
+      breach it ran into comes back at the same hours. Network-wide events (most sectors at once) do not
+      count against a sector.
+  memory_window_h:
+    value: 1.0
+    unit: h
+    bounds: [0.25, 6.0]
+    doc: >-
+      How far before and after a past rollback's time of day the sector is held awake. The window starts
+      early enough to wake the cell before the load that rolled it back arrives.
+  max_past_late_wakes:
+    value: 1
+    unit: wakes
+    bounds: [1, 20]
+    doc: >-
+      A sector whose deep sleep did not warm up in time this many times on past days sleeps light only
+      (agent/ops.py): its surges come faster than the deep wake lead.
+  max_twin_err_prb:
+    value: 15.0
+    unit: "% PRB"
+    bounds: [1.0, 100.0]
+    doc: >-
+      A sector where the twin's prediction (Sim 1) missed the measured N1 PRB by more than this on past days,
+      on average, is not put to sleep or cut (blk.twin_untrusted, cl.twin_untrusted): the pre-check reads
+      Sim 1, and Sim 1 is not trusted there. oCUDU only; the twin's error is logged where it applied what
+      it predicted.
+
   # ── Change control (agent/ops.py, stage change_control) ───────────────────
   sleep_entry_steps:
     value: 2

@@ -27,7 +27,7 @@ build is in exceptions, intent and explanation.
 | 6 | [Agent observability and eval-gated releases](#6-agent-observability-and-eval-gated-releases) | P1 | M | 2 | partly done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 7): a trace per step in the log (`agent/trace.py`, not OpenTelemetry yet), `eval/gate.py` with offline and model tiers; open: export to a collector, the dashboard reading the trace, drift alerts |
 | 7 | [Governance, autonomy levels, human in the loop](#7-governance-autonomy-levels-human-in-the-loop) | P1 | M | 1 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 9): `agent/governance.py` (levels per scope, blast radius, pin / pause / safe mode, hash-chained audit log), `dashboard/auth.py` (viewer and operator tokens), the Control view, `agent/guard.py` and `discovery.v2`, `eval/eval_injection.py`; open: SSO, TLS, approvals per area owner, an external anchor for the chain |
 | 8 | [Live data with freshness checks](#8-live-data-with-freshness-checks) | P2 | L | 1 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 10): `tools/sources.py` (a source per tool, timestamped answers, logged and replayed), `tools/ves.py` (alarms from VES fault and heartbeat events), PM age per cell on oCUDU, freshness rules (`guard.alarm_feed`, `blk.pm_stale`, `cl.*`); a live oCUDU day with VES alarms; open: live sources for topology and tariff, PM over O1 / VES, the collector's transport, a real FM |
-| 9 | [Memory and learning across days](#9-memory-and-learning-across-days) | P2 | L | 3, 6 | todo |
+| 9 | [Memory and learning across days](#9-memory-and-learning-across-days) | P2 | L | 3, 6 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 11): `agent/memory.py` (per-sector days in SQLite, `--memory`), memory rules (`blk.past_rollbacks`, `wake.past_rollbacks`, `blk.twin_untrusted`), light sleep where deep warmed up late, twin capacity carried over, `shadow` replay report required by `check`; open: thresholds learned from the store, approval for repeat offenders, the twin carry-over live |
 | 10 | [Scale, coordination and measured value](#10-scale-coordination-and-measured-value) | P2 | XL | 4, 8 | todo |
 
 Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks, XL ≈ more. Suggested order: 1 → 3 → 2 → 6 → 4 → 5 → 7 →
@@ -321,6 +321,18 @@ The system learns from outcomes per cell and improves the policy safely, with of
 **Done when**
 - A cell that rolled back twice is treated differently on the next day, visibly in the log.
 - A policy change ships only with a replay report.
+
+**Built** (plan step 11, 2026-12-12):
+- Step 1 is built.
+- Step 2 is built with rules and the ops layer. Holding a repeat offender stands in for its approval; per-cell
+  thresholds are still proposed by `learn`, not read from the store.
+- Step 3 is built: per-sector twin error, `blk.twin_untrusted`, and the twin's capacities carried to the next day.
+- Step 4 is built as `python -m agent.energy_policy shadow`. It is an open-loop estimate per day: sleeps given up
+  (their kWh, rollbacks and breaches), new sleeps near trouble, wakes.
+
+On four days of a match the network forecast does not know, the stadium sector was rolled back at 13:00 on days
+1–2. On days 3–4 it was woken at 12:00 and held until 14:00: no rollback, for 0.01 kWh. A forecast wrong
+everywhere is counted against no sector. Without `--memory` every run matches the previous step.
 
 ---
 

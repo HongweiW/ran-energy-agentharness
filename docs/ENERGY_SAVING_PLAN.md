@@ -188,8 +188,8 @@ beat its code-only baseline is not kept.
 | 6 Observability and eval gate | step 2 (policy hash, rule ids in logs), step 7 (tracing, gate) |
 | 7 Governance and autonomy levels | step 9 (done) |
 | 8 Live data with freshness | step 6 (real forecaster), step 10 (done: sources, VES alarms, PM age, freshness rules) |
-| 9 Memory across days | step 6 (learned per-cell overrides, lite); full in step 11+ |
-| 10 Scale and measured value | step 11+ |
+| 9 Memory across days | step 6 (learned per-cell overrides, lite); step 11 (done: store, memory rules, shadow replay report) |
+| 10 Scale and measured value | step 12+ |
 
 ## Steps
 
@@ -1276,7 +1276,108 @@ Not done:
 - An FM system that is not a stand-in: the events on the live day were written by `tools.ves`, not raised by the
   DU.
 
-**Step 11 and later — product items (roadmap #9, #10),** one at a time, in the roadmap's order.
+**Step 11 — Memory across days (roadmap #9).** Built 2026-12-12.
+
+Before this step nothing carried over between runs. A sector rolled back at the same hour every day was slept
+before that hour again the next day.
+
+What was built:
+- **`agent/memory.py`, a store of each sector's past days.** One SQLite file; one run is one day, of its network
+  (backend and data folder). Per sector and day it keeps:
+  - sleeps and asleep steps;
+  - each rollback and each late deep wake, by time of day;
+  - pre-check refusals;
+  - breach steps (asleep, coverage cell over 85 % PRB or users under intent);
+  - the twin's mean PRB error (oCUDU).
+  A step where more than half of the sectors had such an event is the network's (a forecast wrong everywhere),
+  and counts against no sector, as in `learn`. CLI: `python -m agent.memory ingest | show | forget`.
+- **`--memory DB` (runner and launcher):**
+  - At its start a run reads its network's last `$memory_days` days (7) and logs that record in
+    `run_config.json`. Replay reads it from there, so a decision never depends on a day ingested later.
+  - At its end the run is added as the newest day.
+  - On oCUDU the twin's learned capacities are kept too (`twin_capacity.json`), and the next day's twin starts
+    from them.
+- **Memory in the policy:**
+  - Inputs `cell.past_rollbacks` (rollbacks within `$memory_window_h`, 1 h, of this time of day),
+    `cell.past_late_wakes` and `cell.past_twin_err`, with source `memory`. Without a store they are
+    unavailable, and not logged as skipped.
+  - Rules in group `memory`, switched on by the store:
+    - `blk.past_rollbacks`: no sleep of a sector rolled back `$max_past_rollbacks` (2) times around this hour;
+    - `wake.past_rollbacks`: wake it there if asleep, before the load arrives;
+    - `blk.twin_untrusted` and `cl.twin_untrusted`: no sleep or cut where the twin missed by more than
+      `$max_twin_err_prb` (15 PRB points).
+  - Ops layer: a sector whose deep sleep warmed up late `$max_past_late_wakes` (1) times sleeps light, when the
+    sleep is expected to run into that hour (logged as `memory_light`). Deep sleep at other hours stays.
+  - The agent's `get_history` adds the sector's past days.
+- **`python -m agent.energy_policy shadow`: the replay report a policy change ships with.**
+  - It replays recorded days (runs, or the store's last N) through the policy folder as it is now, open loop.
+  - Per day it estimates:
+    - the sleeps given up: their asleep hours, the energy they saved, and how many of them were rolled back or
+      breached;
+    - new sleeps, and how many fell in the hour before trouble in that sector;
+    - wake steps that differ.
+  - `--write` keeps the report in `policies/energy/replay_report.json` and `REPLAY_REPORT.md`, with the folder's
+    hash.
+  - `check` (and so the tests) refuses policy files whose hash has no report.
+  - The shipped report: 34 recorded days (the step 10 matrix's `full_ops`, `per_cell`, `ops_users` and
+    `multi_lever` days, and the two live oCUDU days). The policy decides the same as those days at every step.
+  - `--policy` / `--set` make a what-if, which is not written.
+- **Fixed:**
+  - Under change control the ops layer dropped a planned wake that did not come from the forecast. The
+    staggered schedule knows only the forecast's deadlines, so `wake.pair_*` and `wake.sector_floor` were
+    affected. Such wakes now go at once. They never fired in the matrix.
+  - `learn` crashed on a run with a pre-check refusal; the log keeps those as cell ids.
+
+Checks:
+- **Without `--memory`, nothing changes.** The matrix (112 runs) and the stress set (37) match step 10 at every
+  step (`output/ops_ab/step11`).
+- **Replay of the matrix:** 144 of the 149 runs replay step for step.
+  - The 5 others are 4 governance days and one demand-noise day.
+  - They differed already with step 10's code, on 1–3 steps: replay does not carry governance's changes into the
+    ops state (a deep sleep done light, a refusal).
+- **Tests:** 255 pass, 12 of them new (`tests/test_memory.py`):
+  - the store: per-sector days, network-wide events left out, its own network only, re-ingest;
+  - the rules at a past rollback's hour, and the group off without a store;
+  - light sleep only where it runs into a late hour;
+  - reactive wakes under change control;
+  - the twin starting from its kept capacity;
+  - the replay report and `check`;
+  - `learn` on pre-check refusals;
+  - three stadium days in a row, the third holding the stadium sector and replaying step for step.
+
+**Done: a cell that rolled back twice is treated differently on the next day, visibly in the log.** Day sequences,
+stand-ins, `full_ops`, each day once with the store and once without (`experiments/memory_days.py`,
+`output/memory_days/step11`, 40 days). All 40 days replay step for step.
+
+| Sequence (4 days) | Without memory, every day | With memory |
+|---|---|---|
+| mock, a match next to two sectors daily (stadium_local); the network forecast does not know it | gNB02/C3 slept before the match, rolled back at 13:00 (users at 2.91 Mbit/s); 22.59 kWh | days 1–2 the same. Days 3–4: woken at 12:00 by `wake.past_rollbacks`, held 12:00–14:00 by `blk.past_rollbacks` (9 steps), on at kickoff (4.22 Mbit/s); no rollback; 22.58 kWh |
+| the same, deep sleep at any hour (`ops_deep_anytime`) | gNB02/C3's deep sleep warmed up late at 13:00 and was rolled back; 29.01 kWh | day 2: that sleep light by memory, no late wake, still rolled back; 28.82 kWh. Days 3–4: also held, no late wake, no rollback; 28.84 kWh |
+| oCUDU fake, weekdays with ±25 % demand noise (seeds 1–4) | S2/C1 rolled back at 12:00 on day 1 and 10:30 on day 2; S1/C3 at 10:30 on day 2 | days 3–4: S2/C1 held at 11:00–11:30 (3 steps), where its two rollbacks' windows meet; kWh unchanged |
+| mock, stadium_event while the forecast expects a weekday | 16 sectors rolled back at 17:00, every day | the same: one network-wide step, counted against no sector |
+| oCUDU fake, stadium_local | no rollback | the same: nothing to learn |
+
+- **Read it as stability, not service.** The match overloads both stadium sectors with both cells on (all 32
+  match sector-steps under intent in both arms). Memory removed the rollback and the 15 minutes at 2.91 Mbit/s
+  at kickoff, for 0.01 kWh a day.
+- **The light-sleep rule costs 0.17–0.19 kWh a day.** That buys a deep sleep that warms up in time. A first
+  version kept the sector light all day: 0.6 kWh.
+- **The memory holds a sector for a week (`$memory_days`) after its last two rollbacks.** Then it tries again.
+
+**Done: a policy change ships only with a replay report.** `check` refuses `policies/energy` without its report,
+and the tests run `check`.
+
+Not done:
+- Per-cell sleep thresholds learned from history. `learn` proposes them from runs (step 6) for review; it does not
+  read the store.
+- Sending a repeat offender to approval instead of holding it (governance, step 9). The rule holds it.
+- The twin's carry-over on the live stack. On the fake the twin already matches the topology (error 1–2 PRB
+  points), so `blk.twin_untrusted` never fired.
+- Forecast error by hour in the store.
+- A store shared between machines. It is one SQLite file per deployment.
+- Replay of governance days. Found above, and older than this step.
+
+**Step 12 and later — product items (roadmap #10),** one at a time, in the roadmap's order.
 
 ## Tracker
 
@@ -1292,8 +1393,9 @@ Not done:
 | 7 | solver + exception agent, sub-agents, tracing, eval gate | L | done 2026-12-11 | e59bc38 |
 | 8 | structured intent: scopes, windows, conflict check, intent report and panel (roadmap #5) | M | done 2026-12-11 | 6af8ab9 |
 | 9 | governance: autonomy levels, approvals, overrides, audit chain, dashboard roles, injection guard (roadmap #7) | M | done 2026-12-12 | 09e4d29 |
-| 10 | live data with freshness: sources per tool, VES alarms, PM age, freshness rules, live oCUDU day (roadmap #8) | L | done 2026-12-12 | |
-| 11+ | memory, scale | XL | todo | |
+| 10 | live data with freshness: sources per tool, VES alarms, PM age, freshness rules, live oCUDU day (roadmap #8) | L | done 2026-12-12 | 68e03f4 |
+| 11 | memory across days: per-sector store, memory rules, light sleep by memory, shadow replay report (roadmap #9) | L | done 2026-12-12 | |
+| 12+ | scale and measured value | XL | todo | |
 
 Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks.
 

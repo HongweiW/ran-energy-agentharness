@@ -56,6 +56,9 @@ def main() -> None:
                         "full_tuned defaults to policies/tuned_calibrated.yaml")
     p.add_argument("--sources", default=None,
                    help="live data sources (tools/sources.py, plan step 10) for the full conditions")
+    p.add_argument("--memory", default=None,
+                   help="memory store (agent/memory.py, plan step 11) for the full conditions: read at the "
+                        "start, the run added as the newest day at the end")
     p.add_argument("--governance", default=None,
                    help="governance config (agent/governance.py, plan step 9) for the full conditions")
     p.add_argument("--intents", default=None,
@@ -111,7 +114,7 @@ def main() -> None:
         from agent.ops import config_dict, load_ops
         from agent.policy import load_policy
         from experiments.full_harness_vtzcycle import (load_governance_file, load_intent_file, load_sources_file,
-                                                       parse_agents, run)
+                                                       memory_end, memory_start, parse_agents, run)
         policy_path = a.policy or ("policies/tuned_calibrated.yaml" if a.condition == "full_tuned" else None)
         policy = load_policy(str(PROJECT_ROOT / policy_path) if policy_path else None)
         kwargs = {}
@@ -133,9 +136,12 @@ def main() -> None:
                                   **({"intents": intents.to_dict()} if intents is not None else {}),
                                   **({"governance": governance.to_dict()} if governance is not None else {}),
                                   **({"sources": sources} if sources else {})})
+        mem_db = str(PROJECT_ROOT / a.memory) if a.memory else None
+        memory = memory_start(mem_db, run_dir, policy)
         run(scenario, a.intent, a.iterations, condition_name=a.condition, run_dir=run_dir,
             planner_model_id=model, validator_model_id=model, policy=policy, verbose=False, ops=ops,
-            agents=agents, intents=intents, governance=governance, sources=sources, **kwargs)
+            agents=agents, intents=intents, governance=governance, sources=sources, memory=memory, **kwargs)
+        memory_end(mem_db, run_dir)
     print(f"✓ Results saved to {run_dir}", flush=True)
 
 

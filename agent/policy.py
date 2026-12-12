@@ -79,6 +79,13 @@ class Policy:
     # freshness of the inputs (plan step 10): set per deployment, from the feeds' heartbeat and report periods
     max_alarm_age_s: float = _P["max_alarm_age_s"]
     max_pm_age_s: float = _P["max_pm_age_s"]
+    # memory across days (plan step 11, agent/memory.py): read from the store when the run starts
+    memory: bool = _P["memory"]                 # the rules of group memory; on when the run has a store
+    memory_days: int = _P["memory_days"]
+    max_past_rollbacks: int = _P["max_past_rollbacks"]
+    memory_window_h: float = _P["memory_window_h"]
+    max_past_late_wakes: int = _P["max_past_late_wakes"]
+    max_twin_err_prb: float = _P["max_twin_err_prb"]
 
 
 DEFAULT_POLICY = Policy()

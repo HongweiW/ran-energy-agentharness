@@ -12,6 +12,7 @@ checked when the policy loads.
 | `levers.yaml` | The ways to save energy and what each state costs: power, capacity, switching energy, time to come back. Only `carrier_sleep` (light and deep) for now. |
 | `objective.yaml` | What a run is scored on (kWh by default) and the penalty weights. |
 | `overrides/` | Parameter values for some sectors only (plan step 6), one file each, optionally only between two hours; `stadium_sectors.yaml` ships switched off. |
+| `replay_report.json`, `REPLAY_REPORT.md` | What these files would have decided on recorded days, against what those days did (plan step 11): written by `python -m agent.energy_policy shadow ... --write`, with the files' hash. `check` refuses the folder when the hash is not the files'. |
 
 ## Read it
 
@@ -34,7 +35,16 @@ The prompts the LLMs read are in `agent/prompts/`. Two of them name a parameter 
    log. With a change, the report lists the steps where candidates, wakes or holds would differ. The replay is
    open-loop: the network follows the log, so it shows decisions, not the energy saved. For energy, run the A/B
    (`python -m experiments.ops_ab`).
-4. Run the tests: `python -m pytest tests/`.
+4. Write its replay report (plan step 11): `python -m agent.energy_policy shadow output/<run> ... --write`, or
+   `--memory <store> [--days N]` for a store's last days.
+   - It replays the days through the folder as it is now.
+   - Per day it estimates the sleeps given up (their asleep hours and kWh, and how many were rolled back or
+     breached), the new sleeps (how many fell in the hour before trouble in that sector), and the wake steps that
+     differ.
+   - A change to the files ships with its report: `check` refuses the folder until the report's hash is the
+     files'.
+   - `--set` / `--policy` make a what-if, not written.
+5. Run the tests: `python -m pytest tests/`.
 
 For one run only, without editing the folder: `--policy <file>` (thresholds and switches, as in
 `policies/tuned*.yaml` or `policies/user_aware.yaml`) or `--ops <file>` (operations values, `agent/ops.OpsConfig`
@@ -60,6 +70,17 @@ not in the file. A safety rule (`fixed: true`) cannot be in a group.
   and policy" below.
 - `agentic` (off by default) switches the `exceptions` section (plan step 7): the solver decides normal steps without
   an LLM, the Planner agent the exceptions. See "Solver and exceptions" below.
+- `memory` (off by default; the harness switches it on for a run with `--memory`, plan step 11) switches the rules
+  that read the sectors' past days from the memory store (`agent/memory.py`):
+  - `blk.past_rollbacks`: no sleep of a sector rolled back `$max_past_rollbacks` (2) times within
+    `$memory_window_h` (1 h) of this time of day on its last `$memory_days` (7) days;
+  - `wake.past_rollbacks`: wake it there if asleep, before the load comes;
+  - `blk.twin_untrusted`: no sleep where the twin (Sim 1) missed the sector's PRB by more than
+    `$max_twin_err_prb`. `cl.twin_untrusted` does the same for cuts, without a group.
+
+  The ops layer keeps light a sleep that would run into an hour the sector's deep sleep warmed up late
+  (`$max_past_late_wakes`). Network-wide events (most sectors at once) count against no sector. The record a run
+  read is in its `run_config.json` (`memory`), and replay reads it from there.
 
 Users, uplink PRB and the sector's 5th-percentile user throughput come from the measurement (mock: modelled;
 oCUDU: the users the traffic emulation places on each cell, uplink modelled). The service mix (voice, priority and
@@ -224,6 +245,11 @@ Every step in `iterations.jsonl` carries:
   it back. On oCUDU every run has `n1_pm_age_s` / `n12_pm_age_s` per sector in `pre_kpis` / `post_kpis` (null: no
   report in the window). The freshness rules `guard.alarm_feed`, `blk.pm_stale`, `cl.alarm_feed` and `cl.pm_stale`
   appear in `rule_hits` when they hold.
+- with `--memory` (plan step 11): the record the run read, in `run_config.json` (`memory.record`: its days, per
+  sector the rollback and late-wake times of day, sleeps, pre-check refusals, breach steps, twin error);
+  `blk.past_rollbacks`, `wake.past_rollbacks`, `blk.twin_untrusted` in `rule_hits`; `ops.memory_light` (cells slept
+  light by memory). On oCUDU, `post_kpis.extra.twin_error.per_sector` on the steps the twin is compared, and the
+  twin's capacities at the end in `RUN/twin_capacity.json`.
 - `trace`: the step's trace id and its spans (`assemble`, `planner` or `agent`, `tool.<name>`, `llm.<reply id>`,
   `sim1`, `validator`, `sim2`, `subagent.*`), each with its duration in ms. An LLM span has the model, status, reply
   format and attempts.

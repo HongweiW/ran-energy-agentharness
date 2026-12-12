@@ -37,6 +37,7 @@ the mock RSG with code stand-ins for the two LLMs.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 
@@ -95,6 +96,7 @@ def run(
     intents=None,
     governance=None,
     sources=None,
+    memory=None,
 ) -> list[dict]:
     """Run n_iterations 15-minute steps of the closed loop; return the log rows.
 
@@ -114,6 +116,9 @@ def run(
     audit log live in run_dir/governance/ (in memory without a run_dir).
     sources: a checked sources config (tools/sources.load_sources, plan step 10): live feeds in place of a
     tool's synthetic file; every tool it does not name reads its file as before.
+    memory: the record read from the memory store when the run started (memory_start, plan step 11); on
+    oCUDU the twin starts from the capacities it kept. The twin's capacities at the end go to
+    run_dir/twin_capacity.json, for the store.
     """
     if intents is not None and intents.network_mbps() is not None:
         operator_intent = f"{intents.network_mbps():g} Mbps"
@@ -139,7 +144,11 @@ def run(
         intents=intents,
         governance=_governance(governance, run_dir),
         sources=_sources(sources),
+        memory=memory,
     )
+    twin = getattr(scenario, "twin", None) if getattr(scenario, "live", False) else None
+    if twin is not None and (memory or {}).get("twin_capacity"):    # yesterday's calibration (plan step 11)
+        twin.capacity.update({k: float(v) for k, v in memory["twin_capacity"].items() if k in twin.capacity})
 
     # midnight today (or the resumed run's); iterations advance virtually
     ts = resume.base_ts if resume else pd.Timestamp.now().normalize()
@@ -210,10 +219,47 @@ def run(
         if run_dir is not None:
             append_result(run_dir, r_dict)
 
+    if twin is not None and run_dir is not None:
+        (Path(run_dir) / "twin_capacity.json").write_text(json.dumps(twin.capacity, indent=1, sort_keys=True))
     summary = harness.summary()
     for r in summary:
         r["condition"] = condition_name
     return summary
+
+
+def memory_start(db: str | None, run_dir: Path, policy: Policy, resume=None) -> dict | None:
+    """--memory DB (plan step 11): the record of the network's last $memory_days days, read once and kept in
+    run_config.json (`memory`). A resumed run keeps the record it started with."""
+    if not db:
+        return None
+    if resume is not None:
+        return (resume.config.get("memory") or {}).get("record")
+    from agent.memory import Memory, network_of
+    cfg_path = Path(run_dir) / "run_config.json"
+    cfg = json.loads(cfg_path.read_text())
+    mem = Memory(db)
+    try:
+        record = mem.record(network_of(cfg), int(policy.memory_days))
+    finally:
+        mem.close()
+    cfg["memory"] = {"db": str(db), "record": record}
+    cfg_path.write_text(json.dumps(cfg, indent=2))
+    print(f"  memory: {record['days']} past day(s) of {record['network']} from {db}")
+    return record
+
+
+def memory_end(db: str | None, run_dir: Path) -> None:
+    """The finished run becomes the network's newest day in the store."""
+    if not db:
+        return
+    from agent.memory import Memory
+    mem = Memory(db)
+    try:
+        day = mem.ingest(run_dir)
+    finally:
+        mem.close()
+    rb = sum(len(s["rollbacks"]) for s in day["sectors"].values())
+    print(f"  memory: the run is now the newest day of {day['network']} in {db} ({rb} rollback(s))")
 
 
 SUBAGENTS = frozenset({"explainer", "investigator"})
@@ -326,6 +372,11 @@ def main():
              "policies/sources/ves_alarms.yaml: alarms from a VES spool).",
     )
     parser.add_argument(
+        "--memory", default=None,
+        help="a memory store (agent/memory.py, e.g. output/memory/mock.sqlite): the run reads its network's "
+             "last $memory_days days when it starts and is added as the newest day when it ends.",
+    )
+    parser.add_argument(
         "--governance", default=None,
         help="autonomy levels, approvals and the audit log (agent/governance.py, e.g. "
              "policies/governance/recommend.yaml for shadow mode).",
@@ -384,6 +435,8 @@ def main():
         label += f"_gov-{governance.name}"
     if sources:
         label += "_live-" + "-".join(sorted(sources))
+    if args.memory:
+        label += "_memory"
     condition  = f"{label}__{model_slug}"
 
     planner_id   = args.model or os.getenv("LLM_MODEL", "")
@@ -421,12 +474,14 @@ def main():
     print(f"  planner={model_slug}  validator={val_slug}  tools={sorted(enabled)}  intent='{args.intent}'  iterations={args.iterations}")
     print(f"  Saving incrementally to: {run_dir}")
 
+    memory = memory_start(args.memory, run_dir, policy, resume)
     run(scenario, args.intent, args.iterations, enabled, condition, args.model,
         args.validator_model, run_dir=run_dir,
         planner_model_id=planner_id, validator_model_id=validator_id, policy=policy,
         bindings=discovery.bindings if discovery is not None else None, resume=resume, ops=ops,
         safety=safety, planner_prompt=planner_prompt, agents=parse_agents(args.agents),
-        intents=intents, governance=governance, sources=sources)
+        intents=intents, governance=governance, sources=sources, memory=memory)
+    memory_end(args.memory, run_dir)
 
 
 if __name__ == "__main__":

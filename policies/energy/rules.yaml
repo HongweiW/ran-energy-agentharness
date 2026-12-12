@@ -97,6 +97,22 @@ carrier_sleep:
       doc: >-
         The sector's newest measurement is older than $max_pm_age_s, or a cell that should report did not: its
         load is unknown, and a silent cell reads as idle.
+    # Memory across days (plan step 11; inputs from the store, only with --memory)
+    - id: blk.past_rollbacks
+      when: cell.past_rollbacks >= $max_past_rollbacks
+      group: memory
+      label: rolled back at this hour on past days
+      doc: >-
+        The sector was rolled back $max_past_rollbacks times or more on its last $memory_days days, within
+        $memory_window_h of this time of day: whatever loaded it then (an event, a commute) comes back. Network-
+        wide events do not count against a sector.
+    - id: blk.twin_untrusted
+      when: cell.past_twin_err > $max_twin_err_prb
+      group: memory
+      label: Sim 1 unreliable here
+      doc: >-
+        The twin missed the sector's PRB by more than $max_twin_err_prb points on past days: the pre-check's
+        prediction cannot vouch for a sleep there.
     # Per-cell forecast and policy (group per_cell; plan step 6)
     - id: blk.cell_surge
       when: cell.surge_imminent
@@ -212,6 +228,14 @@ carrier_sleep:
       as: planned
       group: per_cell
       say: "Sleeping, sector under its own floor ({$sector_floor_mbps:g} Mbit/s)"
+    - id: wake.past_rollbacks
+      when: cell.asleep and cell.past_rollbacks >= $max_past_rollbacks
+      group: memory
+      as: planned
+      say: "Sleeping, rolled back around this hour on past days"
+      doc: >-
+        Plan step 11: wake the sector ahead of the hour it was rolled back on past days, before the load
+        arrives (the window starts $memory_window_h before it).
     - id: wake.certified
       when: cell.asleep and cell.must_be_on_air
       as: required
@@ -268,6 +292,10 @@ capacity_levers:
       when: cell.pm_age_s > $max_pm_age_s
       label: stale measurement
       doc: No cut of a cell whose load is unknown (blk.pm_stale).
+    - id: cl.twin_untrusted
+      when: cell.past_twin_err > $max_twin_err_prb
+      label: Sim 1 unreliable here
+      doc: No cut where the twin was wrong on past days (blk.twin_untrusted).
     - id: cl.surge
       when: net.surge_imminent
       label: surge forecast

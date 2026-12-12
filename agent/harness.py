@@ -251,6 +251,7 @@ class AgentHarness:
         intents: "IntentSet | None" = None,
         governance=None,
         sources: dict | None = None,
+        memory: dict | None = None,
     ):
         """Wire the loop together.
 
@@ -279,6 +280,8 @@ class AgentHarness:
         overrides and the audit log, applied between the Validator and Sim 2; None applies what is approved.
         sources: {tool: tools/sources.DataSource}, the live feeds that replace a tool's synthetic file (plan
         step 10); what they return is logged per step as `sources`.
+        memory: the record the run read from the memory store when it started (agent/memory.py, plan step
+        11): the sectors' past days, for the rules (cell.past_*), the ops layer and the agent's get_history.
         """
         self.llm                    = llm
         self.validator_llm          = validator_llm or llm
@@ -291,8 +294,11 @@ class AgentHarness:
         self.intents                = intents
         self.gov                    = governance
         self.sources                = dict(sources or {})
+        self.memory                 = memory
         if intents is not None and intents.scoped() and not self.policy.per_cell:
             self.policy = replace(self.policy, per_cell=True)     # sector floors are per-cell rules
+        if memory is not None and not self.policy.memory:
+            self.policy = replace(self.policy, memory=True)       # a store: its rules read the past days
         self._intents_applied       = False
         self._saved_kwh             = 0.0       # the ops layer's saving so far, for the energy intents
         self.bindings               = bindings or {}
@@ -456,6 +462,7 @@ class AgentHarness:
                 harness=record,
                 spec=self.spec,
                 sources=self.sources,
+                memory=self.memory,
             )
 
         # Step 2 — planner proposes actions (unless the circuit breaker is open). With $agentic on: the
@@ -479,7 +486,8 @@ class AgentHarness:
                                menu=Menu.build(self.spec.active(self.params), tool_ctx, cell_ids,
                                                sleeping_cell_ids, static_wake_candidates or ()),
                                sim_test=self.sim_test_fn, history=self.history, names=names or {},
-                               intent_mbps=intent_mbps, ops=self.ops, forecaster=self.cell_forecaster)
+                               intent_mbps=intent_mbps, ops=self.ops, forecaster=self.cell_forecaster,
+                               memory=self.memory)
             message = (f"{tool_block}\n\n### Current Network KPIs\n{kpi_summary}\n\n"
                        f"### Operator Intent\n{self.operator_intent}\n\n"
                        f"### The solver's plan\n{solver_plan_text(tool_ctx)}\n\n"

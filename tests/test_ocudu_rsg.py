@@ -93,7 +93,8 @@ def test_sim1_runs_on_twin_and_sim2_locks(scn):
 
     _, k2 = apply_fn([{"cell_id": 0, "action": "sleep"}])
     assert [c["cmd"] for c in _cell_cmds(scn)] == ["cell_deactivate"]
-    assert set(k2["extra"]["twin_error"]) == {"throughput_mbps", "n1_prb_mae"}   # Sim 1 vs Sim 2
+    assert set(k2["extra"]["twin_error"]) == {"throughput_mbps", "n1_prb_mae", "per_sector"}   # Sim 1 vs Sim 2
+    assert set(k2["extra"]["twin_error"]["per_sector"]) == set(k2["per_site"])
     assert k2["per_site"]["S1/C1"]["n1_sleeping"] and k2["per_site"]["S1/C1"]["n1_prb"] == 0.0
     assert "server_power" in k2["extra"]
 

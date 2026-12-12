@@ -546,11 +546,13 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
                 last_prediction[key] = kpis
             elif update_state and key in last_prediction:
                 pred = last_prediction.pop(key)
-                prb_err = [abs(pred["per_site"][k]["n1_prb"] - v["n1_prb"])
-                           for k, v in kpis["per_site"].items() if k in pred["per_site"]]
+                per_sector = {k: round(abs(pred["per_site"][k]["n1_prb"] - v["n1_prb"]), 2)
+                              for k, v in kpis["per_site"].items() if k in pred["per_site"]}
+                prb_err = list(per_sector.values())
                 kpis.setdefault("extra", {})["twin_error"] = {
                     "throughput_mbps": round(pred["avg_throughput_mbps"] - kpis["avg_throughput_mbps"], 3),
-                    "n1_prb_mae": round(sum(prb_err) / max(1, len(prb_err)), 2)}
+                    "n1_prb_mae": round(sum(prb_err) / max(1, len(prb_err)), 2),
+                    "per_sector": per_sector}         # the memory store's twin error (plan step 11)
 
         # Persist state only for the apply simulation
         if update_state:

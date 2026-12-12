@@ -69,6 +69,11 @@ def _hour(timestamp) -> float:
     return t.hour + t.minute / 60
 
 
+# The exits that come from the forecast: the ops layer's staggered wake schedule has their deadlines. Every
+# other planned exit is due at once (agent/ops.OpsLayer.shape, due_now).
+FORECAST_EXITS = frozenset({"wake.surge", "wake.cell_surge"})
+
+
 def assemble(
     timestamp: pd.Timestamp | str,
     cell_ids: list[int],
@@ -87,6 +92,7 @@ def assemble(
     names: dict[int, str] | None = None,
     harness: dict | None = None,
     sources: dict | None = None,
+    memory: dict | None = None,
 ) -> tuple[dict[str, Any], str]:
     """
     Build the tool context for one cycle.
@@ -124,6 +130,9 @@ def assemble(
     feed (tools/ves.py for alarm_fault); a tool not named reads its file as before. What each live source
     returned, with its age, goes into ctx["sources"] (logged as `sources`, read back by replay), and its age
     into the freshness inputs (net.alarm_age_s).
+
+    memory (plan step 11) is the record the run read from the memory store when it started
+    (agent/memory.Memory.record): the inputs cell.past_* and the sectors the ops layer keeps light.
 
     raw_context_dict  — structured data for logging / correlation analysis
     formatted_prompt_block — human-readable text injected into the LLM prompt
@@ -289,7 +298,8 @@ def assemble(
                             tool_data=ctx, role_blocked=role_blocked if bindings else None,
                             throughput_mbps=current_throughput_mbps, intent_mbps=intent_mbps,
                             kpi_cells=kpi_cells, service=service, names=names, harness=harness,
-                            hour=_hour(timestamp))
+                            hour=_hour(timestamp), memory=memory,
+                            memory_window_h=float(params["memory_window_h"]))
         out = evaluate(spec, state, params)
         # The exceptions (plan step 7, $agentic): a step where one holds goes to the Planner agent
         exceptions = evaluate_exceptions(spec, state, params)
@@ -302,10 +312,19 @@ def assemble(
         # Operations layer (agent/ops.py): what may happen this step
         shaped = None
         if ops is not None:
+            # memory (plan step 11): a sector whose deep sleeps warmed up late on past days sleeps light
+            # when the sleep would run into those hours
+            past = (memory or {}).get("sectors") or {}
+            ops.late_hours = {c: list(past[names[c]]["late_wakes"]) for c in cell_ids
+                              if state.cells[c].get("cell.past_late_wakes", 0) >= params["max_past_late_wakes"]
+                              and (names or {}).get(c) in past}
+            ops.late_window_h = float(params["memory_window_h"])
             shaped = ops.shape(cell_ids=cell_ids, raw_sleep=sleep_candidates, raw_wake=wake_candidates,
                                surge_step=ctx.get("traffic_forecast", {}).get("surge_step"),
                                utilization=current_utilization, sleeping=state.sleeping,
-                               surge_ratio=policy.surge_ratio, n12_prb=n12_prb)
+                               surge_ratio=policy.surge_ratio, n12_prb=n12_prb,
+                               due_now={c for rid, cells in out.exits.items() if rid not in FORECAST_EXITS
+                                        for c in cells})
             sleep_candidates = shaped.sleep
             wake_candidates = shaped.wake
             ctx["sleep_candidates"] = sleep_candidates

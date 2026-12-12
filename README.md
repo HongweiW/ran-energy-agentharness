@@ -162,6 +162,15 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
    python -m tools.ves raise --spool output/fm/ves.jsonl --cell gNB02/N1/C2 --condition "RU temperature high"
    USE_MOCK_RSG=1 python experiments/full_harness_vtzcycle.py --intent "5 Mbps" \
        --sources policies/sources/ves_alarms.yaml
+   # Memory across days (agent/memory.py): each run reads its network's last days and is
+   # added as the newest; a sector rolled back twice around an hour is held and woken there
+   USE_MOCK_RSG=1 python experiments/full_harness_vtzcycle.py --intent "5 Mbps" \
+       --memory output/memory/mock.sqlite
+   python -m agent.memory show output/memory/mock.sqlite
+   python -m experiments.memory_days                      # day sequences with and without memory
+   # A policy change ships with its replay report: recorded days through the policy folder,
+   # open loop (sleeps given up, new sleeps near trouble); `check` refuses the folder without it
+   python -m agent.energy_policy shadow output/<run> ... --write
    ```
 
 ### Local
@@ -220,7 +229,7 @@ The system is a fixed-pipeline tool-augmented agent harness. On each decision cy
 |---|---|
 | `generators/` | Synthetic dataset generators — run once to produce `data/synthetic/` |
 | `tools/` | Runtime tool API modules (historical KPI, forecast, faults, interference, pricing) |
-| `policies/` | `energy/`: the energy-saving policy in one place: rules, parameters, inputs, levers, objective ([`policies/energy/README.md`](policies/energy/README.md); `python -m agent.energy_policy check / show / replay`). Also tuned threshold files (`tuned*.yaml`) and run-level override files |
+| `policies/` | `energy/`: the energy-saving policy in one place: rules, parameters, inputs, levers, objective ([`policies/energy/README.md`](policies/energy/README.md); `python -m agent.energy_policy check / show / replay / shadow`). Also tuned threshold files (`tuned*.yaml`) and run-level override files |
 | `mock_rsg/` | Mock VIAVI RSG for tuning and tests; `viavi_calibration.json` fits it to logged VIAVI runs (`python -m mock_rsg.calibrate`) |
 | `data/catalog_policy.yaml` | Reviewed catalog fields (certified, safety-critical, decision use, role and column mapping), merged into the generated catalog |
 | `agent/` | Agent harness: context assembler, planner, validator, orchestration; the policy engine (`energy_policy/`, with the action form and menu in `actions.py`), the LLM prompts as files (`prompts/`) and the reply schemas they ask for (`replies.py`); data catalog, discovery and role readers (`roles.py`) |

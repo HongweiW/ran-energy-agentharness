@@ -24,6 +24,8 @@ Not replayed: certified datasets chosen by discovery (their bindings are not
 in the log); steps whose guidance named one are reported as not comparable.
 A live source (plan step 10: the VES alarm feed) is not asked again: what it
 returned at each step is in the log (`sources`) and is read back from there.
+Nor is the memory store (plan step 11): the record the run read when it
+started is in run_config.json (`memory`).
 
 Must run with the run's environment (data folder, traffic profile, backend)
 set before the tools are imported; __main__ does that by starting this in a
@@ -88,9 +90,12 @@ def _logged(tb: dict, key: str) -> Any:
     return v
 
 
-def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, verbose_steps: int = 5) -> dict:
+def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, verbose_steps: int = 5,
+           capture: bool = False) -> dict:
     """Replay one run. policy: a Policy (None: the run's own); ops: an OpsConfig,
-    None for no ops layer, or "recorded" for the run's own. Returns the report dict."""
+    None for no ops layer, or "recorded" for the run's own. Returns the report dict;
+    with capture, also each compared step's sleeps and wakes, logged and replayed
+    (per_step, for agent/energy_policy/shadow.py)."""
     from agent.context import assemble
     from agent.energy_policy import default_spec
     from agent.energy_policy.state import alarmed_asleep, full_carrier_load
@@ -112,6 +117,10 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
         if intents.scoped():
             own_policy = _replace(own_policy, per_cell=True)
             policy = _replace(policy, per_cell=True) if policy is not None else None
+    if cfg.get("memory"):                # a memory store (plan step 11) switches its rules on, as the harness
+        from dataclasses import replace as _replace
+        own_policy = _replace(own_policy, memory=True)
+        policy = _replace(policy, memory=True) if policy is not None else None
     policy = for_backend(policy or own_policy)
     ops_cfg = own_ops if ops == "recorded" else ops
     spec = spec or default_spec()
@@ -125,10 +134,12 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
     diffs: dict[str, int] = {k: 0 for k in (*FIELDS, "guidance_text")}
     totals = {k: [0, 0] for k in ("sleep_candidates", "wake_candidates", "ops_held")}   # logged, replayed
     examples: list[dict] = []
+    per_step: list[dict] = []
     compared = skipped = 0
     rolled_before: set[int] = set()      # the harness's record for the exceptions ($agentic), from the log
     precheck_last = 0
     alarms_asleep: set[int] = set()
+    memory = (cfg.get("memory") or {}).get("record")     # what the run read from the memory store (step 11)
     for r in rows:
         pre = r.get("pre_kpis") or {}
         per_site = pre.get("per_site") or {}
@@ -168,7 +179,7 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
                              current_throughput_mbps=pre.get("avg_throughput_mbps"), intent_mbps=intent,
                              policy=policy, bindings=None, ops=layer, n12_prb=n12, spec=spec,
                              kpi_cells=kpi_cells, forecaster=forecaster, names=dict(enumerate(keys)),
-                             harness=record, sources=recorded)
+                             harness=record, sources=recorded, memory=memory)
         alarms_asleep = alarmed_asleep(ctx.get("alarm_fault") or {}, sleeping)
         tb_log, tb_new = r.get("tool_blocks") or {}, ctx.get("tool_blocks") or {}
         if tb_log.get("role_blocked"):
@@ -189,6 +200,11 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
             for k in totals:
                 totals[k][0] += len(_logged(tb_log, k) or [])
                 totals[k][1] += len(_logged(tb_new, k) or [])
+            if capture:
+                per_step.append({"iteration": r["iteration"], **{
+                    f"{side}_{k}": sorted(_logged(tb, k) or []) for side, tb in (("logged", tb_log),
+                                                                                 ("replayed", tb_new))
+                    for k in ("sleep_candidates", "wake_candidates", "required_wake")}})
             if step_diff and len(examples) < verbose_steps:
                 examples.append({"iteration": r["iteration"], "timestamp": r["timestamp"], **step_diff})
         if layer:
@@ -211,6 +227,7 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
         "steps_differing": diffs,
         "cell_steps": {k: {"logged": v[0], "replayed": v[1]} for k, v in totals.items()},
         "examples": examples,
+        **({"per_step": per_step} if capture else {}),
     }
 
 

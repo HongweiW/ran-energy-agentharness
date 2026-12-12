@@ -15,6 +15,15 @@ python -m agent.energy_policy replay  RUN [RUN ...] [--policy FILE] [--set name=
     (agent/energy_policy/replay.py). Without --policy/--set/--ops: the run's
     own policy, and every step should match.
 
+python -m agent.energy_policy shadow  RUN [RUN ...] | --memory DB [--days N]
+                                      [--policy FILE] [--set name=value ...] [--write]
+    Shadow replay before a policy change ships (agent/energy_policy/shadow.py,
+    plan step 11): what the policy folder as it is now would have decided on
+    recorded days, against what they did: sleeps given up (their energy,
+    rollbacks and breaches), new sleeps (near trouble in the log), wakes.
+    --write keeps the report in policies/energy/replay_report.json and
+    REPLAY_REPORT.md; `check` refuses policy files without their report.
+
 python -m agent.energy_policy learn   RUN [RUN ...] [--min-events N] [--out FILE]
     Propose per-sector overrides (policies/energy/overrides/, plan step 6)
     from recorded runs: a sector that was rolled back, woken late or had a
@@ -74,6 +83,11 @@ def check(dir_: str | None) -> list[str]:
                 load_policy(path)
         except ValueError as e:
             problems.append(f"{path.relative_to(PROJECT_ROOT)}: {e}")
+    if dir_ is None or Path(dir_).resolve() == POLICY_DIR.resolve():    # the shipped folder: its replay report
+        from agent.energy_policy.shadow import check_report
+        problem = check_report(spec.folder, spec.hash())
+        if problem:
+            problems.append(problem)
     return problems
 
 
@@ -214,7 +228,7 @@ def _replay_child(args) -> None:
             if base is None:
                 raise SystemExit("--set of an ops value needs a run or --ops with the ops layer")
             ops = replace(base, **ops_sets)
-    rep = replay(run, policy=policy, ops=ops)
+    rep = replay(run, policy=policy, ops=ops, capture=bool(getattr(args, "capture", False)))
     print("@@REPORT@@" + json.dumps(rep, default=str))
 
 
@@ -252,6 +266,55 @@ def _replay(args) -> int:
     return 1 if bad else 0
 
 
+def _shadow(args) -> int:
+    from agent.energy_policy.replay import env_for_run
+    from agent.energy_policy.shadow import report, shadow_day, to_markdown, write
+    runs = list(args.runs)
+    if args.memory:
+        from agent.memory import Memory
+        from agent.policy import DEFAULT_POLICY
+        mem = Memory(args.memory)
+        days = args.days or int(DEFAULT_POLICY.memory_days)
+        for net in mem.networks():
+            runs += [r[0] for r in mem.db.execute(
+                "SELECT run FROM runs WHERE network = ? ORDER BY seq DESC LIMIT ?", (net, days))]
+        mem.close()
+    if not runs:
+        print("no days to replay: give runs or --memory")
+        return 1
+    if args.write and (args.policy or args.set):
+        print("--write keeps the report of the policy folder itself: drop --policy / --set")
+        return 1
+    days, bad = [], 0
+    for run in runs:
+        cfg_path = Path(run) / "run_config.json"
+        if not cfg_path.exists():
+            print(f"{run}: no run_config.json, skipped")
+            bad += 1
+            continue
+        env = {**os.environ, **env_for_run(json.loads(cfg_path.read_text())), "ENERGY_REPLAY_CHILD": "1"}
+        cmd = [sys.executable, "-m", "agent.energy_policy", "replay", str(run), "--capture",
+               *(["--policy", args.policy] if args.policy else []),
+               *[x for s in (args.set or []) for x in ("--set", s)]]
+        p = subprocess.run(cmd, env=env, cwd=PROJECT_ROOT, capture_output=True, text=True)
+        line = next((ln for ln in p.stdout.splitlines() if ln.startswith("@@REPORT@@")), None)
+        if p.returncode or line is None:
+            print(f"{run}: replay failed\n{p.stderr[-2000:]}")
+            bad += 1
+            continue
+        days.append(shadow_day(run, json.loads(line[len("@@REPORT@@"):])))
+    spec = load_spec()
+    rep = report(days, spec.hash())
+    print(to_markdown(rep))
+    if args.write:
+        if bad:
+            print("not written: some days could not be replayed")
+            return 1
+        write(rep, spec.folder)
+        print(f"wrote {spec.folder / 'replay_report.json'} and REPLAY_REPORT.md")
+    return 1 if bad else 0
+
+
 def learn(runs: list[str], min_events: int = 2) -> dict | None:
     """The override `learn` proposes for these runs, or None when no sector qualifies."""
     from agent.policy import DEFAULT_POLICY
@@ -263,7 +326,8 @@ def learn(runs: list[str], min_events: int = 2) -> dict | None:
             o = r.get("ops") or {}
             found = [("rollback", c) for c in (o.get("rollback") or {})]
             found += [("late_wake", c) for c in o.get("late_wakes") or []]
-            found += [("precheck", a.get("cell_id")) for a in o.get("precheck_rejected") or []]
+            found += [("precheck", a.get("cell_id") if isinstance(a, dict) else a)     # logged as cell ids
+                      for a in o.get("precheck_rejected") or []]
             if len({int(c) for _, c in found}) > len(names) / 2:
                 continue                    # most of the network at once: the network's problem, not a sector's
             for kind, c in found:
@@ -299,6 +363,16 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--set", action="append", help="name=value: override one parameter (repeatable)")
     r.add_argument("--ops", default="recorded", help="recorded (default), none, or an ops file")
     r.add_argument("--json", default=None, help="write the reports to this file")
+    r.add_argument("--capture", action="store_true", help=argparse.SUPPRESS)
+    sh = sub.add_parser("shadow", help="replay recorded days through the policy before it ships")
+    sh.add_argument("runs", nargs="*")
+    sh.add_argument("--memory", default=None, help="take the days from this memory store (agent/memory.py)")
+    sh.add_argument("--days", type=int, default=None, help="with --memory: the last N days per network "
+                                                           "(default $memory_days)")
+    sh.add_argument("--policy", default=None, help="a what-if: this policy file (not written)")
+    sh.add_argument("--set", action="append", help="a what-if: name=value (not written)")
+    sh.add_argument("--write", action="store_true",
+                    help="keep the report in the policy folder (replay_report.json, REPLAY_REPORT.md)")
     lr = sub.add_parser("learn", help="propose per-sector overrides from recorded runs")
     lr.add_argument("runs", nargs="+")
     lr.add_argument("--min-events", type=int, default=2)
@@ -336,6 +410,8 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.out).write_text(text)
         return 0
 
+    if args.cmd == "shadow":
+        return _shadow(args)
     if args.cmd == "learn":
         proposal = learn(args.runs, args.min_events)
         if proposal is None:

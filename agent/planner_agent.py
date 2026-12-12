@@ -15,7 +15,8 @@ answers:
                             slowest sector, and the actions the menu refuses
   get_forecast(cell_id)     the network forecast and the cell's own, with the forecast's recent error
   get_history(cell_id)      the cell's last steps: what was done to it, what was refused and by which rule,
-                            rollbacks, its sector's throughput
+                            rollbacks, its sector's throughput; with a memory store, its past days too
+                            (rollbacks by time of day, late wakes, pre-check refusals, breaches)
   get_neighbours(cell_id)   the cells on the same site and the coverage cell's load
   escalate(reason)          hand the step to the NOC: no new sleeps or cuts, the harness's wakes still go
   hold(reason)              no new sleeps or cuts this step, the harness's wakes still go; no NOC page
@@ -86,6 +87,7 @@ class AgentTools:
     intent_mbps: float = 0.0
     ops: Any = None                             # agent/ops.OpsLayer, for depth and quarantine
     forecaster: Any = None                      # tools/traffic_prediction.CellForecaster
+    memory: dict | None = None                  # the sectors' past days (agent/memory.py, plan step 11)
 
     # ── the tools ────────────────────────────────────────────────────────────
     def get_cell_state(self, cell_id: int) -> dict:
@@ -163,7 +165,13 @@ class AgentTools:
                          "rolled_back": str(cell_id) in rb,
                          "sector_mbps": _round(site.get("avg_qos")) if site else None,
                          "network_mbps": _round((r.pre_kpis or {}).get("avg_throughput_mbps"))})
-        return {"cell_id": cell_id, "steps": rows}
+        out = {"cell_id": cell_id, "steps": rows}
+        if self.memory is not None:              # plan step 11: the sector's last days, from the store
+            past = (self.memory.get("sectors") or {}).get(sector) or {}
+            out["past_days"] = {"days": self.memory.get("days", 0), **{
+                k: past.get(k) for k in ("sleeps", "rollbacks", "late_wakes", "precheck", "breach_steps",
+                                         "twin_err")}}
+        return out
 
     def get_neighbours(self, cell_id: int) -> dict:
         name = self.names.get(cell_id)

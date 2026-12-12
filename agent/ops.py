@@ -209,6 +209,11 @@ class OpsLayer:
     # rejects the area's new sleeps and cuts. A sector is also held to the stricter of its floors and
     # intent × sector_qos_floor on its own.
     floor_groups: list = field(default_factory=list)
+    # memory (plan step 11, agent/memory.py): {cell: times of day its deep sleeps warmed up late on past
+    # days} for the cells with $max_past_late_wakes of them, set by agent/context.assemble each step. A sleep
+    # expected to last into one of those hours (within late_window_h) is light.
+    late_hours: dict = field(default_factory=dict)
+    late_window_h: float = 1.0
 
     def __post_init__(self) -> None:
         self.model = self.cfg.power_model()
@@ -216,6 +221,16 @@ class OpsLayer:
     # ── helpers ──────────────────────────────────────────────────────────────
     def _site(self, cid: int) -> str:
         return self.site_keys[cid].split("/")[0] if cid < len(self.site_keys) else str(cid)
+
+    def _late_ahead(self, c: int, steps: int | None) -> bool:
+        """Memory: would a sleep of c starting now, expected to last `steps`, run into an hour its deep
+        sleep warmed up late on past days?"""
+        hours = self.late_hours.get(c)
+        if not hours or self.timestamp is None:
+            return False
+        now = self.timestamp.hour + self.timestamp.minute / 60
+        span = max(steps or 0, 1) * STEP_MINUTES / 60 + self.late_window_h
+        return any((t - now) % 24 <= span for t in hours)
 
     def _sector(self, cid: int) -> str:
         return self.site_keys[cid] if cid < len(self.site_keys) else str(cid)
@@ -341,8 +356,12 @@ class OpsLayer:
 
     def shape(self, cell_ids: list[int], raw_sleep: list[int], raw_wake: list[int],
               surge_step: int | None, utilization: dict[int, float], sleeping: set[int],
-              surge_ratio: float, n12_prb: dict[int, float] | None = None) -> Shaped:
-        """Turn the harness's raw candidates into what may happen this step."""
+              surge_ratio: float, n12_prb: dict[int, float] | None = None,
+              due_now: set[int] | None = None) -> Shaped:
+        """Turn the harness's raw candidates into what may happen this step. due_now: the planned wakes
+        that do not come from the forecast (a coverage cell over its limit, a sector under its floor, a
+        rollback hour on past days): the staggered schedule knows only the forecast's deadlines, and
+        these go at once."""
         cfg = self.cfg
         raw = set(raw_sleep)
         for c in cell_ids:
@@ -408,7 +427,9 @@ class OpsLayer:
             self._late = {c for c in now if dl[c] < 0}     # due before its warm-up could end
             deferred = sorted(c for c in order[need:] if dl[c] < self.cfg.forecast_horizon_steps)  \
                 if need else []
-            wake = sorted(now)
+            reactive = {c for c in (due_now or ()) if c in raw_wake and c in asleep}
+            wake = sorted(set(now) | reactive)
+            deferred = [c for c in deferred if c not in reactive]
 
         # Hold new sleeps while a wake ramp runs, or when they would end inside the dwell. Per cell:
         # the ramp holds the sites it wakes cells at, and each cell's own sleep end counts
@@ -437,6 +458,7 @@ class OpsLayer:
 
         depth: dict[int, str] = {}
         expected = None
+        mem_light: set[int] = set()       # deep allowed, light by memory
         if cfg.energy_aware and ok and fc:
             expected = end_now - 1
             light_only = replace(self.model, deep_wake_lead_steps=10 ** 6)
@@ -450,6 +472,9 @@ class OpsLayer:
                     d, _ = choose_depth(self.model, self._sleep_end(p90, path(c)[0], sr(c)) - 1,
                                         cfg.min_net_saving_kwh)
                     d = d if d == "deep" else None
+                    if d and self._late_ahead(c, exp_c):        # memory: it warmed up late at those hours
+                        mem_light.add(c)
+                        d = None
                 if d is None:
                     d, savings = choose_depth(light_only, exp_c, cfg.min_net_saving_kwh)
                 if d is None:
@@ -472,6 +497,19 @@ class OpsLayer:
                 ok = []
             else:
                 depth = {c: d for c in ok}
+                late = {c for c in ok if self._late_ahead(c, expected)} if d == "deep" else set()
+                if late:                                          # memory: these sleep light, if worth it
+                    dl, sl = choose_depth(replace(self.model, deep_wake_lead_steps=10 ** 6), expected,
+                                          cfg.min_net_saving_kwh)
+                    mem_light |= late
+                    for c in sorted(late):
+                        if dl is None:
+                            hold(c, "depth.not_worth", f"not worth it light (deep warmed up late here on past "
+                                                       f"days): saves {max(sl.values()):.3f} kWh")
+                            ok.remove(c)
+                            del depth[c]
+                        else:
+                            depth[c] = dl
 
         if cfg.change_control and ok:
             per_site: dict[str, int] = {}
@@ -488,6 +526,9 @@ class OpsLayer:
             ok = sorted(chosen)
             depth = {c: depth[c] for c in ok if c in depth}
 
+        light = sorted(c for c in mem_light if depth.get(c) == "light")
+        if light:
+            self._record["memory_light"] = light      # deep would have been allowed: light by memory
         self.shaped = Shaped(sleep=sorted(ok), wake=wake, forced_wake=forced, held=held,
                              wake_deferred=deferred, depth=depth, expected_steps=expected,
                              held_rule=held_rule, forced_rule=forced_rule)

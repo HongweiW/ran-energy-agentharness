@@ -42,6 +42,8 @@ COMPUTED = frozenset({
     "net.faults_on_sleeping", "net.new_faults_on_sleeping",
     # freshness (plan step 10): how old the alarm feed and each sector's measurement are
     "net.alarm_age_s", "cell.pm_age_s",
+    # memory across days (plan step 11): the sector's past days, from the store (agent/memory.py)
+    "cell.past_rollbacks", "cell.past_late_wakes", "cell.past_twin_err",
 })
 MAJOR_ALARMS = frozenset({"high", "critical"})     # severities that need a person on a sleeping cell
 
@@ -111,14 +113,18 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
                 role_blocked: dict[str, list[int]] | None, throughput_mbps: float | None,
                 intent_mbps: float | None, kpi_cells: dict[int, dict] | None = None,
                 names: dict[int, str] | None = None, harness: dict | None = None, hour: float | None = None,
-                service: dict[int, dict] | None = None) -> State:
+                service: dict[int, dict] | None = None, memory: dict | None = None,
+                memory_window_h: float = 1.0) -> State:
     """The step's inputs. tool_data holds the answers of the enabled tools under
     their names (alarm_fault, interference, traffic_forecast, energy_pricing),
     as agent/context.assemble stores them in its context dict. role_blocked is
     None when the run has no certified datasets, else {dataset: active cells}.
     kpi_cells is the measurement per cell ({cell: per_site entry}): an input
     its backend does not report (no n1_ues key ...) is unavailable. service
-    is the service-mix row per cell, None when the run does not read it."""
+    is the service-mix row per cell, None when the run does not read it. memory is the
+    record the run read from the memory store when it started (agent/memory.Memory.record,
+    plan step 11), None without a store; the rollbacks count within memory_window_h of hour."""
+    from agent.memory import near      # here: `python -m agent.memory` imports the package first
     asleep = set(sleeping or [])
     on = set(enabled_tools or ())
     missing = {n: d["missing"] for n, d in spec.inputs.items() if "missing" in d}
@@ -147,6 +153,13 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
             put(d, name, k.get(key), k.get(key) is not None)
         put(d, "cell.throughput_mbps", k.get("avg_qos"), bool(k.get("ue_reports")))
         put(d, "cell.pm_age_s", pm_age(k), "n12_pm_age_s" in k or "n1_pm_age_s" in k)
+        name = (names or {}).get(c)
+        past = ((memory or {}).get("sectors") or {}).get(name) or {} if name else {}
+        known = memory is not None and name is not None
+        put(d, "cell.past_rollbacks", near(past.get("rollbacks") or [], hour or 0.0, memory_window_h),
+            known and hour is not None)
+        put(d, "cell.past_late_wakes", len(past.get("late_wakes") or []), known)
+        put(d, "cell.past_twin_err", past.get("twin_err"), known and past.get("twin_err") is not None)
         cf = cell_fc.get(c)
         put(d, "cell.surge_imminent", bool(cf and cf.get("surge_step") is not None), cf is not None)
         put(d, "cell.surge_step", (cf or {}).get("surge_step"), cf is not None)

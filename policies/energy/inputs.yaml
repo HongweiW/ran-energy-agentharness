@@ -16,6 +16,9 @@
 #              backend lacks, not a measurement that failed, so not logged as skipped
 #   harness    the harness's own record of the run so far: rollbacks, last step's
 #              pre-check, the forecast's confidence (plan step 7)
+#   memory     the sector's past days, read from the memory store when the run starts
+#              (agent/memory.py, --memory; plan step 11). Without a store unavailable,
+#              and not logged as skipped
 # When the source is off or has no value for a cell, the input takes
 # `missing` if one is given. Otherwise it is unavailable, and a rule that
 # needs it does not fire. That is how disabling a tool switches its rules off.
@@ -157,6 +160,26 @@ inputs:
       How old the sector's measurement is (plan step 10): the older of its coverage cell's newest report and,
       while awake, its capacity cell's. Where the backend timestamps its reports (oCUDU); elsewhere unavailable.
       A cell that should report and did not is infinitely old, not idle.
+  cell.past_rollbacks:
+    type: int
+    unit: rollbacks
+    source: memory
+    doc: >-
+      Rollbacks of the sector on its network's last $memory_days days (agent/memory.py) whose time of day is
+      within $memory_window_h of this step's. Steps where most of the network was rolled back at once are not
+      counted against a sector.
+  cell.past_late_wakes:
+    type: int
+    unit: wakes
+    source: memory
+    doc: Deep sleeps of the sector that did not warm up in time, on the last $memory_days days.
+  cell.past_twin_err:
+    type: float
+    unit: "% PRB"
+    source: memory
+    doc: >-
+      The twin's mean error on the sector's N1 PRB (|Sim 1 - measured|) on the last $memory_days days, on the
+      steps where Sim 2 applied what Sim 1 predicted. oCUDU; unavailable where no day logged one.
   net.intent_mbps:
     type: float
     unit: Mbit/s
