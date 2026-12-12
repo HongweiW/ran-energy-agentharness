@@ -104,6 +104,17 @@ population:
   home_zones: {residential: 0.75, downtown: 0.15, background: 0.10}
   work_zones: {office: 0.5, downtown: 0.35, campus: 0.15}
 
+# Days that differ (plan step 4): a day key is "reference" (one fixed weekday, for reproducible runs) or a date
+# (GEO_TWIN_DAY=auto|YYYY-MM-DD): Saturdays and Sundays follow weekend schedules, every dated day has its own
+# level of data activity (log-normal around 1) and people, and events put a crowd in a zone.
+calendar:
+  day_level_sigma: 0.08        # spread of a dated day's data activity
+  weekend_inbound_share: 0.25  # people who work here and live outside who still come on a weekend (as visitors)
+  events:
+    # a home match every other Saturday evening (ISO weeks with this parity), and on any date listed
+    - {name: match, zone: stadium, weekday: 5, week_parity: 0, dates: [], start_h: 18.5, end_h: 21.25,
+       attendance: 450, active_share: 0.35}
+
 devices:                     # share of people, receive antennas, layers it can use
   - {name: phone_2rx, share: 0.75, rx: 2, bands: [N1, N12]}
   - {name: phone_1rx, share: 0.20, rx: 1, bands: [N1, N12]}

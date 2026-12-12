@@ -947,6 +947,7 @@ def save_run_config(run_dir: Path, config: dict) -> None:
         if config["radio_model"] == "geo":
             from geo_twin.layout import load as load_world
             config.setdefault("geo_world", load_world().path)
+            config.setdefault("geo_day", os.getenv("GEO_TWIN_DAY", "").strip() or "reference")
     config.setdefault("data_dir", os.getenv("HARNESS_DATA_DIR", "").strip() or "data/synthetic")
     from tools.traffic_profile import active_name
     config.setdefault("traffic_profile", active_name())

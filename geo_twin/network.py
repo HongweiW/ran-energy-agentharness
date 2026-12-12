@@ -108,7 +108,7 @@ def connected_users(world: World, maps: RadioMaps, day: Day, t_h: float, ratio: 
     prop = svc.get("propensity", {})
     busy, mark = day.sessions(t_h)
     w = np.array([prop.get(p, 1.0) for p in PLACES])[st.place] * (st.present & busy)
-    target = svc["data"]["active_at_ratio_1"] * ratio
+    target = svc["data"]["active_at_ratio_1"] * ratio * day.level
     # a busy person is an active data user when its session's mark is under q x its propensity there, q set so
     # that the expected count is the level's target: a session stays active from step to step at one level
     q = target / max(w.sum(), 1e-9)
@@ -120,6 +120,8 @@ def connected_users(world: World, maps: RadioMaps, day: Day, t_h: float, ratio: 
             break
         q += short / free
     data = st.present & busy & (mark < np.minimum(1.0, q * w))
+    if day.events:                                      # a crowd at an event: its users come on top (plan step 4)
+        data |= day.event_users(t_h, st.place, st.present)
     rest = st.present & ~data
     n_rest = max(int(rest.sum()), 1)
     voice = rest & (u_voice < svc["voice"]["per_data_user"] * target / n_rest)
@@ -308,6 +310,8 @@ def evaluate(world: World, maps: RadioMaps, users: Users, t_h: float, sleeping: 
             "RRC.ConnMean": float(mine.sum()),
             "RRU.PrbTotUl": round(float(min(100.0, 100.0 * ul_need[mine].sum())), 1) if awake[c] else 0.0,
             "DRB.MeanActiveUeDl": float((mine & (users.service == DATA)).sum()),
+            "Geo.VoiceUes": float((mine & (users.service == VOICE)).sum()),
+            "Geo.No700Share": round(float((~users.has_700[mine]).mean()), 3) if mine.any() else np.nan,
             "Geo.CqiMean": round(float(cq.mean()), 2) if len(cq) else np.nan,
             "Geo.CqiLowShare": round(float((cq <= 6).mean()), 3) if len(cq) else np.nan,
             "Geo.SinrMean": round(float(sinr[mine].mean()), 2) if mine.any() else np.nan,
@@ -354,7 +358,7 @@ def evaluate(world: World, maps: RadioMaps, users: Users, t_h: float, sleeping: 
 
 
 GAUGES = ("RRU.PrbTotDl", "RRC.ConnMean", "RRU.PrbTotUl", "DRB.MeanActiveUeDl", "Geo.CqiMean", "Geo.CqiLowShare",
-          "Geo.SinrMean", "Geo.Uncovered")
+          "Geo.SinrMean", "Geo.Uncovered", "Geo.VoiceUes", "Geo.No700Share")
 EVENTS = ("Geo.HoOut", "Geo.HoIn", "Geo.HoFail", "Geo.Rlf")
 SUMMARY_EVENTS = ("handovers", "forced_handovers", "ho_failures", "rlf")
 

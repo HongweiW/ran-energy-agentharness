@@ -15,6 +15,10 @@ Memory between steps (plan step 2): the commands a simulation receives first, wi
 that state at the previous step's last snapshot (at that time's traffic level) and uses who was on which
 cell then for hysteresis and for the handover and link-failure counters of this step.
 
+Which day (plan step 4): GEO_TWIN_DAY unset or "reference" -> the one reference weekday, every run the
+same; "auto" -> the date of each step's time (the harness's days start today); "YYYY-MM-DD" -> that date
+for the run's first day and the dates after it for the next days of a multi-day run.
+
 A step's report (plan step 3b) covers the 15 minutes from its time: network.report at report_samples
 snapshots (0, 5 and 10 minutes in), averaged as a network's counters over a period.
 """
@@ -59,17 +63,32 @@ def load_calibration(world: layout.World) -> dict | None:
 class Twin:
     """The world, its coverage maps, its days and the fitted spectral-efficiency scale."""
 
-    def __init__(self, world_path: str | None = None) -> None:
-        """Load the world and its maps (computed once per process) and the calibration."""
+    def __init__(self, world_path: str | None = None, day: str | None = None) -> None:
+        """Load the world and its maps (computed once per process) and the calibration. day: as GEO_TWIN_DAY
+        (None: read GEO_TWIN_DAY)."""
         self.world = layout.load(world_path)
         self.maps = radio.maps_for(self.world)
         self.calibration = load_calibration(self.world)
         self.se_scale = float(self.calibration["se_scale"] if self.calibration else self.world.radio["se_scale"])
         self._prev_cache: dict[tuple, dict] = {}
+        mode = (os.getenv("GEO_TWIN_DAY", "") if day is None else day).strip().lower() or "reference"
+        if mode not in ("reference", "auto"):
+            try:
+                mode = pd.Timestamp(mode).strftime("%Y-%m-%d")
+            except ValueError:
+                raise ValueError(f"GEO_TWIN_DAY={mode!r}: reference, auto or a date YYYY-MM-DD") from None
+        self.day_mode = mode
+        self._first_day = pd.Timestamp.now().normalize()       # the harness's first day (experiments/common)
 
     def day_key(self, ts: pd.Timestamp | None) -> str:
-        """Which day's people to use: one reference weekday (plan step 4 adds dated days)."""
-        return "reference"
+        """Which day's people to use at ts: the reference weekday, the date of ts, or the given first date
+        plus the days since the harness's first day."""
+        if self.day_mode == "reference" or ts is None:
+            return "reference"
+        ts = pd.Timestamp(ts)
+        if self.day_mode == "auto":
+            return ts.strftime("%Y-%m-%d")
+        return (pd.Timestamp(self.day_mode) + (ts.normalize() - self._first_day)).strftime("%Y-%m-%d")
 
     def evaluate(self, ts: pd.Timestamp | None, ratio: float, sleeping: set[str],
                  caps: dict[str, float] | None = None, multipliers: dict[int, float] | None = None,
@@ -183,7 +202,9 @@ class GeoSimulation:
         draws: position (m), CQI, throughput and whether they have service, as parallel lists."""
         res = self._evaluated()
         ue = res.ue
-        return {"geo": dict(res.summary, se_scale=round(self._twin.se_scale, 3), ues={
+        day = people.day_for(self._twin.world, self._twin.day_key(self._ts))
+        return {"geo": dict(res.summary, se_scale=round(self._twin.se_scale, 3), day=day.key, daytype=day.daytype,
+                            day_level=day.level, events=[e["name"] for e in day.events], ues={
             "x": ue["Geo.X"].round().astype(int).tolist(),
             "y": ue["Geo.Y"].round().astype(int).tolist(),
             "cqi": ue["Geo.CQI"].astype(int).tolist(),

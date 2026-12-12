@@ -1,5 +1,5 @@
 {
-  "se_scale": 1.675,
+  "se_scale": 1.673,
   "world_file": "world.yaml",
   "viavi_file": "viavi_calibration.json",
   "levels": {
@@ -9,19 +9,19 @@
     },
     "0.5": {
       "viavi_mbps": 6.893,
-      "twin_mbps": 6.984
+      "twin_mbps": 6.98
     },
     "1": {
       "viavi_mbps": 5.744,
-      "twin_mbps": 5.233
+      "twin_mbps": 5.235
     },
     "1.5": {
       "viavi_mbps": 4.372,
-      "twin_mbps": 4.39
+      "twin_mbps": 4.387
     },
     "2": {
       "viavi_mbps": 3.564,
-      "twin_mbps": 3.948
+      "twin_mbps": 3.945
     }
   },
   "sleeping_sets": {
@@ -73,184 +73,184 @@
       {
         "asleep": 7,
         "viavi_mbps": 6.776,
-        "twin_mbps": 6.684,
+        "twin_mbps": 6.682,
         "viavi_drop": 0.117,
-        "twin_drop": 0.3
+        "twin_drop": 0.298
       },
       {
         "asleep": 9,
         "viavi_mbps": 6.579,
-        "twin_mbps": 6.762,
+        "twin_mbps": 6.76,
         "viavi_drop": 0.314,
-        "twin_drop": 0.222
+        "twin_drop": 0.22
       },
       {
         "asleep": 11,
         "viavi_mbps": 6.456,
-        "twin_mbps": 6.675,
+        "twin_mbps": 6.673,
         "viavi_drop": 0.437,
-        "twin_drop": 0.309
+        "twin_drop": 0.307
       },
       {
         "asleep": 13,
         "viavi_mbps": 6.46,
-        "twin_mbps": 6.448,
+        "twin_mbps": 6.446,
         "viavi_drop": 0.433,
-        "twin_drop": 0.536
+        "twin_drop": 0.534
       },
       {
         "asleep": 18,
         "viavi_mbps": 6.129,
-        "twin_mbps": 6.084,
+        "twin_mbps": 6.081,
         "viavi_drop": 0.764,
-        "twin_drop": 0.9
+        "twin_drop": 0.899
       },
       {
         "asleep": 20,
         "viavi_mbps": 6.042,
-        "twin_mbps": 5.773,
+        "twin_mbps": 5.771,
         "viavi_drop": 0.851,
-        "twin_drop": 1.211
+        "twin_drop": 1.209
       }
     ],
     "1": [
       {
         "asleep": 4,
         "viavi_mbps": 5.563,
-        "twin_mbps": 5.121,
+        "twin_mbps": 5.122,
         "viavi_drop": 0.181,
-        "twin_drop": 0.112
+        "twin_drop": 0.113
       },
       {
         "asleep": 6,
         "viavi_mbps": 5.613,
-        "twin_mbps": 5.062,
+        "twin_mbps": 5.061,
         "viavi_drop": 0.131,
-        "twin_drop": 0.171
+        "twin_drop": 0.174
       },
       {
         "asleep": 10,
         "viavi_mbps": 5.401,
-        "twin_mbps": 5.025,
+        "twin_mbps": 5.024,
         "viavi_drop": 0.343,
-        "twin_drop": 0.208
+        "twin_drop": 0.211
       },
       {
         "asleep": 11,
         "viavi_mbps": 5.419,
-        "twin_mbps": 5.151,
+        "twin_mbps": 5.149,
         "viavi_drop": 0.325,
-        "twin_drop": 0.082
+        "twin_drop": 0.086
       },
       {
         "asleep": 14,
         "viavi_mbps": 5.218,
-        "twin_mbps": 4.9,
+        "twin_mbps": 4.897,
         "viavi_drop": 0.526,
-        "twin_drop": 0.333
+        "twin_drop": 0.338
       },
       {
         "asleep": 18,
         "viavi_mbps": 4.894,
-        "twin_mbps": 4.139,
+        "twin_mbps": 4.137,
         "viavi_drop": 0.85,
-        "twin_drop": 1.094
+        "twin_drop": 1.098
       }
     ],
     "1.5": [
       {
         "asleep": 4,
         "viavi_mbps": 4.268,
-        "twin_mbps": 4.374,
+        "twin_mbps": 4.371,
         "viavi_drop": 0.104,
         "twin_drop": 0.016
       },
       {
         "asleep": 10,
         "viavi_mbps": 4.21,
-        "twin_mbps": 4.134,
+        "twin_mbps": 4.132,
         "viavi_drop": 0.162,
-        "twin_drop": 0.256
+        "twin_drop": 0.255
       },
       {
         "asleep": 17,
         "viavi_mbps": 3.752,
-        "twin_mbps": 3.308,
+        "twin_mbps": 3.306,
         "viavi_drop": 0.62,
-        "twin_drop": 1.082
+        "twin_drop": 1.081
       },
       {
         "asleep": 17,
         "viavi_mbps": 3.128,
-        "twin_mbps": 3.664,
+        "twin_mbps": 3.661,
         "viavi_drop": 1.244,
         "twin_drop": 0.726
       },
       {
         "asleep": 20,
         "viavi_mbps": 3.262,
-        "twin_mbps": 3.309,
+        "twin_mbps": 3.306,
         "viavi_drop": 1.11,
         "twin_drop": 1.081
       },
       {
         "asleep": 21,
         "viavi_mbps": 3.019,
-        "twin_mbps": 2.847,
+        "twin_mbps": 2.845,
         "viavi_drop": 1.353,
-        "twin_drop": 1.543
+        "twin_drop": 1.542
       }
     ],
     "2": [
       {
         "asleep": 2,
         "viavi_mbps": 3.519,
-        "twin_mbps": 3.889,
+        "twin_mbps": 3.89,
         "viavi_drop": 0.045,
-        "twin_drop": 0.059
+        "twin_drop": 0.055
       },
       {
         "asleep": 4,
         "viavi_mbps": 3.566,
-        "twin_mbps": 3.846,
+        "twin_mbps": 3.849,
         "viavi_drop": -0.002,
-        "twin_drop": 0.102
+        "twin_drop": 0.096
       },
       {
         "asleep": 9,
         "viavi_mbps": 3.304,
-        "twin_mbps": 3.788,
+        "twin_mbps": 3.782,
         "viavi_drop": 0.26,
-        "twin_drop": 0.16
+        "twin_drop": 0.163
       },
       {
         "asleep": 14,
         "viavi_mbps": 3.161,
-        "twin_mbps": 3.655,
+        "twin_mbps": 3.654,
         "viavi_drop": 0.403,
-        "twin_drop": 0.293
+        "twin_drop": 0.291
       },
       {
         "asleep": 16,
         "viavi_mbps": 2.928,
-        "twin_mbps": 3.582,
+        "twin_mbps": 3.578,
         "viavi_drop": 0.636,
-        "twin_drop": 0.366
+        "twin_drop": 0.367
       },
       {
         "asleep": 20,
         "viavi_mbps": 2.547,
-        "twin_mbps": 2.832,
+        "twin_mbps": 2.824,
         "viavi_drop": 1.017,
-        "twin_drop": 1.116
+        "twin_drop": 1.121
       }
     ]
   },
   "error": {
-    "all_awake_max_abs_mbps": 0.511,
-    "sleeping_sets_mae_mbps": 0.33,
-    "sleep_drop_mae_mbps": 0.175,
+    "all_awake_max_abs_mbps": 0.509,
+    "sleeping_sets_mae_mbps": 0.329,
+    "sleep_drop_mae_mbps": 0.174,
     "sleeping_sets_scored": 30
   },
-  "fitted": "2026-12-12 20:22:21"
+  "fitted": "2026-12-12 20:30:06"
 }

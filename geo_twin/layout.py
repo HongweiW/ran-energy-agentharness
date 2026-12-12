@@ -59,6 +59,7 @@ class World:
     population: dict
     devices: list[dict]
     services: dict
+    calendar: dict = field(default_factory=dict)
     cells: list[Cell] = field(default_factory=list)
 
     @property
@@ -125,4 +126,5 @@ def _load(path: str) -> World:
         raise ValueError(f"{path}: population kind shares do not add up to 1")
     return World(path=path, seed=int(raw.get("seed", 0)), grid=raw["grid"], bands=bands, antenna=raw["antenna"],
                   radio=raw["radio"], selection=raw["selection"], zones=zones, roads=raw.get("roads", []),
+                  calendar=raw.get("calendar") or {},
                   population=raw["population"], devices=raw["devices"], services=raw["services"], cells=cells)

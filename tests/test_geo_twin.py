@@ -81,7 +81,7 @@ def test_the_same_day_has_the_same_people():
     """A day is drawn from the world seed and the day key, nothing else."""
     a, b = people.build_day(WORLD, "reference"), people.build_day(WORLD, "reference")
     assert np.array_equal(a.x0, b.x0) and np.array_equal(a.kind, b.kind)
-    assert not np.array_equal(a.x0, people.build_day(WORLD, "another day").x0)
+    assert not np.array_equal(a.x0, people.build_day(WORLD, "2024-01-03").x0)
 
 
 # ── the network ─────────────────────────────────────────────────────────────
@@ -365,3 +365,73 @@ def test_a_cell_load_moves_less_from_step_to_step_than_a_snapshot():
                .cell.set_index("Viavi.Cell.Name").loc[n1, "RRU.PrbTotDl"].to_numpy() for t in hours]
         return float(np.mean(np.abs(np.diff(prb, axis=0))))
     assert jumps(3) < 0.85 * jumps(1)
+
+
+# ── plan step 4: days that differ ───────────────────────────────────────────
+
+def test_two_dates_differ_and_a_weekend_is_not_a_weekday():
+    """Two weekdays have different people and levels; on a Saturday the morning rush is gone and fewer people
+    come into the area; an unknown day key is refused."""
+    wed, thu = people.day_for(WORLD, "2024-01-03"), people.day_for(WORLD, "2024-01-04")
+    sat = people.day_for(WORLD, "2024-01-06")
+    assert (wed.daytype, sat.daytype) == ("weekday", "saturday")
+    assert wed.level != thu.level and 0.7 < wed.level < 1.3
+    assert not np.array_equal(wed.at(10.0).x, thu.at(10.0).x)
+    assert sat.at(8.0).in_car.sum() < 0.3 * wed.at(8.0).in_car.sum()
+    assert sat.at(11.0).present.sum() < 0.9 * wed.at(11.0).present.sum()
+    with pytest.raises(ValueError):
+        people.day_info(WORLD, "someday")
+
+
+def test_a_match_day_fills_the_stadium_and_its_cells():
+    """Every other Saturday the calendar has a match: its attendees are at the stadium in the evening and a
+    share of them use data there, on top of the level; on other days the stadium is empty."""
+    match, other = people.day_for(WORLD, "2024-01-13"), people.day_for(WORLD, "2024-01-06")
+    assert [e["name"] for e in match.events] == ["match"] and not other.events
+    st = match.at(20.0)
+    at_stadium = st.place == people.PLACE["stadium"]
+    assert at_stadium.sum() >= 400 and (other.at(20.0).place == people.PLACE["stadium"]).sum() == 0
+    tw = Twin(day="auto")
+    ts = pd.Timestamp("2024-01-13 20:00")
+    m = tw.evaluate(ts, 1.2, set()).cell.set_index("Viavi.Cell.Name")
+    o = tw.evaluate(pd.Timestamp("2024-01-06 20:00"), 1.2, set()).cell.set_index("Viavi.Cell.Name")
+    near = [c.name for c in WORLD.cells if np.hypot(c.x - 433, c.y + 520) < 300]
+    assert m.loc[near, "DRB.MeanActiveUeDl"].sum() > 2 * o.loc[near, "DRB.MeanActiveUeDl"].sum() + 50
+
+
+def test_geo_twin_day_picks_the_day(monkeypatch):
+    """GEO_TWIN_DAY: unset is the reference day; a date is that date on the run's first day and the next date
+    a day later; auto is the step's own date; anything else is refused."""
+    today = pd.Timestamp.now().normalize()
+    monkeypatch.delenv("GEO_TWIN_DAY", raising=False)
+    assert Twin().day_key(today + pd.Timedelta(hours=9)) == "reference"
+    monkeypatch.setenv("GEO_TWIN_DAY", "2024-01-13")
+    tw = Twin()
+    assert tw.day_key(today + pd.Timedelta(hours=9)) == "2024-01-13"
+    assert tw.day_key(today + pd.Timedelta(days=1, hours=2)) == "2024-01-14"
+    assert Twin(day="auto").day_key(pd.Timestamp("2025-03-01 10:00")) == "2025-03-01"
+    with pytest.raises(ValueError):
+        Twin(day="tomorrow")
+
+
+def test_the_data_folder_comes_from_the_twin(tmp_path):
+    """geo_twin.build_data writes the tools' folder: a history of dated days that are not one repeated day (a
+    weekend differs), each N1 cell's service mix and its load shift from the twin, the rest synthetic."""
+    from geo_twin import build_data
+    if not (build_data.SYNTHETIC / "catalog.yaml").exists():
+        pytest.skip("data/synthetic/ not generated")
+    prov = build_data.build(tmp_path, start="2024-01-05", days=2, every=8, tw=Twin(day="reference"))
+    assert prov["historical_kpi.csv"].startswith("geo twin") and prov["faults.csv"].startswith("synthetic")
+    h = pd.read_csv(tmp_path / "historical_kpi.csv", parse_dates=["timestamp"])
+    assert len(h) == 2 * 12 * 21 and set(h.cell_id) == set(range(21))
+    fri = h[h.timestamp.dt.day == 5].utilization_pct.to_numpy()
+    sat = h[h.timestamp.dt.day == 6].utilization_pct.to_numpy()
+    assert not np.allclose(fri, sat)
+    assert h[h.timestamp.dt.hour < 6].sleep_state.mean() > 0.3 and h[h.timestamp.dt.hour == 10].sleep_state.sum() == 0
+    sm = pd.read_csv(tmp_path / "service_mix.csv")
+    assert len(sm) == 96 * 21 and sm.voice_ues.sum() > 0 and sm.n1_only_share.between(0, 0.3).all()
+    graph = json.loads((tmp_path / "neighbor_graph.json").read_text())
+    assert set(graph) == {str(i) for i in range(21)} and sum(map(len, graph.values())) > 21
+    m = pd.read_csv(tmp_path / "load_shift_matrix.csv")
+    assert (m.groupby("sleeping_cell").load_shift_fraction.sum() <= 1.0 + 1e-6).all()
+    assert len(pd.read_csv(tmp_path / "traffic_forecast.csv")) > 0

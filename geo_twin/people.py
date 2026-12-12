@@ -12,6 +12,12 @@ drivers cross the area along a road; in downtown, the park and the stadium peopl
 nearby points. Data sessions are an on/off process per person (Day.sessions): a session that is on at
 one step is often still on at the next, so handovers between steps can be counted.
 
+Days that differ (plan step 4): the day key is "reference" (one fixed weekday) or a date. A date has
+its day type (weekday, or a weekend day: later outings, no commute, few inbound commuters), its own level of
+data activity (Day.level, log-normal around 1) and the events of world.yaml's calendar on it (a match at
+the stadium: attendees come from the population, in from outside for those who live elsewhere, and a share
+of them are active data users while there, on top of the network's level).
+
 Everything is drawn from the world seed and the day key, so the same day always has the same people.
 """
 from __future__ import annotations
@@ -21,6 +27,7 @@ import zlib
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 
 from geo_twin.layout import World, Zone
 
@@ -76,6 +83,19 @@ class Day:
     s_start: np.ndarray | None = None      # data sessions (people x S, hours; inf = none)
     s_end: np.ndarray | None = None
     s_mark: np.ndarray | None = None       # a uniform draw per session: which sessions are active at a level
+    daytype: str = "weekday"               # weekday | saturday | sunday
+    level: float = 1.0                     # the day's data activity relative to the profile's level
+    events: tuple = ()                     # the calendar events on this day (their world.yaml entries)
+    fan: np.ndarray | None = None          # per person: index into events it attends, -1 for none
+    fan_mark: np.ndarray | None = None     # per person: a uniform draw; active at the event when under active_share
+
+    def event_users(self, t_h: float, place: np.ndarray, present: np.ndarray) -> np.ndarray:
+        """People at an event of this day right now who use data there (on top of the network's level)."""
+        out = np.zeros(self.n, dtype=bool)
+        for e, ev in enumerate(self.events):
+            if ev["start_h"] <= t_h < ev["end_h"]:
+                out |= (self.fan == e) & present & (place == PLACE[ev["zone_kind"]]) & (self.fan_mark < ev["active_share"])
+        return out
 
     @property
     def n(self) -> int:
@@ -101,6 +121,30 @@ class Day:
         busy = on.any(axis=1)
         k = np.argmax(on, axis=1)
         return busy, np.where(busy, self.s_mark[np.arange(self.n), k], 1.0)
+
+
+def day_info(world: World, day: str) -> tuple[str, float, tuple]:
+    """(day type, level, events) of a day key: the reference weekday, or a date (YYYY-MM-DD)."""
+    if day == "reference":
+        return "weekday", 1.0, ()
+    try:
+        date = pd.Timestamp(day)
+    except (ValueError, TypeError):
+        raise ValueError(f"day {day!r}: 'reference' or a date YYYY-MM-DD") from None
+    cal = world.calendar
+    daytype = ("weekday", "weekday", "weekday", "weekday", "weekday", "saturday", "sunday")[date.weekday()]
+    level = float(np.exp(day_rng(world, day, 6).normal(0.0, float(cal.get("day_level_sigma", 0.0)))))
+    zones = {z.name: z for z in world.zones}
+    events = []
+    for ev in cal.get("events") or []:
+        on = date.strftime("%Y-%m-%d") in {str(d) for d in ev.get("dates") or []}
+        if "weekday" in ev and date.weekday() == int(ev["weekday"]):
+            parity = ev.get("week_parity")
+            on |= parity is None or date.isocalendar()[1] % 2 == int(parity)
+        if on:
+            z = zones[ev["zone"]]
+            events.append(dict(ev, zone_kind=z.kind))
+    return daytype, round(level, 4), tuple(events)
 
 
 # ── drawing places ──────────────────────────────────────────────────────────
@@ -158,11 +202,15 @@ def _hours(rng: np.random.Generator, mean: float, sd: float, lo: float = 0.0, hi
     return float(min(hi, max(lo, rng.normal(mean, sd))))
 
 
-def _schedule(kind: str, rng: np.random.Generator, places: _Places, home, work, world: World) -> list[tuple]:
+def _schedule(kind: str, rng: np.random.Generator, places: _Places, home, work, world: World,
+              daytype: str = "weekday") -> list[tuple]:
     """The day's stays of one person: (t0, t1, (x, y, place, zone)). Gaps are times away from the area."""
     def away_to(kind_shares):
         """A place to go to for an outing."""
         return places.pick(kind_shares)
+
+    if daytype != "weekday":
+        return _weekend(kind, rng, places, home, world, daytype)
 
     if kind == "commuter":
         leave = _hours(rng, 7.6, 0.6, 5.5, 10.0)
@@ -221,6 +269,71 @@ def _schedule(kind: str, rng: np.random.Generator, places: _Places, home, work, 
                 t = end
         return out
     raise ValueError(f"unknown kind of person {kind!r}")
+
+
+def _weekend(kind: str, rng: np.random.Generator, places: _Places, home, world: World, daytype: str) -> list[tuple]:
+    """A weekend day's stays: those who live here sleep in and go out later (more often on a Saturday);
+    of those who work here and live outside, a few come as visitors; drivers have no commute."""
+    sat = daytype == "saturday"
+    if kind in ("commuter", "at_home", "student"):
+        out, t = [], 0.0
+        for mean, p in ((11.5, 0.65 if sat else 0.5), (15.5, 0.55 if sat else 0.45)):
+            if rng.random() < p:
+                s = _hours(rng, mean, 1.2, t + 0.5, 21.0)
+                e = min(23.0, s + rng.uniform(1.0, 3.0))
+                out += [(t, s, home), (s, e, places.pick({"downtown": 0.55, "park": 0.45}))]
+                t = e
+        evening = 0.35 if kind == "student" else 0.2
+        if sat and rng.random() < evening and t < 19.5:
+            s = _hours(rng, 20.0, 0.8, t + 0.3, 22.0)
+            e = min(23.9, s + rng.uniform(1.5, 3.5))
+            out += [(t, s, home), (s, e, places.pick({"downtown": 1.0}))]
+            t = e
+        return out + [(t, 24.0, home)]
+    if kind == "inbound":
+        if rng.random() < float(world.calendar.get("weekend_inbound_share", 0.25)):
+            start = _hours(rng, 13.0, 2.5, 9.0, 20.0)
+            return [(start, min(23.5, start + rng.uniform(1.5, 4.0)), places.pick({"downtown": 0.7, "park": 0.3}))]
+        return []
+    if kind == "visitor":
+        return _schedule("visitor", rng, places, home, home, world)
+    if kind == "driver":
+        out, t = [], 0.0
+        for _ in range(1 + int(rng.binomial(2, 0.4))):
+            start = max(t, min(23.5, rng.uniform(8.0, 23.0)))
+            end = min(24.0, start + rng.uniform(0.15, 0.4))
+            if end - start > 0.05:
+                out.append((start, end, _on_road(rng, world)))
+                t = end
+        return sorted(out, key=lambda st: st[0])
+    raise ValueError(f"unknown kind of person {kind!r}")
+
+
+def _attend(stays: list[tuple], a: float, b: float, where: tuple) -> list[tuple]:
+    """The stays with an event from a to b put in: stays that overlap it are cut around it; one that ends
+    less than two hours before it runs on to its start (people go from there)."""
+    out = []
+    for t0, t1, w in stays:
+        if w[2] == "road":
+            if t1 <= a or t0 >= b:
+                out.append((t0, t1, w))
+            continue
+        if t1 <= a:
+            out.append((t0, a if a - t1 < 2.0 else t1, w))
+        elif t0 >= b:
+            out.append((t0, t1, w))
+        else:
+            if t0 < a:
+                out.append((t0, a, w))
+            if t1 > b:
+                out.append((b, t1, w))
+    out.append((a, b, where))
+    out.sort(key=lambda st: st[0])
+    merged = []
+    for st in out:                                     # a stay cut to nothing, or the event over another stay
+        if st[1] - st[0] > 1e-6:
+            merged.append(st)
+    return merged
 
 
 def _on_road(rng: np.random.Generator, world: World) -> tuple[float, float, str, None]:
@@ -309,12 +422,17 @@ def _segments(rng: np.random.Generator, world: World, stays: list[tuple], home: 
             prev = None
             continue
         start = a
+        if prev is not None and prev[2] < a - 1e-6:      # away in between: out to the edge, back in later
+            exit_ = min(ends, key=lambda e: math.dist(e, (prev[0], prev[1])))
+            legs, dur = _leg(rng, (prev[0], prev[1]), exit_, prev[2], True)
+            out += [(lg[0], min(lg[1], a), *lg[2:]) for lg in legs]
+            prev = None
         if prev is not None and abs(prev[2] - a) < 1e-6 and (prev[0], prev[1]) != (x, y):
             legs, dur = _leg(rng, (prev[0], prev[1]), (x, y), a)
             if dur < 0.8 * (b - a):
                 out += legs
                 start = a + dur
-        elif prev is None and a > 1e-6:                  # coming in from outside
+        elif prev is None and a > 1e-6 and not (out and out[-1][1] > a - 1e-6):   # coming in from outside
             entry = min(ends, key=lambda e: math.dist(e, (x, y)))
             legs, dur = _leg(rng, entry, (x, y), max(0.0, a - math.dist(entry, (x, y)) / CAR_MPS / 3600), True)
             out += [(lg[0], min(lg[1], a), *lg[2:]) for lg in legs]
@@ -358,6 +476,7 @@ def build_day(world: World, day: str = "reference") -> Day:
     pop = world.population
     n = int(pop["size"])
     rng = day_rng(world, day, 1)
+    daytype, level, events = day_info(world, day)
     places = _Places(world, rng)
     kinds = list(pop["kinds"])
     kind_p = np.array([pop["kinds"][k]["share"] for k in kinds])
@@ -371,12 +490,27 @@ def build_day(world: World, day: str = "reference") -> Day:
     depth = rng.uniform(0.0, rad["indoor_depth_max_m"], n)
     o2i_noise = np.where(high_loss, rng.normal(0, 6.5, n), rng.normal(0, 4.4, n))   # TR 38.901 sigma_P
 
+    # who goes to each event: weighted by kind (no drivers), drawn on a stream of its own
+    fan = np.full(n, -1, dtype=int)
+    erng = day_rng(world, day, 7)
+    weight = {"visitor": 3.0, "student": 2.0, "at_home": 1.5, "commuter": 1.0, "inbound": 1.0, "driver": 0.0}
+    for e, ev in enumerate(events):
+        w = np.array([weight.get(kinds[k], 1.0) for k in kind]) * (fan < 0)
+        m = min(int(ev["attendance"]), int((w > 0).sum()))
+        fan[erng.choice(n, size=m, replace=False, p=w / w.sum())] = e
+    fan_mark = erng.random(n)
+
     per_person, home_x, home_y = [], np.zeros(n), np.zeros(n)
     for i in range(n):
         home = places.pick(pop["home_zones"])
         work = places.pick(pop["work_zones"])
         home_x[i], home_y[i] = home[0], home[1]
-        stays = [s for s in _schedule(kinds[kind[i]], rng, places, home, work, world) if s[1] - s[0] > 1e-6]
+        stays = [s for s in _schedule(kinds[kind[i]], rng, places, home, work, world, daytype) if s[1] - s[0] > 1e-6]
+        if fan[i] >= 0:
+            ev = events[fan[i]]
+            a = _hours(erng, ev["start_h"] - 0.5, 0.3, 0.0, ev["start_h"] + 0.3)
+            b = _hours(erng, ev["end_h"] + 0.1, 0.15, ev["end_h"] - 0.3, 23.9)
+            stays = _attend(stays, a, b, places.point(ev["zone_kind"]))
         per_person.append(_segments(rng, world, stays, home))
     k_max = max(1, max(len(p) for p in per_person))
     shape = (n, k_max)
@@ -396,7 +530,8 @@ def build_day(world: World, day: str = "reference") -> Day:
     s0, s1, mark = _sessions(day_rng(world, day, 5), n)
     return Day(key=day, kind=kind, rx=rx, has_700=has_700, high_loss=high_loss, depth=depth, o2i_noise=o2i_noise,
                home_x=home_x, home_y=home_y, t0=t0, t1=t1, x0=x0, y0=y0, x1=x1, y1=y1, place=place,
-               indoor=indoor, in_car=in_car, ul=ul, s_start=s0, s_end=s1, s_mark=mark)
+               indoor=indoor, in_car=in_car, ul=ul, s_start=s0, s_end=s1, s_mark=mark,
+               daytype=daytype, level=level, events=events, fan=fan, fan_mark=fan_mark)
 
 
 _DAYS: dict[tuple, Day] = {}

@@ -193,6 +193,36 @@ noise within the day. Generators write `historical_kpi.csv`, `traffic_forecast.c
 days (`--source geo`), so the history the agents learn from and the day they face come from one world.
 Done when: two dates differ, a weekend differs from a weekday, and the regenerated history is not one repeated day.
 
+*Step 4 result (2026-12-12).* What was built:
+- `world.yaml` `calendar:` and `people.day_info`: a day key is "reference" or a date. A date has its day type
+  (Saturday and Sunday: people who live here sleep in and go out later, no commute, a quarter of the inbound
+  commuters come as visitors, drivers spread over the day), a level of data activity (log-normal, σ 0.08) and its
+  events: a home match every other Saturday (ISO weeks with even numbers) or on listed dates, 18:30-21:15, 450
+  attendees drawn from the population (visitors and students first; those who live outside come in by road), 35 %
+  of them active data users at the stadium on top of the network's level.
+- People who leave the area between two stays now drive out and back in (visitors in the day and the evening).
+- `GEO_TWIN_DAY`: unset or `reference` = the reference weekday (every run the same; the calibration uses it),
+  `auto` = each step's own date, `YYYY-MM-DD` = that date for the run's first day and the following dates after it.
+  The step log has `day`, `daytype`, `day_level` and `events` in `extra.geo`; `run_config.json` has `geo_day`.
+- `python -m geo_twin.build_data` writes `data/geo/` (`HARNESS_DATA_DIR=data/geo`; 46 s): a 7-day history of dated
+  twin days (weekdays on the weekday profile, the weekend on `profiles/weekend.yaml`, a night sleep rule so the
+  history has sleeps), its rolling-mean forecast, the service mix of the reference weekday (voice users per N1
+  cell; the share of a cell's users whose phone lacks 700 MHz, 1.7-8.7 % by cell; co-coverage), and the load-shift
+  matrix and neighbour graph from where a sleeping N1 cell's users actually go. The rest is copied from
+  `data/synthetic/`; `PROVENANCE.json` says which is which.
+
+What the twin's data shows that the synthetic data did not: a sleeping N1 cell hands 34-100 % of its users to
+other N1 cells (to 2-6 neighbours) in this 500 m grid, the rest to its N12 cell; the synthetic matrix assumed
+3-5 % per neighbour. The N12 layer covers all of every N1 cell's area (co-coverage 1.0: at 700 MHz and 500 m it
+does). At 10:00 on a weekday the cells range from 2 % to 100 % PRB load. A Saturday has no morning peak but a
+busier afternoon. Recalibrated on the reference day (`se_scale` 1.673; it changed because travel out and back in
+changed the draws).
+
+A match Saturday (`GEO_TWIN_DAY=2024-01-13 TRAFFIC_PROFILE=weekend HARNESS_DATA_DIR=data/geo`, stand-in): the
+stadium sector's N1 cell is idle until 17:45 and at 100 % with 40-50 active users from 19:00 to 20:45, network
+throughput 3.3-3.6 Mbit/s and 45-67 handovers a step while the crowd is in, back to 5.3 at 21:45; nothing in the
+traffic profile says there is a match. 4 more tests (28).
+
 **Step 5 — Other backends.** oCUDU: users per cell from the twin instead of `neighbours:` percentages (a topology
 switch), and the traffic command carries a CQI and rank per test UE for a DU patch extension (the test-mode adapter
 already fakes CSI from the config's single `cqi`); the patch side is written up, not built here. VIAVI: a mobile
@@ -211,8 +241,8 @@ maps of a real city; UL power control.
 | 1 | geo twin core: map, coverage, link, selection, scheduler, people at places, calibration | L | done 2026-12-12 | b5af8e0 |
 | 2 | movement, sessions, handovers, RLF | M | done 2026-12-12 | e584ebc |
 | 3 | dashboard: users and CQI | M | done 2026-12-12 | feb7b0f |
-| 3b | counters averaged over the 15-minute step | S | done 2026-12-12 | |
-| 4 | days that differ; history from the twin | M | | |
+| 3b | counters averaged over the 15-minute step | S | done 2026-12-12 | 5994273 |
+| 4 | days that differ; history from the twin | M | done 2026-12-12 | |
 | 5 | oCUDU users and per-UE CQI from the twin; VIAVI mobile config | M | | |
 
 Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks.

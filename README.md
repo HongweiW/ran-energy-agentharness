@@ -106,6 +106,9 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
    # a sleep moves users by signal and removes interference; fitted to VIAVI's throughput per level
    USE_MOCK_RSG=1 MOCK_RSG_MODEL=geo python experiments/full_harness_vtzcycle.py --intent "5 Mbps"
    python -m geo_twin.calibrate                  # refit after editing geo_twin/world.yaml
+   python -m geo_twin.build_data                 # data/geo/: history, service mix, load shift from twin days
+   HARNESS_DATA_DIR=data/geo GEO_TWIN_DAY=2024-01-13 TRAFFIC_PROFILE=weekend USE_MOCK_RSG=1 MOCK_RSG_MODEL=geo \
+     python experiments/full_harness_vtzcycle.py --intent "5 Mbps"     # a match Saturday
 
    # Policy tuning — calibrate the mock RSG from VIAVI runs, search the harness
    # thresholds on it, then confirm on VIAVI
