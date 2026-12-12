@@ -17,7 +17,8 @@ python -m ocudu_rsg.build_data                 # once: data/ocudu, the tools' da
 ```
 
 `EXPLAINER_STANDIN=1` runs the explained step with the stand-in Planner and Validator instead of Nemotron. Use
-it to check the explainer itself in seconds. `EXPLAINER_OCUDU_FAKE=1` runs the oCUDU variant on the fake
+it to check the explainer itself in seconds. The **geo twin** variant runs the mock on the geo twin (`MOCK_RSG_MODEL=geo`, tools on `data/geo` when
+`python -m geo_twin.build_data` has built it). It needs no other service. `EXPLAINER_OCUDU_FAKE=1` runs the oCUDU variant on the fake
 transport.
 
 ## Saved snapshot (no server)
@@ -33,7 +34,7 @@ disk, without the server, the LLM or oCUDU. Run live is hidden in the snapshot.
 
 | Page | Shows |
 |---|---|
-| `#/` scenarios | 22 scenarios in five groups: cells put to sleep, a rule keeps a cell awake, cells woken, held by operations, governance or coordination, and the models. Pick the network (VIAVI mock or oCUDU live) at the top. **Run live** starts the step. Each card shows the changes it demonstrates and what its last run observed |
+| `#/` scenarios | 24 scenarios in six groups: cells put to sleep, a rule keeps a cell awake, cells woken, held by operations, governance or coordination, the geo twin, and the models. Pick the network (VIAVI mock, oCUDU live or the geo twin) at the top; the geo twin's own group shows on that network only. **Run live** starts the step. Each card shows the changes it demonstrates and what its last run observed |
 | `#/new` what's new | each change since the baseline: what it adds, what the baseline did, its rule ids and files, and links to the steps that show it |
 | `#/t/<id>` step | a sequence diagram over ten lanes: Runner, Network, Ops layer, Tools & sources, Policy engine, Planner, Harness rules, Sim 1, Validator, Governance. Arrows are coloured by what decides there (DATA, NETWORK, CODE RULE, LLM); a stage added since the baseline says NEW |
 | `#/t/<id>/<stage>` stage | one message, worked through: data paths, the values, each rule with its condition, inputs, result and `file:line`, the ops layer's chain of holds, the chain of harness rules from the Planner's answer to Sim 1, and for the LLMs the system prompt, user message, reasoning (streamed) and parsed answer |
@@ -68,6 +69,13 @@ the lead-in's times is a **clock jump**: the steps between are not run. The trac
 | 20 | stale alarm feed: no new sleeps | 00:15 | VES source; **staged**: the feed's last event is an hour old |
 | 21 | memory: rolled back here on past days | 12:15 | `stadium_local`; the step 11 study's store on the mock, a staged record on oCUDU |
 | 22 | coordination: a budget and another function's lock | 00:15 | **staged**: a budget of one sleep and a load-balancing lock |
+| 23 | a sleep moves its users by their signal (geo twin only) | 22:30 | natural (lead-in 22:00, 22:15) |
+| 24 | match Saturday: the stadium fills on its own (geo twin only) | Sat 19:15 | natural: `GEO_TWIN_DAY=2024-01-13`, `weekend` profile, lead-in from 18:00 |
+
+On the geo twin, every scenario's time and lead-in are the mock's. The Network message shows where the twin's
+report came from: the day and its people, the snapshots, the state handed over from the previous step, the
+users by CQI, and per N1 cell the load, active users, mean CQI, handovers and link failures. The same report is
+recomputed outside the harness and checked (**match** means Sim 1 and Sim 2 of a step see the same people).
 
 A staged input is changed in memory only. The trace says what was changed, where, and from what to what, and
 every page of that step shows it. No file in `data/` or `policies/` is edited.
@@ -90,6 +98,7 @@ step runs:
 - the combined load-shift check
 - the Validator (`validate`, `CodeValidator.decide`)
 - the oCUDU transport, `parse_reports` and the twin
+- the geo twin's reports (`GeoSimulation.query`)
 
 The trace is written to `output/explainer_v2/<id>.json` after every change, and the page polls that file.
 

@@ -1,6 +1,6 @@
 """Run one scenario step of the full harness and record it as a trace (explainer v2).
 
-    python -m explainer.step --scenario <id> --variant mock|ocudu --out <trace.json>
+    python -m explainer.step --scenario <id> --variant mock|ocudu|geo --out <trace.json>
 
 Role in the harness: the recorder of explainer/ (the hw-code-explainer kit). It drives the same loop as
 experiments/full_harness_vtzcycle (DayLoop.step -> AgentHarness.run_iteration) with the ops layer on, runs the
@@ -55,7 +55,7 @@ GOV = "agent/governance.py"
 
 LANES = [
     {"id": "runner", "title": "Runner", "sub": "DayLoop.step", "kind": "data"},
-    {"id": "network", "title": "Network", "sub": "mock / oCUDU", "kind": "io"},
+    {"id": "network", "title": "Network", "sub": "mock / oCUDU / geo twin", "kind": "io"},
     {"id": "ops", "title": "Ops layer", "sub": "agent/ops.py · NEW", "kind": "code"},
     {"id": "data", "title": "Tools & sources", "sub": "tools/", "kind": "data"},
     {"id": "policy", "title": "Policy engine", "sub": "policies/energy", "kind": "code"},
@@ -118,6 +118,7 @@ class Box:
         self.emitted: set[str] = set()
         self.result: dict = {}                 # what check() reads
         self.mock_q: list[dict] = []           # mock_rsg queries, by phase
+        self.geo_q: list[dict] = []            # geo twin reports (GeoSimulation.query), by phase
         self.ocudu: list[dict] = []            # oCUDU transport calls
         self.parse: list[dict] = []            # oCUDU parse_reports summaries
         self.users: list[dict] = []            # oCUDU users_per_cell calls
@@ -403,6 +404,92 @@ def install_mock_recorders() -> None:
     ms.MockSimulation.query = query
 
 
+def install_geo_recorders() -> None:
+    """Record the geo twin's reports during the explained step: the time, level, sleeping set, the previous
+    step's state it hands over from, and the merged report (geo_twin/twin.GeoSimulation.query)."""
+    import geo_twin.twin as gt
+    import pandas as pd
+    real = gt.GeoSimulation.query
+
+    def query(self, table_, start=0, stop=10):
+        """GeoSimulation.query, recorded with what the twin evaluated."""
+        df = real(self, table_, start, stop)
+        if B.on and table_ == "CellReports":
+            res = self._evaluated()
+            B.geo_q.append({"phase": B.phase, "ts": str(self._ts), "ratio": self._ratio,
+                            "sleeping": sorted(self._sleeping), "caps": dict(self._caps),
+                            # the state handed over from: as run_for passes it (the replayed set when nothing new)
+                            "baseline": sorted((self._baseline or (set(self._sleeping), dict(self._caps)))[0]),
+                            "base_caps": dict((self._baseline or (set(self._sleeping), dict(self._caps)))[1]),
+                            "summary": dict(res.summary), "cell": res.cell.copy(), "ue": res.ue.copy(),
+                            "day": self._twin.day_key(self._ts),
+                            "samples_ts": str(pd.Timestamp(self._ts) + pd.Timedelta(seconds=self._t)),
+                            "samples": self._twin.sample_hours(pd.Timestamp(self._ts) + pd.Timedelta(seconds=self._t)),
+                            "twin": self._twin, "mult": dict(self._mult)})
+        return df
+    query.__wrapped__ = real
+    gt.GeoSimulation.query = query
+
+
+def explain_geo(st: dict, phase: str) -> None:
+    """Where the geo twin's report came from: the day's people, the users, their cells and channels, the
+    scheduler, the three snapshots; with a recomputation of the same report (the twin is deterministic, which
+    is what lets Sim 1 and Sim 2 of a step see the same people)."""
+    import geo_twin.network as gn
+    import geo_twin.people as gp
+    import geo_twin.twin as gt
+    tr = B.tr
+    q = next((x for x in reversed(B.geo_q) if x["phase"] == phase), None)
+    tr.add(st, flow("Where the numbers come from (the geo twin)", [
+        {"label": "people.day_for", "detail": "the day's 3000 people: schedules, travel, sessions", "kind": "data"},
+        {"label": "connected_users", "detail": "who is active now: 200 × level × the day's level", "kind": "code"},
+        {"label": "evaluate", "detail": "cell by signal + hysteresis, SINR, CQI, proportional fair", "kind": "code"},
+        {"label": "report", "detail": "3 snapshots, 5 min apart: gauges averaged, handovers summed", "kind": "code"},
+        {"label": "_compute_kpis", "detail": "per sector: N1 PRB, N12 PRB, users' Mbit/s", "kind": "code"}]))
+    if q:
+        g, day = q["summary"], gp.day_for(q["twin"].world, q["day"])
+        tr.add(st, kv("How the twin produced this report", [
+            ("day", f"{q['day']} ({day.daytype}, level {day.level}{', ' + ', '.join(e['name'] for e in day.events) if day.events else ''})"),
+            ("time and level", f"{q['ts']} · load ratio {q['ratio']:.2f}"),
+            ("snapshots (hours)", [round(h, 3) for h in q["samples"]]),
+            ("N1 cells asleep in this simulation", q["sleeping"] or "(none)"),
+            ("state handed over from (the previous step)", q["baseline"] or "(all awake)"),
+            ("people present / connected / active data users", f"{g.get('present')} / {g.get('connected')} / {g.get('data_users')}"),
+            ("mean CQI · share at CQI 6 or less", f"{g.get('cqi_mean')} · {g.get('cqi_low_share')}"),
+            ("handovers (forced by a sleep, failed) · link failures", f"{g.get('handovers')} ({g.get('forced_handovers')}, "
+                                                                      f"{g.get('ho_failures')}) · {g.get('rlf')}"),
+            ("users without service (stranded by a sleep)", f"{g.get('unserved')} ({g.get('stranded')})"),
+            ("users in a vehicle", g.get("in_vehicle")),
+            ("se_scale (fitted to VIAVI)", round(q["twin"].se_scale, 3))]))
+        c = q["cell"]
+        n1 = c[c["Viavi.Cell.Name"].str.contains("/N1/")]
+        tr.add(st, table("Per N1 cell (the twin's own columns next to VIAVI's)",
+                         ["cell", "asleep", "PRB %", "active users", "mean CQI", "HO out", "HO in", "link failures"],
+                         [[r["Viavi.Cell.Name"], int(r["Viavi.isEnergySaving"]),
+                           {"v": r["RRU.PrbTotDl"], "tone": "hi" if r["RRU.PrbTotDl"] >= 60 else ""},
+                           round(r["DRB.MeanActiveUeDl"], 1), None if r["Geo.CqiMean"] != r["Geo.CqiMean"] else r["Geo.CqiMean"],
+                           r["Geo.HoOut"], r["Geo.HoIn"], r["Geo.Rlf"]] for _, r in n1.iterrows()],
+                         note="Averaged over the three snapshots; handovers and link failures summed over them. A sleeping "
+                              "cell's HO out are its users leaving it: forced handovers."))
+        ue = q["ue"]
+        if len(ue):
+            hist = ue["Geo.CQI"].value_counts().sort_index()
+            tr.add(st, table(f"The {len(ue)} data users by CQI (UEReports rows)", ["CQI", "users", "mean Mbit/s"],
+                             [[int(k), int(v), round(float(ue.loc[ue["Geo.CQI"] == k, "DRB.UEThpDl"].mean()), 2)]
+                              for k, v in hist.items()],
+                             note="CQI 0: a user a sleep left without service, reported with 0 Mbit/s on the cell it would use."))
+        # mirror: the same report again, outside the harness
+        tw = q["twin"]
+        again = tw.evaluate(__import__("pandas").Timestamp(q["samples_ts"]), q["ratio"], set(q["sleeping"]), q["caps"],
+                            q["mult"] or None, (set(q["baseline"]), q["base_caps"]))
+        tr.add(st, mirror("The report recomputed outside the harness (same people, same draws)",
+                          round(float(again.cell["RRU.PrbTotDl"].sum()), 2), round(float(c["RRU.PrbTotDl"].sum()), 2),
+                          "sum of the PRB % of every cell"))
+    tr.add(st, code("Twin.evaluate: the day, the snapshots, the previous step", ref_func(gt.Twin.evaluate)),
+           code("network.report: snapshots merged as a 15-minute counter", ref_func(gn.report)),
+           code("network.evaluate: selection, link, scheduler, counters", ref_func(gn.evaluate, max_lines=60)))
+
+
 def install_ocudu_recorders(scenario) -> None:
     """Record the oCUDU transport's commands, the DU report parsing, the users per cell and the twin's
     predictions during the explained step."""
@@ -527,7 +614,9 @@ def explain_network(st: dict, phase: str, kpis: dict) -> None:
     """Where a measurement came from: the mock's tables, or oCUDU's commands, DU reports and parsing."""
     import experiments.common as common
     tr = B.tr
-    if B.variant == "mock":
+    if B.variant == "geo":
+        explain_geo(st, phase)
+    elif B.variant == "mock":
         import mock_rsg.scenario as ms
         q = next((x for x in reversed(B.mock_q) if x["phase"] == phase and x["table"] == "CellReports"), None)
         tr.add(st, flow("Where the numbers come from", [
@@ -1472,6 +1561,8 @@ def sim_section(st: dict, actions: list[dict], summary: str, k: dict, phase: str
         tr.add(st, note("Sim 1 must not change the network. " + (
             "On oCUDU it runs on the twin: a capacity model of the same cells, refitted from every live measurement "
             "(ocudu_rsg/scenario.TwinScenario)." if B.variant == "ocudu" else
+            "On the geo twin it is a fresh simulation of the same people at the same time, the accumulated state "
+            "replayed (and handed over from), these actions added; the result is thrown away." if B.variant == "geo" else
             "On the mock it is a fresh simulation of the same calibrated model with the accumulated state replayed "
             "and these actions added; the result is thrown away.")),
             code("Which simulator runs Sim 1", ref_text(CM, "target = twin if (twin is not None", 0, 1)))
@@ -1798,6 +1889,8 @@ def run(sid: str, variant: str, out: Path) -> None:
     cfg = sc["config"]
     if cfg.get("profile"):
         os.environ["TRAFFIC_PROFILE"] = cfg["profile"]
+    if cfg.get("geo_day") and variant == "geo":      # read when the twin is built (connect_scenario below)
+        os.environ["GEO_TWIN_DAY"] = cfg["geo_day"]
     t_step = S.pick(sc["time"], variant)
     lead = list(S.pick(sc["lead"], variant) or [])
     standin = os.getenv("EXPLAINER_STANDIN") == "1"
@@ -1828,7 +1921,7 @@ def run(sid: str, variant: str, out: Path) -> None:
     model = "stand-ins (EXPLAINER_STANDIN=1)" if standin else (os.getenv("LLM_MODEL") or "nemotron")
     tr = Trace(out, {"scenario": sc, "variant": variant, "lanes": LANES,
                      "plan": build_plan(sc, cfg, agentic, levers),
-                     "meta_line": [f"{t_step} virtual time", {"mock": "VIAVI mock", "ocudu": "oCUDU live"}[variant],
+                     "meta_line": [f"{t_step} virtual time", {"mock": "VIAVI mock", "ocudu": "oCUDU live", "geo": "geo twin"}[variant],
                                    f"lead-in {len(lead)} step(s)", f"Planner/Validator: {model}",
                                    "baseline " + S.BASELINE["commit"]]})
     B.tr, B.sc, B.variant = tr, sc, variant
@@ -1857,6 +1950,8 @@ def run(sid: str, variant: str, out: Path) -> None:
     # hooks, installed once, active only while B.on
     if variant == "mock":
         install_mock_recorders()
+    if variant == "geo":
+        install_geo_recorders()
     scenario = common.connect_scenario("")
     B.scenario = scenario
     if variant == "ocudu":
@@ -2058,7 +2153,7 @@ def memory_record(variant: str, policy) -> tuple[dict | None, str]:
             m.close()
         if any(s.get("rollbacks") for s in rec.get("sectors", {}).values()):
             return rec, f"{db.relative_to(ROOT)}: {rec['days']} past day(s)"
-    sector = "gNB02/C3" if variant == "mock" else "S2/C3"
+    sector = "S2/C3" if variant == "ocudu" else "gNB02/C3"
     rec = {"network": f"{variant}:staged", "days": 4, "max_days": int(policy.memory_days), "runs": [],
            "network_events": 0,
            "sectors": {sector: {"days": 4, "sleeps": 6, "asleep_steps": 40, "rollbacks": [13.0, 13.0], "late_wakes": [],
@@ -2112,6 +2207,13 @@ def finish(row: dict, h, sid: str) -> None:
                     exceptions=sorted((row.get("exceptions") or {}).keys()) if isinstance(row.get("exceptions"), dict)
                     else row.get("exceptions"), planner_raw=row.get("planner_raw"),
                     guard="guard.throughput" in (tb.get("rule_hits") or {}))
+    if B.variant == "geo":                            # what the geo scenarios' checks read
+        post = row.get("post_kpis") or row.get("pre_kpis") or {}
+        g = {k: v for k, v in ((post.get("extra") or {}).get("geo") or {}).items() if k != "ues"}
+        slept = {k for k, v in (post.get("per_site") or {}).items() if v.get("n1_sleeping")}
+        B.result.update(geo_post=g, stadium_users=(post.get("per_site") or {}).get("gNB02/C3", {}).get("n1_active_ues"),
+                        ho_out_slept={k: v.get("n1_ho_out", 0) for k, v in (post.get("per_site") or {}).items()
+                                      if k in slept and v.get("n1_ho_out")})
     met, why = S.check(sid, B.result)
     with tr.stage("outcome") as st:
         post = row.get("post_kpis") or {}

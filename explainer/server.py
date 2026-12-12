@@ -82,7 +82,7 @@ def start(scenario: str, variant: str) -> str:
         raise ValueError(f"unknown scenario {scenario!r}")
     if variant not in {v["id"] for v in S.VARIANTS}:
         raise ValueError(f"unknown variant {variant!r}")
-    if (err := S.preflight(variant)):
+    if (err := S.preflight(variant, scenario)):
         raise ValueError(err)
     if (b := _busy()):
         raise ValueError(f"a step is already running ({b}); one at a time")

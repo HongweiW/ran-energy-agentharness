@@ -11,7 +11,9 @@ A scenario:
             (experiments/tune_policy), {variant: [...]} or a list; a gap in the times is a clock jump,
             recorded as staged (the steps in between are not run)
   config    the run's switches: policy (a policies/*.yaml), widen_gate (the baseline's peak gate),
-            bindings (certified datasets), intents, governance, sources, memory, profile (TRAFFIC_PROFILE)
+            bindings (certified datasets), intents, governance, sources, memory, profile (TRAFFIC_PROFILE),
+            geo_day (GEO_TWIN_DAY on the geo twin)
+  variants  the networks it runs on, when not all (the geo twin's own cases need the twin)
   stage     what step.py changes in memory to produce the case (each one recorded with Trace.staged)
   new       the ids of WHATS_NEW this scenario shows; new_stage {id: stage key} where it shows it
   expect    what check() tests
@@ -45,6 +47,9 @@ VARIANTS = [
      "blurb": "mock_rsg calibrated on nine VIAVI runs, 21 capacity cells, tools on data/synthetic"},
     {"id": "ocudu", "label": "oCUDU live",
      "blurb": "the oCUDU DU and CU-CP (ocudu_rsg), 6 capacity cells; Sim 1 on the twin, tools on data/ocudu"},
+    {"id": "geo", "label": "Geo twin",
+     "blurb": ("the mock on the geo twin (MOCK_RSG_MODEL=geo): people who move on a map, CQI from their SINR, "
+               "handovers; 21 capacity cells, tools on data/geo (history from twin days)")},
 ]
 
 BASELINE = {
@@ -182,6 +187,32 @@ WHATS_NEW = [
               "one is set."),
      "baseline": "Elapsed times only.",
      "rules": [], "files": ["agent/trace.py", "agent/otlp.py"]},
+    {"id": "geo", "step": "data plan 1-3b", "commit": "b5af8e0, e584ebc, feb7b0f, 5994273",
+     "title": "The geo twin: users with places, channels and handovers",
+     "adds": ("A third data model for the mock (geo_twin/, MOCK_RSG_MODEL=geo): 3000 people on a map of 7 sites "
+              "follow daily schedules, travel and have data sessions; each user's signal comes from TR 38.901 "
+              "path loss, shadowing, the antenna and building or car loss; the cell is chosen by signal with "
+              "handover hysteresis; SINR is load-coupled, CQI from SINR, a proportional-fair scheduler shares each "
+              "cell; a step's report averages three snapshots; handovers and link failures are counted. One "
+              "scale is fitted to VIAVI's throughput."),
+     "baseline": ("The calibrated mock: every user at the same throughput for a traffic level, a sleeping cell's "
+                  "load moved by fixed shares, no CQI, no movement, no handovers."),
+     "rules": [], "files": ["geo_twin/", "mock_rsg/scenario.py", "dashboard/static/app.js (map)"]},
+    {"id": "geo_days", "step": "data plan 4", "commit": "f825ccb",
+     "title": "Days that differ, and the tools' data from the twin",
+     "adds": ("GEO_TWIN_DAY picks a date: weekends have their own schedules, each date its own level, a match "
+              "fills the stadium every other Saturday. python -m geo_twin.build_data writes data/geo/: the history, "
+              "forecast, service mix and load-shift matrix from twin days, so the history the agents read and the "
+              "network they act on are one world."),
+     "baseline": "One fixed day; the history the tools read was a sine per cell, unrelated to the network.",
+     "rules": [], "files": ["geo_twin/people.py", "geo_twin/build_data.py"]},
+    {"id": "geo_ocudu", "step": "data plan 5", "commit": "c762129",
+     "title": "oCUDU users and their CQI from the twin",
+     "adds": ("OCUDU_USERS=geo: the two oCUDU sites stand for two twin sites; each cell's users, and where a "
+              "sleeping cell's users go, come from the twin; OCUDU_SEND_CSI=1 adds a CQI and rank per test UE to "
+              "the DU command (for a DU patch extension not yet written)."),
+     "baseline": "Users per cell from fixed sector weights, a sleeping cell's users moved by fixed neighbour shares.",
+     "rules": [], "files": ["ocudu_rsg/geo_users.py", "ocudu_rsg/traffic.py"]},
 ]
 WN = {w["id"]: w for w in WHATS_NEW}
 
@@ -214,6 +245,8 @@ GROUPS = [
                             "from deep sleep, or rolled back."),
     ("held", "Held by operations, governance or coordination", "The rules say yes; a layer added since the "
                                                                  "baseline holds the change back."),
+    ("twin", "The geo twin: users who move", "On the geo twin a sleep moves people by their signal, and a match "
+                                             "fills the stadium's cells without the profile saying so."),
     ("llm", "The models: veto, deviations, the agent", "What happens when the Validator says no, the Planner "
                                                          "deviates, answers nothing, or works as an agent."),
 ]
@@ -231,17 +264,20 @@ SCENARIOS = [
                "them through; the rate limit and one change per site let only some go this step. The Planner "
                "proposes, Sim 1 and the Validator approve, and the cells sleep deep: the night is long.")},
     {"id": "peak_gate", "group": "sleep", "n": 2, "title": "Peak price widens the PRB gate (baseline behaviour)",
-     "time": "10:00", "lead": {"mock": ["09:45"], "ocudu": ["09:45"]}, "config": {"widen_gate": True},
-     "stage": [], "staged": False, "tags": ["10:00", "widen_gate_at_peak"], "new": ["users"],
+     # the geo twin: at 10:00 its few cells between 12 and 25 % sit next to busy ones (load shift); 13:00 is peak too
+     "time": {"mock": "10:00", "ocudu": "10:00", "geo": "13:00"},
+     "lead": {"mock": ["09:45"], "ocudu": ["09:45"], "geo": ["12:45"]}, "config": {"widen_gate": True},
+     "stage": [], "staged": False, "tags": ["10:00 / geo 13:00", "widen_gate_at_peak"], "new": ["users"],
      "new_stage": {"users": "rules"},
      "expect": "the peak tier widens the gate from 12% to 25%, so cells between the two become candidates",
      "story": ("At 10:00 energy_pricing.csv is in its peak tier. The baseline always widened the PRB gate from 12% "
                "to 25% then; since plan step 4 that is the switch widen_gate_at_peak, off by default. This run "
                "switches it on to show the rule.")},
     {"id": "capacity_levers", "group": "sleep", "n": 16, "title": "Capacity levers: a cut instead of a sleep",
-     "time": {"mock": "09:00", "ocudu": "08:00"}, "lead": {"mock": ["08:45"], "ocudu": ["07:45"]},
+     "time": {"mock": "09:00", "ocudu": "08:00", "geo": "13:00"},
+     "lead": {"mock": ["08:45"], "ocudu": ["07:45"], "geo": ["12:45"]},
      "config": {"policy": "policies/multi_lever.yaml"},
-     "stage": [], "staged": False, "tags": ["09:00 / 08:00", "multi_lever"], "new": ["levers"],
+     "stage": [], "staged": False, "tags": ["09:00 / 08:00 / geo 13:00", "multi_lever"], "new": ["levers"],
      "new_stage": {"levers": "levers"},
      "expect": "an awake cell with headroom gets an RF-channel or bandwidth cut",
      "story": ("With policies/multi_lever.yaml, a cell that is too busy to sleep but has headroom can switch off RF "
@@ -321,13 +357,14 @@ SCENARIOS = [
      "story": ("maintenance_windows.csv lists cell 1 from 00:15 to 01:45; bound through the catalog as a cell "
                "blocker, it must stay on air.")},
     {"id": "deep_sleep", "group": "wake", "n": 14, "title": "Deep sleep ends before the morning ramp",
-     "time": {"mock": "06:45", "ocudu": "07:00"},
+     "time": {"mock": "06:45", "ocudu": "07:00", "geo": "07:00"},
      "lead": {"mock": [f"{h:02d}:{m:02d}" for h in range(0, 7) for m in (0, 15, 30, 45)][:27],
-              "ocudu": ["00:00", "00:15", "00:30", "00:45"]},
-     "config": {}, "stage": [], "staged": {"mock": False, "ocudu": "clock jump"},
+              "ocudu": ["00:00", "00:15", "00:30", "00:45"],
+              "geo": [f"{h:02d}:{m:02d}" for h in range(0, 7) for m in (0, 15, 30, 45)][:27]},
+     "config": {}, "stage": [], "staged": {"mock": False, "ocudu": "clock jump", "geo": False},
      "tags": ["deep sleep"], "new": ["ops"], "new_stage": {"ops": "verify"},
      "expect": ("deep sleepers come back in time: a warm-up starts ahead of the ramp (mock), or the deep window "
-                "ends and they drop to light sleep (oCUDU)"),
+                "ends and they drop to light sleep (oCUDU, the geo twin)"),
      "story": ("Cells put to sleep in the night sleep deep (more saving, a warm-up to come back). On the mock the "
                "whole night runs: at 06:45 the cells due first start their warm-up (depth.warmup) and the rest "
                "wait their turn (wake.stagger). On oCUDU the night is short (the clock jumps to 07:00): the deep "
@@ -363,6 +400,23 @@ SCENARIOS = [
                "balancing holds a lock on one of the two sectors chosen (staged): its sleep is refused "
                "(coord.locked), the other is applied.")},
     # ── the models ──────────────────────────────────────────────────────────
+    # ── the geo twin ─────────────────────────────────────────────────────────
+    {"id": "geo_handover", "group": "twin", "n": 23, "title": "A sleep moves its users by their signal",
+     "variants": ["geo"], "time": "22:30", "lead": ["22:00", "22:15"], "config": {}, "stage": [],
+     "staged": False, "tags": ["22:30"], "new": ["geo"], "new_stage": {"geo": "observe"},
+     "expect": "sleeps applied; the slept cells' users hand over (forced) or are counted as stranded",
+     "story": ("The evening winds down. The cells the rules let sleep still have a few users: in Sim 2 they "
+               "re-select by signal (an N1 neighbour above -105 dBm, else the sector's 700 MHz cell), counted as "
+               "forced handovers on the sleeping cell; a phone without the 700 MHz band and no other N1 is "
+               "stranded and shows as a 0 Mbit/s user.")},
+    {"id": "geo_match", "group": "twin", "n": 24, "title": "Match Saturday: the stadium fills on its own",
+     "variants": ["geo"], "time": "19:15", "lead": ["18:00", "18:15", "18:30", "18:45", "19:00"],
+     "config": {"profile": "weekend", "geo_day": "2024-01-13"}, "stage": [], "staged": False,
+     "tags": ["Sat 19:15", "match"], "new": ["geo_days"], "new_stage": {"geo_days": "observe"},
+     "expect": "the stadium sector (gNB02/C3) at high load and kept awake",
+     "story": ("2024-01-13 is a match Saturday in the twin's calendar. The weekend profile knows nothing about it: "
+               "450 attendees walk and drive to the stadium from 18:00, a third of them using data, and the "
+               "stadium sector's N1 cell, idle all day, runs full. The rules see its load and keep it awake.")},
     {"id": "validator_veto", "group": "llm", "n": 3, "title": "Validator vetoes after Sim 1 predicts a drop",
      "time": "00:15", "lead": _NIGHT, "config": {}, "stage": ["sim1_drop"], "staged": True,
      "tags": ["00:15"], "new": ["menu"], "new_stage": {"menu": "validator"},
@@ -396,7 +450,9 @@ BY_ID = {s["id"]: s for s in SCENARIOS}
 
 def pick(v, variant: str):
     """A per-variant value ({variant: value}) for this variant; a plain value as is."""
-    return v.get(variant) if isinstance(v, dict) and v and set(v) <= {"mock", "ocudu"} else v
+    if isinstance(v, dict) and v and set(v) <= {"mock", "ocudu", "geo"}:
+        return v.get(variant, v.get("mock")) if variant == "geo" else v.get(variant)    # the geo twin: as the mock
+    return v
 
 
 # ── the environment and the external services ───────────────────────────────
@@ -409,12 +465,15 @@ def env_for(variant: str) -> dict:
     """The step process's environment: the backend (read at import), the tools' data folder, the LLM limits.
     Keys set to "" switch off what the server's own environment may have set."""
     base = {"USE_MOCK_RSG": "", "RAN_BACKEND": "", "OCUDU_FAKE": os.getenv("EXPLAINER_OCUDU_FAKE", ""),
-            "TRAFFIC_PROFILE": "", "LLM_MAX_TOKENS": os.getenv("LLM_MAX_TOKENS", "16384"),
+            "TRAFFIC_PROFILE": "", "MOCK_RSG_MODEL": "", "GEO_TWIN_DAY": "", "LLM_MAX_TOKENS": os.getenv("LLM_MAX_TOKENS", "16384"),
             "LLM_TIMEOUT": os.getenv("LLM_TIMEOUT", "300"), "OTEL_EXPORTER_OTLP_ENDPOINT": ""}
     if variant == "ocudu":       # the DU and CU-CP remote control as ocudu_rsg/run/run.sh publishes them
         return {**base, "RAN_BACKEND": "ocudu", "HARNESS_DATA_DIR": "data/ocudu",
                 "OCUDU_DU_WS": os.getenv("OCUDU_DU_WS", f"ws://127.0.0.1:{DU_PORT}"),
                 "OCUDU_CUCP_WS": os.getenv("OCUDU_CUCP_WS", f"ws://127.0.0.1:{DU_PORT + 1}")}
+    if variant == "geo":         # the twin's own data folder when it was built (python -m geo_twin.build_data)
+        data = "data/geo" if (ROOT / "data" / "geo").is_dir() else "data/synthetic"
+        return {**base, "USE_MOCK_RSG": "1", "MOCK_RSG_MODEL": "geo", "HARNESS_DATA_DIR": data}
     return {**base, "USE_MOCK_RSG": "1", "HARNESS_DATA_DIR": "data/synthetic"}
 
 
@@ -436,8 +495,11 @@ def _du_ok() -> bool:
         return False
 
 
-def preflight(variant: str) -> str | None:
-    """Why this variant cannot run now, or None."""
+def preflight(variant: str, scenario: str | None = None) -> str | None:
+    """Why this variant (and scenario) cannot run now, or None."""
+    sc = BY_ID.get(scenario or "")
+    if sc and sc.get("variants") and variant not in sc["variants"]:
+        return f"{sc['title']} runs on {', '.join(sc['variants'])} only"
     if os.getenv("EXPLAINER_STANDIN") != "1" and not _llm_ok():
         return f"Nemotron is not reachable at {LLM_URL} (~/agentran/ocudu_demo/scripts/llm.sh up)"
     if variant == "ocudu":
@@ -540,6 +602,19 @@ def check(scenario_id: str, r: dict) -> tuple[bool, str]:
     if sid == "coordination":
         b, lk = _cells(r, "coord.budget"), rej.get("coord.locked", [])
         return bool(b) and bool(lk), f"held by the budget: {nm(b)}; refused by the lock: {nm(lk)}; slept: {nm(sleeps)}"
+    if sid == "geo_handover":
+        g = r.get("geo_post") or {}
+        ho = r.get("ho_out_slept") or {}
+        moved = g.get("forced_handovers", 0) + g.get("stranded", 0)
+        return bool(sleeps) and sum(ho.values()) == g.get("forced_handovers", -1), \
+            f"slept {nm(sleeps)}; forced handovers {g.get('forced_handovers')} (off the slept cells: {ho}), " \
+            f"stranded {g.get('stranded')}, all handovers {g.get('handovers')}; {moved} users moved or lost"
+    if sid == "geo_match":
+        g = r.get("geo_post") or {}
+        u = r.get("util", {}).get("5")
+        return "match" in (g.get("events") or []) and u is not None and u >= 60 and 5 not in sleeps, \
+            f"day {g.get('day')} events {g.get('events')}; gNB02/C3 N1 PRB {u}%, active users " \
+            f"{r.get('stadium_users')}; slept: {nm(sleeps)}"
     if sid == "validator_veto":
         v = rej.get("gr.validator_veto", [])
         return bool(v) and not sleeps, f"vetoed {nm(v)}; sleeps applied: {nm(sleeps)}"

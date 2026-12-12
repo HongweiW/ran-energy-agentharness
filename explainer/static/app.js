@@ -103,7 +103,9 @@ async function showHome() {
   if (META.busy) html += `<div class="banner">A step is running: <a href="#/t/${esc(META.busy)}">${esc(META.busy)}</a></div>`;
   for (const g of META.groups) {
     html += `<h2>${esc(g.title)}</h2><p class="lead small">${esc(g.blurb)}</p><div class="grid">`;
-    for (const s of META.scenarios.filter((x) => x.group === g.id)) {
+    const shown = META.scenarios.filter((x) => x.group === g.id && (!x.variants || x.variants.includes(variant)));
+    if (!shown.length) { html = html.slice(0, html.lastIndexOf("<h2>")); continue; }     // a group of another network
+    for (const s of shown) {
       const t = last[s.id];
       const when = t && t.started ? new Date(t.started * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
       html += `<div class="card">

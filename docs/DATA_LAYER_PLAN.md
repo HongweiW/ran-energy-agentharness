@@ -255,6 +255,15 @@ fields, and set them from the twin's numbers (vehicle share about 1-2 % of users
 `full_harness_vtzcycle.py` a switch to `make_sim_fns_continuous`, which no runner calls yet, so that movement carries
 across steps.
 
+*Explainer (2026-12-12).* The harness explainer (`explainer/`, `docs/HARNESS_MESSAGE_FLOW_V2.html`) has the geo twin as a
+third network. Every scenario runs on it, with tools on `data/geo`, and two scenarios of its own: a sleep's users handing over
+by signal, and the match Saturday. Its Network message shows the twin's data path: day, snapshots, handover state,
+users by CQI, and per cell load, users, CQI, handovers and link failures. A recomputation of the same report says
+match. On Nemotron, 23 of 24 scenarios show their case naturally. Three use twin-specific times (peak gate and
+capacity levers at 13:00, deep sleep at 07:00), because the twin's cells are loaded differently from the calibrated
+mock's. The miss is the Planner agent on an alarm: on the twin the downtown cell is rolled back before 21:30, so
+the step goes to the agent on a rollback and a forecast miss instead.
+
 **Later.** Milan data for the zone curves (`ran-traffic-profiles`, waiting on the manual download); ray-traced coverage
 maps of a real city; UL power control.
 
@@ -268,7 +277,7 @@ maps of a real city; UL power control.
 | 3 | dashboard: users and CQI | M | done 2026-12-12 | feb7b0f |
 | 3b | counters averaged over the 15-minute step | S | done 2026-12-12 | 5994273 |
 | 4 | days that differ; history from the twin | M | done 2026-12-12 | f825ccb |
-| 5 | oCUDU users and per-UE CQI from the twin; VIAVI mobile config | M | oCUDU done 2026-12-12; VIAVI needs the RSG host | |
+| 5 | oCUDU users and per-UE CQI from the twin; VIAVI mobile config | M | oCUDU done 2026-12-12; VIAVI needs the RSG host | c762129 |
 
 Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks.
 
