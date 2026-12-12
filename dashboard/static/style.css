@@ -238,3 +238,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .preset span { color: var(--ink-2); font-size: 12px; }
 .preset:disabled { opacity: .5; cursor: not-allowed; }
 .howto ol { margin: 6px 0 0 18px; padding: 0; line-height: 1.7; }
+
+/* governance (plan step 9): the approval banner and the operator controls */
+#govBanner .approval { margin: 12px 18px 0; border: 1.5px solid var(--warn); }
+.actrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }

@@ -29,6 +29,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from agent.guard import field
+
 ROLES = frozenset({"cell_blocker"})
 
 # The fields each shape of cell_blocker data maps onto. A dataset uses one shape.
@@ -81,7 +83,7 @@ def cell_blocker(timestamp: pd.Timestamp | str, binding: dict) -> dict[int, str]
     ts = pd.Timestamp(timestamp)
 
     def reason(row) -> str:
-        return str(row[m["reason"]]) if m.get("reason") else "blocked"
+        return field(row[m["reason"]]) if m.get("reason") else "blocked"     # a dataset value: a token
 
     out: dict[int, str] = {}
     if CELL_BLOCKER_SHAPES["windows"] <= set(m):

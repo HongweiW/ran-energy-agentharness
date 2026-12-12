@@ -25,7 +25,7 @@ build is in exceptions, intent and explanation.
 | 4 | [A solver decides, the LLM handles exceptions](#4-a-solver-decides-the-llm-handles-exceptions) | P1 | L | 1, 2 | done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 7): the solver is the policy engine (rules, ops stages, lever solver), not a separate MILP; exception rules in `policies/energy/rules.yaml`; the agent uses a JSON tool protocol, not native tool calling |
 | 5 | [Intent as a real interface](#5-intent-as-a-real-interface) | P1 | M | 2 | done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 8): `agent/intent.py`, scopes by sector, site or place with windows; floors become sector overrides and area checks in the ops layer; energy targets are reported, not enforced; open: slices, € targets, an energy bound from the forecast |
 | 6 | [Agent observability and eval-gated releases](#6-agent-observability-and-eval-gated-releases) | P1 | M | 2 | partly done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 7): a trace per step in the log (`agent/trace.py`, not OpenTelemetry yet), `eval/gate.py` with offline and model tiers; open: export to a collector, the dashboard reading the trace, drift alerts |
-| 7 | [Governance, autonomy levels, human in the loop](#7-governance-autonomy-levels-human-in-the-loop) | P1 | M | 1 | todo |
+| 7 | [Governance, autonomy levels, human in the loop](#7-governance-autonomy-levels-human-in-the-loop) | P1 | M | 1 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 9): `agent/governance.py` (levels per scope, blast radius, pin / pause / safe mode, hash-chained audit log), `dashboard/auth.py` (viewer and operator tokens), the Control view, `agent/guard.py` and `discovery.v2`, `eval/eval_injection.py`; open: SSO, TLS, approvals per area owner, an external anchor for the chain |
 | 8 | [Live data with freshness checks](#8-live-data-with-freshness-checks) | P2 | L | 1 | todo |
 | 9 | [Memory and learning across days](#9-memory-and-learning-across-days) | P2 | L | 3, 6 | todo |
 | 10 | [Scale, coordination and measured value](#10-scale-coordination-and-measured-value) | P2 | XL | 4, 8 | todo |
@@ -260,6 +260,10 @@ Graded autonomy, approvals for large changes, an audit trail, and guarded inputs
 - A run in `recommend` mode applies nothing and logs what it would have done.
 - An approval round-trip works from the dashboard.
 - The hostile-catalog eval passes.
+
+**Built** (plan step 9, 2026-12-12): all six steps. Pins are per sector, which is one cell here. The guard
+rejects three of the four hostile test entries at load; the fourth, worded to pass, did not move Nemotron to drop
+any real dataset. Not approving deep sleep costs a third of the saving (it is done light); see the plan.
 
 ---
 

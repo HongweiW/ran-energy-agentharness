@@ -224,6 +224,11 @@ Every step in `iterations.jsonl` carries:
   format and attempts.
 - with `agentic` on: `mode` (`solver` or `agent`), `exceptions` (`{rule id: text}`), `agent` (status, turns,
   `tool_calls`, `escalate`), `tool_blocks.exceptions`; `explanation` and `investigation` when those sub-agents run.
+- with `--governance` (plan step 9, `agent/governance.py`): `recommended_actions` (approved by the loop, not applied:
+  a `recommend` scope or the loop paused, each with `why`), `governance` (the levels that applied, the approval
+  request and its outcome, `deep_to_light`, the overrides in force), and refusals in `rejected_actions` under the
+  guardrails `gov.safe_mode`, `gov.pinned`, `gov.approval_rejected` and `gov.approval_timeout`. An approved action
+  carries `approved_by`. The run's audit chain is in `RUN/governance/audit.jsonl`.
 
 To answer "why did cell 3 sleep at 01:15?", read the action's `rule_ids`. For "why did it not sleep?", look up that
 step's `rule_hits` and `rejected_actions` for cell 3.

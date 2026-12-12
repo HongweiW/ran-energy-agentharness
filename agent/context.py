@@ -46,6 +46,7 @@ from tools.energy_pricing     import query as energy_pricing_query
 from agent.policy             import DEFAULT_POLICY, Policy
 from agent.roles              import blocked_cells
 from agent.energy_policy        import Spec, default_spec, params_for
+from agent.guard                import field
 from agent.energy_policy.render import guidance_lines, lever_lines
 from agent.energy_policy.rules  import evaluate, evaluate_exceptions, evaluate_levers
 from agent.energy_policy.solver import solve as solve_levers
@@ -169,7 +170,7 @@ def assemble(
         lines.append("**Active faults (DO NOT sleep these cells):**")
         if active:
             for cid, v in active.items():
-                lines.append(f"  Cell {cid}: {v['fault_type']} (severity={v['severity']})")
+                lines.append(f"  Cell {cid}: {field(v['fault_type'])} (severity={field(v['severity'])})")
             faulty_ids = set(active.keys())
             candidates = sorted(cid for cid in cell_ids if cid not in faulty_ids)
             lines.append(f"  Sleep candidates (no active fault): {candidates}")

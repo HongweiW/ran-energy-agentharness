@@ -358,3 +358,8 @@ guardrails:
   - {id: gr.load_shift_set, doc: The Planner's sleeps are checked together for overload (as set.load_shift).}
   - {id: gr.validator_veto, doc: "The Validator can reject sleeps, never wakes: a wake only adds capacity."}
   - {id: gr.fail_closed, doc: An unusable Planner or Validator answer means no new sleeps (agent/safety.py).}
+  # governance (plan step 9, agent/governance.py): applied between the Validator and Sim 2, with --governance
+  - {id: gov.safe_mode, doc: "The operator set safe mode: no new sleeps or capacity cuts; wakes go."}
+  - {id: gov.pinned, doc: "The operator pinned the sector awake: its sleeps and cuts are refused, a sleeping cell there is woken."}
+  - {id: gov.approval_rejected, doc: "The sleep or cut needed approval (autonomy level approve, or the blast radius) and the operator rejected it."}
+  - {id: gov.approval_timeout, doc: "The sleep or cut needed approval and no decision came within approval.wait_s: no change."}

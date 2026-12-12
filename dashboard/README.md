@@ -26,11 +26,23 @@ One cursor, the current 15-minute step, drives every view.
 | **KPIs & power** `#/kpi` | the run's reward, sleep share, QoS misses, switches and energy saved; larger day charts; measured DU CPU power and the digital twin's error (oCUDU runs); for a run with structured intents (`--intents`), a tile per intent and a strip of its status per step (met / at risk / missed, colour and height; hover for the value and why); a cell × time PRB heatmap; the step table | any day chart |
 | **Cells** `#/cell/<site>/<sector>` | one sector: N1 and N12 PRB load, the N1 cell's user throughput, asleep periods, offered users (oCUDU), every decision on the cell with its reason | a cell on the map, a heatmap row |
 | **Agent flow** `#/flow` | a sequence diagram of the step's messages between RAN, harness, tools, Planner, digital twin and Validator; click a message to read it (KPI report, tool context, the Planner's raw reply, the Sim 1 prediction, the Validator's verdict, the actions applied); time per step and decisions per step over the day | the closed-loop card, a decision in the log |
+| **Control** `#/gov` | for a run with `--governance`: the autonomy levels and what needs approval; recommended actions and approvals so far; the audit chain's state; pause / resume, safe mode, pin a sector awake (operator role, a reason each); the audit log's tail. A pending approval shows as a banner on every view, with Approve and Reject | tab |
 | **Runs & launch** `#/runs` | one-click demos; every `output/run_*` folder; a form to start a run with a chosen network, condition, LLM, traffic profile, intent, length and pace | tab, ＋ New demo run |
 
 The sequence diagram adapts to the condition: Baseline A has no LLM, Baseline B no tools, twin or
 Validator. The tool context and the Sim 1 / Sim 2 replies are logged since 2026-12-10
 (`agent/harness.py`); older runs show the rest and say what is missing.
+
+## Sign-in and roles
+
+    python -m dashboard.auth add ana operator --file tokens.yaml   # prints the token once; the file keeps its sha256
+    python -m dashboard.auth add vic viewer --file tokens.yaml
+    .venv/bin/python dashboard/server.py --host 0.0.0.0 --auth tokens.yaml
+
+With `--auth`, every `/api/` call needs a token (Sign in, top right; kept in the browser): a `viewer` reads, an
+`operator` also launches and stops runs, approves and overrides. Without `--auth`, a server on a loopback address
+treats callers as the local operator, as before, and a server on any other address is read-only. Tokens do not
+expire and there is no TLS: for anything beyond a lab, put a reverse proxy with TLS and SSO in front.
 
 ## Launching runs
 

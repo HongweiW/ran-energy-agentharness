@@ -7,19 +7,22 @@
 import { h, svg, css, hhmm, dayChart, stepBars, heatmap, ramp, showTip, hideTip } from './charts.js';
 
 const S = { meta: null, runs: [], runId: null, run: null, cur: 0, playing: false, timer: null,
-  view: 'main', param: null, flowMsg: 0, lastRenderKey: '', error: '' };
+  view: 'main', param: null, flowMsg: 0, lastRenderKey: '', error: '', who: null, signedOut: false, gov: null };
 const $ = id => document.getElementById(id);
 
 const BACKEND = { mock: 'VIAVI mock', viavi: 'VIAVI AI RSG', ocudu: 'oCUDU live', unknown: 'backend not recorded' };
 const KIND = { rules: 'Baseline A · rules', openloop: 'Baseline B · open-loop LLM', twin: 'Baseline C · twin + validator', full: 'Full harness' };
 const TIER_FILL = { off_peak: '--tier-off', shoulder: '--tier-sh', peak: '--tier-pk' };
 
-async function api(path, opts) {
-  const r = await fetch(path, opts);
+async function api(path, opts = {}) {
+  const tok = localStorage.getItem('token');
+  const r = await fetch(path, { ...opts, headers: { ...(opts.headers || {}), ...(tok ? { Authorization: `Bearer ${tok}` } : {}) } });
   const j = await r.json();
+  if (r.status === 401) { S.who = null; S.signedOut = true; renderSign(); }
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
+const post = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 const steps = () => (S.run ? S.run.steps : []);
 const cur = () => steps()[S.cur];
 const fmt1 = v => (v === null || v === undefined ? '–' : (+v).toFixed(1));
@@ -106,7 +109,14 @@ function render(force = false) {
 
   const v = $('view');
   try {
+    if (S.signedOut) {                // the server wants a token (--auth) and none, or a wrong one, is held
+      v.replaceChildren(h('div', { class: 'card howto' }, h('h2', { text: 'Sign in to see the runs' }),
+        h('p', { text: 'This dashboard needs a token. Press Sign in (top right) and paste yours.' }),
+        h('p', { class: 'muted', text: 'An administrator makes one with: python -m dashboard.auth add NAME viewer|operator --file FILE' })));
+      return;
+    }
     if (S.view === 'runs') return renderRuns(v);
+    if (S.view === 'gov') return renderGov(v);
     if (!S.run || !steps().length) {
       v.replaceChildren(h('div', { class: 'card howto' }, h('h2', { text: S.run && S.run.meta.running ? 'Run starting…' : 'Nothing to show yet' }),
         S.run && S.run.meta.running ? h('p', { class: 'muted', text: 'The run has started; the first 15-minute step appears here as soon as it is logged.' })
@@ -816,6 +826,114 @@ async function renderRuns(v) {
   v.replaceChildren(quick, h('div', { class: 'row2' }, form, list));
 }
 
+// ── governance (agent/governance.py, plan step 9) ────────────────────────────
+// Sign-in: a bearer token from dashboard/auth.py, kept in this browser. The role decides what the buttons do:
+// a viewer sees the approvals and overrides, an operator answers them (each with a reason, for the audit log).
+async function whoami() {
+  try { S.who = await api('/api/whoami'); S.signedOut = false; } catch (e) { S.who = null; }
+  renderSign();
+}
+function renderSign() {
+  const b = $('signBtn');
+  b.textContent = S.who ? `● ${S.who.user} · ${S.who.role}` : 'Sign in';
+  b.title = S.who ? `signed in (${S.who.auth}); click to sign out` : 'Sign in with a dashboard token (dashboard/auth.py)';
+}
+const isOperator = () => S.who && S.who.role === 'operator';
+const govOn = () => S.run && S.run.meta.config && S.run.meta.config.governance;
+
+async function pollGov() {
+  if (!S.runId || !govOn()) { S.gov = null; renderBanner(); return; }
+  let g = null;
+  try { g = await api(`/api/governance?id=${encodeURIComponent(S.runId)}`); } catch (e) { g = null; }
+  const changed = JSON.stringify(g) !== JSON.stringify(S.gov);
+  S.gov = g;
+  if (!changed) return;              // re-render only on a change, so a reason being typed is not lost
+  renderBanner();
+  if (S.view === 'gov') render(true);
+}
+
+// A reason input that keeps what was typed (and the focus) when its view is drawn again
+function reasonBox(id, ph) {
+  const old = $(id), focused = old && document.activeElement === old;
+  const el = h('input', { type: 'text', id, placeholder: ph, style: 'flex:1;min-width:220px', value: old ? old.value : '' });
+  if (focused) requestAnimationFrame(() => { el.focus(); el.setSelectionRange(el.value.length, el.value.length); });
+  return el;
+}
+async function act(path, body, reasonId) {
+  const reason = ($(reasonId) || {}).value || '';
+  if (!reason.trim()) { alert('Give a reason: it goes into the audit log.'); return; }
+  try { await post(`${path}?id=${encodeURIComponent(S.runId)}`, { ...body, reason }); await pollGov(); }
+  catch (e) { alert(e.message); }
+}
+
+// An approval request the run is waiting on: on top of every view, until it is decided or times out
+function renderBanner() {
+  const el = $('govBanner'), p = S.gov && S.gov.pending;
+  if (!p) { el.replaceChildren(); el.dataset.req = ''; return; }
+  if (el.dataset.req === `${p.id}|${isOperator()}`) return;   // the same request is already shown
+  el.dataset.req = `${p.id}|${isOperator()}`;
+  const rows = p.actions.map(a => h('tr', {}, h('td', { text: a.action }), h('td', { text: a.sector || `cell ${a.cell_id}` }),
+    h('td', { text: a.lever && a.lever !== 'carrier_sleep' ? `${a.lever} → ${a.state}` : '' }), h('td', { text: a.why_approval }),
+    h('td', { class: 'muted', text: a.why_approval === 'blast radius: deep sleep' ? 'sleeps light' : 'not done' })));
+  const can = isOperator();
+  el.replaceChildren(h('div', { class: 'card approval' },
+    h('h2', {}, `⚠ Approval needed · step ${p.step} · ${String(p.timestamp).slice(11, 16)}`,
+      h('span', { class: 'muted', text: `the run waits up to ${p.expires_in_s} s for an answer; a rejection or no answer is "not approved"` })),
+    h('table', { class: 'tbl' }, h('thead', {}, h('tr', {}, ...['Action', 'Sector', 'Lever', 'Why it needs approval', 'If not approved'].map(t => h('th', { text: t })))), h('tbody', {}, ...rows)),
+    h('div', { class: 'actrow' }, reasonBox('apReason', 'reason (required, logged)'),
+      h('button', { class: 'btn primary', disabled: can ? null : 'disabled', text: '✓ Approve', onclick: () => act('/api/approve', { request: p.id, decision: 'approve' }, 'apReason') }),
+      h('button', { class: 'btn', disabled: can ? null : 'disabled', text: '✕ Reject', onclick: () => act('/api/approve', { request: p.id, decision: 'reject' }, 'apReason') }),
+      can ? null : h('span', { class: 'muted small', text: 'sign in as an operator to answer' }))));
+}
+
+function renderGov(v) {
+  if (!S.run) { v.replaceChildren(h('div', { class: 'card', text: 'Open a run first.' })); return; }
+  const cfg = govOn();
+  if (!cfg) {
+    v.replaceChildren(h('div', { class: 'card howto' }, h('h2', { text: 'No governance in this run' }),
+      h('p', { class: 'muted', text: 'Runs launched with --governance (policies/governance/*.yaml) have autonomy levels, approvals, operator overrides and an audit log. This run applies what the loop approves.' })));
+    return;
+  }
+  const g = S.gov || { overrides: {}, audit_tail: [] }, o = g.overrides || {}, can = isOperator();
+  const scopeName = sc => sc === 'all' ? 'all' : Object.values(sc).map(v => [].concat(v).join(', ')).join(' · ');
+  const lv = [cfg.name, ...(cfg.scopes || []).map(x => `${scopeName(x.scope)}: ${x.level}`)].join(' · ');
+  const br = [cfg.max_changes_per_step ? `at most ${cfg.max_changes_per_step} sleeps or cuts a step` : null,
+    cfg.deep_sleep ? 'deep sleep' : null, cfg.after_quarantine ? 'first sleep after a quarantine' : null].filter(Boolean).join(', ');
+  const done = steps().slice(0, S.cur + 1);
+  const tiles = h('div', { class: 'tiles' },
+    tile('Autonomy by default', cfg.default, '', lv),
+    tile('Needs approval', br ? '' : 'none', '', br ? `even when autonomous: ${br} · wait ${cfg.wait_s} s${cfg.auto ? ` · auto ${cfg.auto}` : ''}` : ''),
+    tile('Recommended, not applied', `${done.reduce((n, d) => n + (d.recommended || []).length, 0)}`, '', 'actions the loop approved in recommend scopes or while paused'),
+    tile('Approvals', `${done.filter(d => d.governance && d.governance.approval).length}`, 'requests',
+      Object.entries(done.reduce((c, d) => { const a = d.governance && d.governance.approval; if (a) c[a.outcome] = (c[a.outcome] || 0) + 1; return c; }, {})).map(([k, n]) => `${n} ${k}`).join(' · ') || 'none yet'),
+    tile('Audit chain', g.audit ? (g.audit.ok ? '✓ intact' : '✕ broken') : '–', '', g.audit ? `${g.audit.entries} entries${g.audit.ok ? '' : ` · first bad ${g.audit.first_bad}: ${g.audit.why}`}` : 'no audit log'));
+  const keys = S.run.meta.cell_keys || [];
+  const btn = (label, body, on) => h('button', { class: `btn${on ? ' primary' : ''}`, disabled: can ? null : 'disabled', text: label, onclick: () => act('/api/override', body, 'ovReason') });
+  const pinSel = h('select', { id: 'pinSel' }, ...keys.map(k => h('option', { value: k, text: k })));
+  const ctl = h('div', { class: 'card' }, h('h2', {}, 'Operator overrides', h('span', { class: 'muted', text: 'each is logged with your name and reason · the run picks it up at its next step' })),
+    h('div', { class: 'actrow' }, reasonBox('ovReason', 'reason (required, logged)')),
+    h('div', { class: 'actrow' },
+      o.paused ? btn('Resume the loop', { kind: 'resume' }, true) : btn('Pause the loop (apply nothing)', { kind: 'pause' }),
+      o.safe_mode ? btn('Leave safe mode', { kind: 'normal' }, true) : btn('Safe mode (no new sleeps or cuts)', { kind: 'safe_mode' }),
+      pinSel, h('button', { class: 'btn', disabled: can ? null : 'disabled', text: 'Pin awake', onclick: () => act('/api/override', { kind: 'pin', sector: pinSel.value }, 'ovReason') })),
+    h('div', { class: 'actrow' }, h('span', { class: 'muted small', text: 'Pinned: ' }),
+      ...((o.pinned || []).length ? o.pinned.map(k => h('button', { class: 'btn', disabled: can ? null : 'disabled', text: `${k} ✕`, title: 'unpin', onclick: () => act('/api/override', { kind: 'unpin', sector: k }, 'ovReason') })) : [h('span', { class: 'muted small', text: 'none' })])),
+    can ? null : h('p', { class: 'muted small', text: 'Sign in as an operator to use these.' }));
+  const audit = h('div', { class: 'card' }, h('h2', {}, 'Audit log', h('span', { class: 'muted', text: 'RUN/governance/audit.jsonl · hash-chained · python -m agent.governance verify RUN' })),
+    h('div', { class: 'scroll' }, h('table', { class: 'tbl' }, h('thead', {}, h('tr', {}, ...['#', 'Time (UTC)', 'Entry', 'By', 'What', 'Hash'].map(t => h('th', { text: t })))),
+      h('tbody', {}, ...[...(g.audit_tail || [])].reverse().map(e => h('tr', {}, h('td', { text: e.seq }), h('td', { text: String(e.time).slice(11, 19) }),
+        h('td', { text: e.kind }), h('td', { text: e.actor }), h('td', { text: auditWhat(e) }), h('td', { class: 'num', text: String(e.hash).slice(0, 10) })))))));
+  v.replaceChildren(tiles, ctl, h('div', { style: 'height:12px' }), audit);
+}
+function auditWhat(e) {
+  const d = e.data || {};
+  if (e.kind === 'step') return `step ${d.step}: applied ${(d.applied || []).length}, recommended ${(d.recommended || []).length}, refused ${(d.refused || []).length}`;
+  if (e.kind === 'approval.requested') return `${(d.actions || []).length} action(s) · ${d.id}`;
+  if (e.kind === 'approval.decided') return `${d.outcome}${d.reason ? ` · ${d.reason}` : ''}`;
+  if (e.kind.startsWith('operator.')) return `${d.sector ? d.sector + ' · ' : ''}${d.decision ? d.decision + ' · ' : ''}${d.reason || ''}`;
+  return JSON.stringify(d).slice(0, 120);
+}
+
 // ── wiring ──────────────────────────────────────────────────────────────────
 function route() {
   const [, view, param] = (location.hash || '#/main').split('/');
@@ -829,6 +947,11 @@ $('pPrev').addEventListener('click', () => { stop(); go(S.cur - 1); });
 $('pNext').addEventListener('click', () => { stop(); go(S.cur + 1); });
 $('pSpeed').addEventListener('change', () => { if (S.playing) play(); });
 $('pSlider').addEventListener('input', e => { stop(); go(+e.target.value); });
+$('signBtn').addEventListener('click', async () => {
+  if (S.who && S.who.auth === 'tokens') { if (confirm('Sign out?')) { localStorage.removeItem('token'); await whoami(); } return; }
+  const t = prompt('Dashboard token (python -m dashboard.auth add NAME ROLE --file F):');
+  if (t) { localStorage.setItem('token', t.trim()); await whoami(); await loadRuns().catch(() => {}); render(true); }
+});
 $('themeBtn').addEventListener('click', () => {
   const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); render(true);
@@ -844,8 +967,10 @@ let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTime
 document.documentElement.dataset.theme = localStorage.getItem('theme') || 'dark';
 
 (async () => {
-  try { await loadRuns(new URLSearchParams(location.search).get('run')); } catch (e) { $('view').replaceChildren(h('div', { class: 'card err', text: `Cannot reach the dashboard server: ${e.message}` })); }
+  await whoami();
+  try { await loadRuns(new URLSearchParams(location.search).get('run')); } catch (e) { if (!S.signedOut) $('view').replaceChildren(h('div', { class: 'card err', text: `Cannot reach the dashboard server: ${e.message}` })); }
   route();
   setInterval(poll, 1500);
+  setInterval(pollGov, 1500);
   setInterval(() => { if (!S.run || !S.run.meta.running) loadRuns().catch(() => {}); }, 15000);
 })();

@@ -26,6 +26,12 @@ Cases (each a 96-step day at 5 Mbit/s):
                           exceptions, explainer and investigator (policies/
                           agentic.yaml, plan step 7); with the stand-ins it must
                           decide as full_ops; it adds agent_steps and llm_calls
+             gov_recommend  full_ops in shadow mode (policies/governance/
+                          recommend.yaml, plan step 9): nothing applied, the
+                          recommendations logged (recommended column)
+             gov_guarded  full_ops, autonomous within a blast radius: at most 4
+                          sleeps or cuts a step; more, deep sleeps and first sleeps
+                          after a quarantine need approval, which never comes
              intents      per_cell + structured intents (policies/intents/
                           downtown_day.yaml, plan step 8): the network at 5,
                           downtown at 7 Mbit/s by day, 12 kWh a day; it adds
@@ -93,8 +99,10 @@ POLICY_CONDITIONS = {"ops_users": "policies/user_aware.yaml", "multi_lever": "po
 POLICY_OPS = {"per_cell_anytime": "ops_deep_anytime"}
 AGENTS = {"agentic": "explainer,investigator"}      # the sub-agents a condition switches on (plan step 7)
 INTENTS = {"intents": "policies/intents/downtown_day.yaml"}   # structured intents (plan step 8)
+GOVERNANCE = {"gov_recommend": "policies/governance/recommend.yaml",   # plan step 9
+              "gov_guarded": "policies/governance/guarded.yaml"}
 CONDITIONS = ["rules", "full", "full_ops", "ops_deep_anytime", "ops_change", "ops_energy", "ops_verify",
-              "ops_users", "multi_lever", "per_cell", "agentic", "intents"]
+              "ops_users", "multi_lever", "per_cell", "agentic", "intents", "gov_recommend", "gov_guarded"]
 PROFILES = ["weekday", "weekend", "stadium_event", "stadium_local"]
 
 
@@ -142,6 +150,8 @@ def run_case(case: dict, root: Path, intent: str, iterations: int, llm: str, pol
     elif cond in ABLATIONS:
         cfg_path = root / "configs" / f"{cond}.yaml"
         cmd += ["--condition", "full_ops", "--ops", str(cfg_path)]
+    elif cond in GOVERNANCE:
+        cmd += ["--condition", "full_ops", "--governance", GOVERNANCE[cond]]
     else:
         cmd += ["--condition", cond]
         if cond == "rules":
@@ -163,6 +173,10 @@ def run_case(case: dict, root: Path, intent: str, iterations: int, llm: str, pol
         out.update(agentic_counts(rows))
     if any(r.get("intents") for r in rows):  # structured intents (plan step 8)
         out["intents_met"] = intent_shares(rows)
+    if any(r.get("governance") or r.get("recommended_actions") for r in rows):     # plan step 9
+        out["recommended"] = sum(len(r.get("recommended_actions") or []) for r in rows)
+        out["gov_refused"] = sum(1 for r in rows for x in r.get("rejected_actions") or []
+                                 if str(x.get("rejected_by", "")).startswith("gov."))
     return out
 
 
@@ -171,7 +185,7 @@ COLUMNS = ["kwh_per_day", "eur_per_day", "sleep_fraction", "qos_viol_mean", "avo
            "late_wakes", "deep_cell_h", "reward", "users_per_sleep", "sleeps_with_users", "protected_sleeps",
            "p5_mbps", "p5_below_intent", "lever_changes", "kwh_by_lever", "symbol_kwh_per_day",
            "event_cells", "event_others", "event_guard_steps", "event_sector_viol", "event_cells_asleep",
-           "agent_steps", "llm_calls", "escalations", "investigations", "intents_met"]
+           "agent_steps", "llm_calls", "escalations", "investigations", "intents_met", "recommended", "gov_refused"]
 
 
 def to_markdown(results: list[dict]) -> str:

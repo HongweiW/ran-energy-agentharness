@@ -1,0 +1,12 @@
+# Autonomous within a tight blast radius, unattended (wait_s 0: no approval ever comes). At most 4 sleeps or
+# cuts a step, the rest not done; a deep sleep is done light; a first sleep after a quarantine is not done.
+# For the A/B study: what the approval rules cost when nobody answers.
+name: guarded
+autonomy:
+  default: autonomous
+approval:
+  wait_s: 0
+  blast_radius:
+    max_changes_per_step: 4
+    deep_sleep: true
+    after_quarantine: true

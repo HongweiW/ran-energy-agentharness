@@ -14,9 +14,11 @@
     <a href="#/kpi" data-v="kpi">KPIs &amp; power</a>
     <a href="#/cell" data-v="cell">Cells</a>
     <a href="#/flow" data-v="flow">Agent flow</a>
+    <a href="#/gov" data-v="gov">Control</a>
     <a href="#/runs" data-v="runs">Runs &amp; launch</a>
   </nav>
   <div class="spacer"></div>
+  <button class="btn" id="signBtn" title="Sign in with a dashboard token (dashboard/auth.py)">Sign in</button>
   <button class="btn" id="themeBtn" title="Switch light / dark">◐ Theme</button>
 </header>
 
@@ -51,6 +53,7 @@
   <label class="small muted"><input type="checkbox" id="pFollow" checked> follow live</label>
 </div>
 
+<div id="govBanner" role="region" aria-live="polite"></div>
 <main id="view"></main>
 
 <script type="module" src="app.js"></script>

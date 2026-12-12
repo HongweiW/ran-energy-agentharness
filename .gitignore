@@ -46,3 +46,6 @@ paper/*.pdf
 
 # Benchmark model list (internal endpoint URLs); eval/models.example.yaml is the template
 eval/models.yaml
+
+# dashboard sign-in (dashboard/auth.py): sha256 of each token, still not for the repo
+tokens*.yaml

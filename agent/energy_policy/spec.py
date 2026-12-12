@@ -65,7 +65,8 @@ STAGES = {
     "sleep_depth":    ("depth.choose", "depth.not_worth", "depth.warmup"),
 }
 GUARDRAILS = ("gr.on_menu", "gr.only_candidates", "gr.harness_wakes", "gr.qos_wake", "gr.certified",
-              "gr.load_shift_set", "gr.validator_veto", "gr.fail_closed")
+              "gr.load_shift_set", "gr.validator_veto", "gr.fail_closed",
+              "gov.safe_mode", "gov.pinned", "gov.approval_rejected", "gov.approval_timeout")
 TOGETHER_CHECKS = frozenset({"load_shift"})
 
 

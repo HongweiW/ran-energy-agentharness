@@ -1,0 +1,5 @@
+# Shadow mode (agent/governance.py, plan step 9): the loop decides every step and applies nothing; what it
+# would have done is logged as recommended_actions and in RUN/governance/audit.jsonl.
+name: recommend
+autonomy:
+  default: recommend

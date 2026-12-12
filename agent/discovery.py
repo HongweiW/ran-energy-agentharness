@@ -23,8 +23,9 @@ AgentHarness; eval/eval_discovery.py and eval/benchmark.py score it alone.
 resolve() is also used without an LLM (oracle selections in tests and the
 maintenance scenario).
 
-NOTE: SYSTEM_PROMPT (agent/prompts/discovery.v1.md) is sent to the LLM verbatim; editing it changes the
-discovery eval results.
+NOTE: SYSTEM_PROMPT (agent/prompts/discovery.v2.md) is sent to the LLM verbatim; editing it changes the
+discovery eval results. v2 (plan step 9) reads the catalog framed as data (agent/guard.py); discover(...,
+framed=False) sends v1 and the unframed catalog, for the injection eval's comparison.
 """
 from __future__ import annotations
 
@@ -42,7 +43,8 @@ from agent.llm_json import find_json
 from agent.replies import is_selection
 from agent.context import ALL_TOOLS
 
-SYSTEM_PROMPT = load("discovery.v1")      # agent/prompts/discovery.v1.md
+SYSTEM_PROMPT = load("discovery.v2")      # agent/prompts/discovery.v2.md
+SYSTEM_PROMPT_V1 = load("discovery.v1")   # before the catalog was framed as data
 
 @dataclass
 class DiscoveryResult:
@@ -146,6 +148,7 @@ def discover(
     operator_intent: str,
     catalog: dict[str, dict],
     enforce_safety: bool = True,
+    framed: bool = True,
 ) -> DiscoveryResult:
     """Ask the LLM to choose datasets from the catalog, then resolve() them.
 
@@ -154,11 +157,11 @@ def discover(
     """
     user_message = (
         f"### Operator Intent\n{operator_intent} minimum per-user throughput\n\n"
-        f"### Data Catalog\n{catalog_prompt(catalog)}\n\n"
+        f"### Data Catalog\n{catalog_prompt(catalog, framed)}\n\n"
         f"Respond with the JSON selection."
     )
     reply = call(llm, [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": SYSTEM_PROMPT if framed else SYSTEM_PROMPT_V1},
         {"role": "user",   "content": user_message},
     ], reply="discovery.selection")
     raw, elapsed = reply.raw, reply.elapsed_s     # a failed call selects nothing; certified data is still kept

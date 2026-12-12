@@ -175,6 +175,7 @@ PROMPT_HASHES = {   # the text each id sends with the default parameters; a new 
     "planner.v3": "a527bf716d55", "validator.v2": "dd60483cc549",    # the capacity levers (plan step 5)
     "planner.v4": "6426e96cfabe", "author.v1": "2a5d1d7d798c",              # the agentic layer (plan step 7)
     "intent.v1": "87f025b939ee",                                            # structured intents (plan step 8)
+    "discovery.v2": "bf9466279977",                                         # the catalog framed as data (plan step 9)
 }
 
 

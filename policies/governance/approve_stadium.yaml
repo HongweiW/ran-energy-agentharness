@@ -1,0 +1,14 @@
+# The stadium's sectors wait for an operator; the rest is autonomous within a blast radius. Approvals come from
+# the dashboard (operator role); a step waits wait_s for the decision, then does not make the stadium changes.
+# Deep sleep is left to the policy here: asking for it at every night step trains the operator to click approve.
+name: approve_stadium
+autonomy:
+  default: autonomous
+  scopes:
+    - {scope: {places: [stadium]}, level: approve}
+approval:
+  wait_s: 120
+  blast_radius:
+    max_changes_per_step: 6
+    deep_sleep: false
+    after_quarantine: true

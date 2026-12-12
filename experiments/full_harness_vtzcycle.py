@@ -93,6 +93,7 @@ def run(
     planner_prompt: str | None = None,
     agents: frozenset[str] | set[str] = frozenset(),
     intents=None,
+    governance=None,
 ) -> list[dict]:
     """Run n_iterations 15-minute steps of the closed loop; return the log rows.
 
@@ -108,6 +109,8 @@ def run(
     intents: the operator's structured intents (agent/intent.IntentSet, plan step 8); their network
     floor, if they set one, replaces operator_intent, and they are checked again against the
     network's sectors at the first step.
+    governance: an agent/governance.GovernanceConfig (plan step 9); its approvals, operator events and
+    audit log live in run_dir/governance/ (in memory without a run_dir).
     """
     if intents is not None and intents.network_mbps() is not None:
         operator_intent = f"{intents.network_mbps():g} Mbps"
@@ -131,6 +134,7 @@ def run(
         planner_system_prompt=planner_prompt,
         agents=agents,
         intents=intents,
+        governance=_governance(governance, run_dir),
     )
 
     # midnight today (or the resumed run's); iterations advance virtually
@@ -211,6 +215,24 @@ def run(
 SUBAGENTS = frozenset({"explainer", "investigator"})
 
 
+def _governance(cfg, run_dir):
+    if cfg is None:
+        return None
+    from agent.governance import Governance
+    return Governance(cfg, run_dir)
+
+
+def load_governance_file(path: str | None):
+    """--governance FILE -> the checked GovernanceConfig (None without one); a bad config stops the run."""
+    if not path:
+        return None
+    from agent.governance import GovernanceError, load_governance
+    try:
+        return load_governance(path)
+    except GovernanceError as e:
+        raise SystemExit(f"--governance {path}: rejected\n  " + "\n  ".join(str(e).splitlines()))
+
+
 def load_intent_file(path: str | None):
     """--intents FILE -> the checked IntentSet (None without one); a rejected set stops the run."""
     if not path:
@@ -277,6 +299,11 @@ def main():
              "Planner prompt planner.v1.",
     )
     parser.add_argument(
+        "--governance", default=None,
+        help="autonomy levels, approvals and the audit log (agent/governance.py, e.g. "
+             "policies/governance/recommend.yaml for shadow mode).",
+    )
+    parser.add_argument(
         "--intents", default=None,
         help="structured intents (agent/intent.py, e.g. policies/intents/downtown_day.yaml): per-area floors "
              "and an energy target; checked before the run (python -m agent.intent check FILE).",
@@ -294,6 +321,7 @@ def main():
     safety = PERMISSIVE if fallback == "permissive" else SafetyConfig()
     planner_prompt = LEGACY_SYSTEM_PROMPT if args.legacy else None
     intents = load_intent_file(args.intents)
+    governance = load_governance_file(args.governance)
 
     enabled    = frozenset(args.tools)
     discovery  = None
@@ -324,6 +352,8 @@ def main():
         label += f"_ops-{ops.name}"
     if intents is not None:
         label += "_intents"
+    if governance is not None:
+        label += f"_gov-{governance.name}"
     condition  = f"{label}__{model_slug}"
 
     planner_id   = args.model or os.getenv("LLM_MODEL", "")
@@ -353,6 +383,7 @@ def main():
             "fallback":        fallback,
             "planner_prompt":  prompt_id(planner_prompt),
             **({"intents": intents.to_dict()} if intents is not None else {}),
+            **({"governance": governance.to_dict()} if governance is not None else {}),
         })
 
     print(f"Running: {condition}")
@@ -364,7 +395,7 @@ def main():
         planner_model_id=planner_id, validator_model_id=validator_id, policy=policy,
         bindings=discovery.bindings if discovery is not None else None, resume=resume, ops=ops,
         safety=safety, planner_prompt=planner_prompt, agents=parse_agents(args.agents),
-        intents=intents)
+        intents=intents, governance=governance)
 
 
 if __name__ == "__main__":

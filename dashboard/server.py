@@ -11,6 +11,14 @@ page in dashboard/static/ and a small JSON API over output/run_*:
     GET  /api/run?id=&since=    one run normalised by dashboard/runs.py (steps from `since`)
     POST /api/launch            start dashboard/launch_run.py (JSON: backend, condition, llm, ...)
     POST /api/stop?id=          stop a run this server started
+    GET  /api/governance?id=    the run's pending approval, overrides in force, audit tail and chain check
+    POST /api/approve?id=       {"request", "decision": approve|reject, "reason"}: answer the pending request
+    POST /api/override?id=      {"kind": pin|unpin|pause|resume|safe_mode|normal, "sector", "reason"}
+
+Sign-in (dashboard/auth.py, plan step 9): with --auth FILE every /api/ call needs a bearer token, a viewer's
+for GETs and an operator's for POSTs; the user and the reason go into the run's operator log and its audit
+chain (agent/governance.py). Without --auth a loopback server treats callers as the local operator and any
+other address is read-only.
 
 Backends: "mock" (the VIAVI stand-in in mock_rsg/), "viavi" (needs RSG_HOST
 and the VIAVI ADK), "ocudu" (the live DU, ocudu_rsg/run/run.sh up) and
@@ -37,12 +45,15 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 os.chdir(PROJECT_ROOT)
 
+from agent.governance import GovernanceError, operator_event, state_of  # noqa: E402
+from dashboard.auth import Auth  # noqa: E402
 from dashboard.runs import normalize, run_summary  # noqa: E402
 from tools.traffic_profile import available as available_profiles  # noqa: E402
 
 OUTPUT_DIR = PROJECT_ROOT / "output"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 PROCS: dict[str, subprocess.Popen] = {}
+AUTH = Auth(None, "127.0.0.1")           # set by main() from --host and --auth
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
 VLLM_URL = os.getenv("VLLM_URL", "http://localhost:8000")
@@ -215,12 +226,26 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return d
 
+    def _who(self) -> tuple[str, str] | None:
+        return AUTH.who(self.headers.get("Authorization"))
+
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         try:
+            if u.path.startswith("/api/"):
+                who = self._who()
+                if who is None:
+                    return self._json({"error": "sign in: this dashboard needs a token", "auth": AUTH.mode}, 401)
+            if u.path == "/api/whoami":
+                return self._json({"user": who[0], "role": who[1], "auth": AUTH.mode})
             if u.path == "/api/meta":
-                return self._json(meta())
+                return self._json({**meta(), "auth": {"mode": AUTH.mode, "user": who[0], "role": who[1]}})
+            if u.path == "/api/governance":
+                d = self._run_dir(q)
+                if d is None:
+                    return self._json({"error": "no such run"}, 404)
+                return self._json(state_of(d))
             if u.path == "/api/runs":
                 return self._json(list_runs())
             if u.path == "/api/run":
@@ -245,8 +270,32 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         try:
+            who = self._who()
+            if who is None:
+                return self._json({"error": "sign in: this dashboard needs a token"}, 401)
+            if who[1] != "operator":
+                return self._json({"error": "the operator role is needed for this" + (
+                    "; this server has no --auth and listens beyond localhost, so it is read-only"
+                    if AUTH.mode == "read-only" else "")}, 403)
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n) or b"{}")
+            if u.path in ("/api/approve", "/api/override"):
+                d = self._run_dir(q)
+                if d is None:
+                    return self._json({"error": "no such run"}, 404)
+                reason = str(body.get("reason") or "").strip()
+                if not reason:
+                    return self._json({"error": "give a reason: it goes into the audit log"}, 400)
+                if u.path == "/api/approve":
+                    pending = state_of(d)["pending"]
+                    if not pending or pending.get("id") != body.get("request"):
+                        return self._json({"error": "no such pending request (decided or timed out)"}, 409)
+                    e = operator_event(d, "decision", who[0], who[1], reason, request=pending["id"],
+                                       decision=body.get("decision"))
+                else:
+                    e = operator_event(d, str(body.get("kind")), who[0], who[1], reason,
+                                       **({"sector": str(body["sector"])} if body.get("sector") else {}))
+                return self._json({"logged": e})
             if u.path == "/api/launch":
                 return self._json(launch(body))
             if u.path == "/api/stop":
@@ -257,7 +306,7 @@ class Handler(BaseHTTPRequestHandler):
                 (d / "stopped").write_text(datetime.now().isoformat())   # so a restarted server knows
                 return self._json({"stopped": d.name})
             return self._json({"error": "not found"}, 404)
-        except ValueError as exc:
+        except (ValueError, GovernanceError) as exc:
             return self._json({"error": str(exc)}, 400)
         except Exception as exc:
             return self._json({"error": repr(exc)}, 500)
@@ -267,10 +316,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="RAN energy harness demo dashboard")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8090)
+    ap.add_argument("--auth", default=None, help="token file (python -m dashboard.auth add NAME ROLE --file F)")
     a = ap.parse_args()
+    global AUTH
+    AUTH = Auth(a.auth, a.host)
     OUTPUT_DIR.mkdir(exist_ok=True)
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
-    print(f"Dashboard on http://{a.host}:{a.port}  (runs from {OUTPUT_DIR})", flush=True)
+    print(f"Dashboard on http://{a.host}:{a.port}  (runs from {OUTPUT_DIR}; sign-in: {AUTH.mode})", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

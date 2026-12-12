@@ -226,6 +226,8 @@ def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dic
             "t_validator": r.get("validator_elapsed_s"),
             "t_total": r.get("total_elapsed_s"),
             "intents": r.get("intents"),                       # agent/intent.py step report (plan step 8)
+            "recommended": _actions(r.get("recommended_actions"), keys),   # not applied: recommend / paused (step 9)
+            "governance": r.get("governance"),
         })
 
     metrics = None

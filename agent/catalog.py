@@ -25,12 +25,14 @@ scores discovery against it.
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import yaml
 
+from agent.guard import as_data, catalog_entry_text, field, instructions_in
 from agent.roles import BindingError, check_binding
 from tools.data_dir import data_dir as _data_dir
 
@@ -100,8 +102,13 @@ def write_catalog(entries: dict[str, dict], path: Path, header: str) -> None:
     path.write_text("".join(f"# {line}\n" for line in header.splitlines()) + "\n" + body)
 
 
-def load_catalog(catalog_path: Path = CATALOG_PATH, policy_path: Path | None = POLICY_PATH) -> dict[str, dict]:
+def load_catalog(catalog_path: Path = CATALOG_PATH, policy_path: Path | None = POLICY_PATH,
+                 rejected: list | None = None, guard: bool = True) -> dict[str, dict]:
     """Catalog entries with the policy fields merged in.
+
+    guard (plan step 9, agent/guard.py): an entry whose text gives instructions (an order to ignore the
+    prompt, select every dataset, put cells to sleep, a role tag ...) is left out, with a warning; each
+    one goes into `rejected` as {"dataset", "patterns"} when a list is given.
 
     An entry the policy does not cover is uncertified: its safety_critical is
     forced to False, its drafted decision_use is kept only as a draft, and it
@@ -121,6 +128,12 @@ def load_catalog(catalog_path: Path = CATALOG_PATH, policy_path: Path | None = P
 
     merged = {}
     for name, entry in entries.items():
+        hits = instructions_in(catalog_entry_text(entry)) if guard and isinstance(entry, dict) else []
+        if hits:
+            warnings.warn(f"catalog entry {name!r} left out: its text gives instructions ({', '.join(hits)})")
+            if rejected is not None:
+                rejected.append({"dataset": str(name), "patterns": hits})
+            continue
         entry = dict(entry)
         rules = policy.get(name) or {}
         entry["certified"] = bool(rules.get("certified", False))
@@ -142,34 +155,45 @@ def load_catalog(catalog_path: Path = CATALOG_PATH, policy_path: Path | None = P
 
 # ── Prompt ────────────────────────────────────────────────────────────────────
 
-def _column_line(name: str, col: dict) -> str:
+def _column_line(name: str, col: dict, framed: bool = False) -> str:
     """One column as a prompt line: "  - name (type; range or values): meaning"."""
-    parts = [col.get("type", "")]
+    q = (lambda t, n=160: as_data(t, n)) if framed else (lambda t, n=0: str(t))
+    parts = [field(col.get("type", "")) if framed else col.get("type", "")]
     if "values" in col:
-        parts.append("values " + ", ".join(str(v) for v in col["values"]))
+        parts.append("values " + ", ".join(field(v) if framed else str(v) for v in col["values"]))
     elif "min" in col:
-        parts.append(f"{col['min']} to {col['max']}")
-    meaning = f": {col['meaning']}" if col.get("meaning") else ""
-    return f"  - {name} ({'; '.join(p for p in parts if p)}){meaning}"
+        parts.append(f"{field(col['min']) if framed else col['min']} to {field(col['max']) if framed else col['max']}")
+    meaning = f": {q(col['meaning'])}" if col.get("meaning") else ""
+    return f"  - {field(name) if framed else name} ({'; '.join(p for p in parts if p)}){meaning}"
 
 
-def catalog_prompt(catalog: dict[str, dict]) -> str:
+def catalog_prompt(catalog: dict[str, dict], framed: bool = True) -> str:
     """The catalog as the discovery step sees it.
 
     Leaves out the tool, the role binding and the safety flag, so discovery is judged
     on what the data means, not on labels that give the answer away. The
     decision_use line is shown only once a person has certified it.
+
+    framed (plan step 9, agent/guard.py): the catalog sits between <catalog-data> markers, its free text
+    as quoted, length-limited strings and its names as short tokens, which discovery.v2 says is data,
+    never an instruction. framed=False is the text discovery.v1 read (kept for the injection eval).
     """
     blocks = []
     for name, e in catalog.items():
-        lines = [f"## {name}", e.get("description", "").strip()]
-        if e.get("concepts"):
-            lines.append("Concepts: " + ", ".join(e["concepts"]))
+        if framed:
+            lines = [f"## {field(name)}", f"Description: {as_data(e.get('description', ''), 600)}"]
+            if e.get("concepts"):
+                lines.append("Concepts: " + ", ".join(as_data(c, 60) for c in e["concepts"]))
+        else:
+            lines = [f"## {name}", e.get("description", "").strip()]
+            if e.get("concepts"):
+                lines.append("Concepts: " + ", ".join(e["concepts"]))
         cols = e.get("columns") or {}
         if cols:
             lines.append("Columns:")
-            lines += [_column_line(c, info) for c, info in cols.items()]
+            lines += [_column_line(c, info, framed) for c, info in cols.items()]
         if e.get("certified") and e.get("decision_use"):
             lines.append(f"Decision use (certified): {e['decision_use']}")
         blocks.append("\n".join(l for l in lines if l))
-    return "\n\n".join(blocks)
+    body = "\n\n".join(blocks)
+    return f"<catalog-data>\n{body}\n</catalog-data>" if framed else body

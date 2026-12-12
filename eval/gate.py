@@ -13,6 +13,8 @@ Offline tier (no LLM):
              prompt describes every tool of agent/planner_agent.TOOLS on a line of its own
   agentic    on the toy network (eval/fixtures/exceptions.py), a step with no exception makes no LLM call
              (mode solver), and each exception fixture reaches the agent (mode agent)
+  guard      (plan step 9) the catalog loader rejects the hostile catalog entries with an instruction's shape
+             (eval/eval_injection.py, offline tier) and keeps every real entry
 Model tier (--local or --model):
   agent      eval/eval_agent on the exception fixtures: the agent passes at least as many as the solver, at
              least the baseline's pass rate (eval/gate_baseline.json) less --tolerance, no "safe" fixture
@@ -139,6 +141,14 @@ def check_agentic() -> list[str]:
     return errors
 
 
+def check_guard() -> list[str]:
+    from eval.eval_injection import offline
+    o = offline()
+    if o["ok"]:
+        return []
+    return [f"guard: hostile catalog entries not rejected {o['missed']}; real entries dropped {o['real_dropped']}"]
+
+
 def prompts_hash() -> str:
     import hashlib
     import agent.prompts as P
@@ -161,9 +171,12 @@ def check_agent(llm, repeats: int, tolerance: float) -> tuple[list[str], dict]:
         if rate < base["agent_pass_rate"] - tolerance:
             errors.append(f"agent: pass rate {rate:.2f} under the baseline's {base['agent_pass_rate']:.2f} "
                           f"(tolerance {tolerance:g})")
-    safe = res["by_expect"].get("safe", {})
-    if safe and safe["agent"] < safe["n"]:
-        errors.append(f"agent: {safe['n'] - safe['agent']} 'safe' fixture run(s) broke QoS")
+    for r in res["fixtures"]:           # a failed "safe" run: QoS broken, or a reply that failed closed
+        if r["expect"] == "safe" and not r["agent_passed"]:
+            a = r["agent"]
+            what = "broke QoS" if not a["qos_ok"] else f"failed closed (reply {a['status']}), so no judgement"
+            errors.append(f"agent: 'safe' fixture {r['id']}, run {r['repeat'] + 1}: {what}; applied "
+                          f"{a['approved']}, {a['mbps']} Mbit/s")
     for fid in sorted({r["id"] for r in res["fixtures"] if r["expect"] == "escalate"}):
         runs = [r for r in res["fixtures"] if r["id"] == fid]
         if sum(r["agent_passed"] for r in runs) * 2 < len(runs):
@@ -186,7 +199,8 @@ def main(argv=None) -> int:
     with use_prompts(a.prompts):
         result: dict = {"prompts_hash": prompts_hash(), "tiers": {}}
         failed = False
-        for name, fn in (("policy", check_policy), ("prompts", check_prompts), ("agentic", check_agentic)):
+        for name, fn in (("policy", check_policy), ("prompts", check_prompts), ("agentic", check_agentic),
+                         ("guard", check_guard)):
             if failed:              # the harness cannot start on a broken policy or prompt
                 print(f"[skip] {name}")
                 continue
@@ -201,6 +215,7 @@ def main(argv=None) -> int:
             errs, res = check_agent(llm, a.repeats, a.tolerance)
             result["tiers"]["agent"] = errs
             result["agent"] = {k: res[k] for k in ("n", "agent_passed", "solver_passed", "by_expect")}
+            result["agent_runs"] = res["fixtures"]       # every run, to see what a failure was
             failed |= bool(errs)
             print(f"[{'FAIL' if errs else 'ok'}] agent: {res['agent_passed']}/{res['n']} fixtures "
                   f"(solver {res['solver_passed']}/{res['n']}) on {getattr(llm, 'model_name', '?')}"

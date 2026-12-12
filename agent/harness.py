@@ -145,6 +145,9 @@ class IterationResult:
     trace:              dict = field(default_factory=dict)   # agent/trace.py: trace id and spans
     subagents:          dict = field(default_factory=dict)   # explainer line, investigation (agent/subagents)
     intents:            dict = field(default_factory=dict)   # intent id -> met | at_risk | missed ... (plan step 8)
+    # governance (plan step 9, agent/governance.py): what was not applied and why
+    recommended_actions: list = field(default_factory=list)  # approved by the loop, not applied (recommend, paused)
+    governance:         dict = field(default_factory=dict)   # levels in play, approval request and outcome, overrides
 
     def to_dict(self) -> dict:
         """JSON-safe log row. Keys are read by the analysis notebook and
@@ -189,6 +192,8 @@ class IterationResult:
             **({"agent": self.agent} if self.agent else {}),
             **({"trace": self.trace} if self.trace else {}),
             **({"intents": self.intents} if self.intents else {}),
+            **({"recommended_actions": self.recommended_actions} if self.recommended_actions else {}),
+            **({"governance": self.governance} if self.governance else {}),
             **(self.subagents or {}),
         }
 
@@ -241,6 +246,7 @@ class AgentHarness:
         safety: SafetyConfig | None = None,
         agents: frozenset[str] | set[str] = frozenset(),
         intents: "IntentSet | None" = None,
+        governance=None,
     ):
         """Wire the loop together.
 
@@ -265,6 +271,8 @@ class AgentHarness:
         operator_intent (the runner sets it from the file); the scoped floors become sector overrides
         of $sector_floor_mbps and the ops layer's floors, which need the per-cell policy, so they switch
         it on; every step is reported against each intent (the log's "intents").
+        governance: an agent/governance.Governance (plan step 9): autonomy levels, approvals, operator
+        overrides and the audit log, applied between the Validator and Sim 2; None applies what is approved.
         """
         self.llm                    = llm
         self.validator_llm          = validator_llm or llm
@@ -275,6 +283,7 @@ class AgentHarness:
         self.planner_system_prompt  = planner_system_prompt
         self.policy                 = for_backend(policy)   # + oCUDU's coverage-cell ratio
         self.intents                = intents
+        self.gov                    = governance
         if intents is not None and intents.scoped() and not self.policy.per_cell:
             self.policy = replace(self.policy, per_cell=True)     # sector floors are per-cell rules
         self._intents_applied       = False
@@ -330,6 +339,8 @@ class AgentHarness:
         with step_trace(iteration) as tr:
             result = self._step(iteration, timestamp, *args, **kwargs)
         result.trace = tr.as_dict()
+        if self.gov is not None:
+            self.gov.end_step(result.to_dict())
         return result
 
     def _step(
@@ -384,6 +395,9 @@ class AgentHarness:
         # Ops layer: verify the new measurement (rollbacks) before deciding
         if self.ops:
             self.ops.begin_step(iteration, timestamp, pre_kpis, sleeping_cell_ids or [])
+        # Governance: the operator's new events (decisions, pins, pause, safe mode) into the audit log
+        if self.gov is not None:
+            self.gov.begin_step(iteration, self.ops)
         n12 = kpi_cells = names = None
         if pre_kpis and pre_kpis.get("per_site"):
             kpi_cells = {j: v for j, (_, v) in enumerate(sorted(pre_kpis["per_site"].items()))}
@@ -709,6 +723,17 @@ class AgentHarness:
         rejected_ids = {r["cell_id"] for r in rejected}
         approved = [a for a in proposed if a["cell_id"] not in rejected_ids]
         rejected = rule_rejected + rejected
+
+        # Governance (plan step 9): the autonomy level of each action's sector, the blast radius and the
+        # operator's overrides decide what is applied now, what waits for (or failed to get) approval and
+        # what is only recommended
+        recommended: list[dict] = []
+        gov_info: dict = {}
+        if self.gov is not None:
+            g = self.gov.gate(iteration, timestamp, approved, names or {}, sleeping_cell_ids or [], self.ops,
+                              make_wake=lambda c, why: harness("wake", c, why))
+            approved, recommended, gov_info = g.apply, g.recommended, g.info
+            rejected += [rejected_action(a, rule, why) for a, rule, why in g.refused]
         rule_of = {r["cell_id"]: r["rejected_by"] for r in rejected}   # rejected cell -> rule id
 
         # Step 5 — apply approved actions (Sim 2)
@@ -766,6 +791,8 @@ class AgentHarness:
             subagents=subagents,
             intents=(_intent_report(self.intents, timestamp, post_kpis or pre_kpis or {}, self._saved_kwh,
                                     intent_mbps) if self.intents is not None else {}),
+            recommended_actions=recommended,
+            governance=gov_info,
         )
         if "explainer" in self.agents:
             from agent.subagents.explainer import explain_step

@@ -148,6 +148,14 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
    USE_MOCK_RSG=1 python experiments/full_harness_vtzcycle.py --intent "5 Mbps" \
        --policy policies/per_cell.yaml --intents policies/intents/downtown_day.yaml
    python -m agent.intent report output/<run>
+   # Governance: autonomy levels per area, approvals, operator overrides, a hash-chained
+   # audit log (agent/governance.py); the dashboard's Control view answers approvals
+   python -m agent.governance check policies/governance/approve_stadium.yaml
+   USE_MOCK_RSG=1 python experiments/full_harness_vtzcycle.py --intent "5 Mbps" \
+       --governance policies/governance/recommend.yaml          # shadow mode: nothing applied
+   python -m agent.governance verify output/<run>
+   python -m dashboard.auth add ana operator --file tokens.yaml  # prints a token once
+   python dashboard/server.py --host 0.0.0.0 --auth tokens.yaml  # viewer / operator roles
    ```
 
 ### Local
