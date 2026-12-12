@@ -21,11 +21,17 @@ Steps:
      left without service (its strongest usable cell is asleep) adds a row with 0 Mbit/s on that cell,
      so the harm shows in the sector that caused it; a user with no coverage anyway has no row. One
      CellReports row per cell; Geo.Uncovered counts the users without service by the cell they would use.
-  5. mobility counters against the previous step (prev): a user connected at both steps on another cell
+  5. mobility counters against the previous snapshot (prev): a user connected at both on another cell
      now made a handover (Geo.HoOut on the old cell, Geo.HoIn on the new; forced when the old cell is
      asleep); one that arrives below ho_fail_sinr_db failed it (Geo.HoFail); one with service then and
-     none now lost the link (Geo.Rlf, on its old cell). Counted between two steps, so several handovers
-     of one user within 15 minutes count as one.
+     none now lost the link (Geo.Rlf, on its old cell).
+
+report() is what the harness sees for a 15-minute step (plan step 3b): evaluate() at several snapshots
+(world.yaml radio.report_samples, 5 minutes apart), each against the one before, merged as a network's
+counters over a reporting period: the gauges (PRB load, users, CQI) are the mean over the snapshots, the
+event counters (handovers, link failures) their sum, and a user's throughput its mean over the snapshots
+it was active in, as DRB.UEThpDl is. One snapshot reported as 15 minutes would make a cell's PRB load jump
+with the handful of data users it has at one instant.
 """
 from __future__ import annotations
 
@@ -345,6 +351,63 @@ def evaluate(world: World, maps: RadioMaps, users: Users, t_h: float, sleeping: 
     }
     serving = {int(pid): int(c) for pid, c in zip(users.pid[ok], srv[ok])}
     return Result(ue=ue, cell=pd.DataFrame(cell_rows), summary=summary, serving=serving)
+
+
+GAUGES = ("RRU.PrbTotDl", "RRC.ConnMean", "RRU.PrbTotUl", "DRB.MeanActiveUeDl", "Geo.CqiMean", "Geo.CqiLowShare",
+          "Geo.SinrMean", "Geo.Uncovered")
+EVENTS = ("Geo.HoOut", "Geo.HoIn", "Geo.HoFail", "Geo.Rlf")
+SUMMARY_EVENTS = ("handovers", "forced_handovers", "ho_failures", "rlf")
+
+
+def report(world: World, maps: RadioMaps, samples: list[tuple[float, Users]], sleeping: set[str],
+           caps: dict[str, float] | None = None, se_scale: float | None = None, day_key: str = "",
+           prev: dict[int, int] | None = None) -> Result:
+    """The reports of one period: evaluate() at each (t_h, users) snapshot in order, each with the serving
+    cells of the one before (the first with prev), merged (see the module docstring)."""
+    results = []
+    for t_h, users in samples:
+        res = evaluate(world, maps, users, t_h, sleeping, caps, se_scale, day_key, prev)
+        results.append(res)
+        prev = res.serving
+    return merge(results)
+
+
+def merge(results: list[Result]) -> Result:
+    """Snapshots of one period as one report: gauges averaged, events summed, users averaged over the
+    snapshots they were active in (their last position, cell and service; their mean CQI and SINR)."""
+    if len(results) == 1:
+        return results[0]
+    cells = pd.concat([r.cell for r in results])
+    agg = {c: "mean" for c in GAUGES if c in cells.columns}
+    agg.update({c: "sum" for c in EVENTS if c in cells.columns})
+    agg["Viavi.isEnergySaving"] = "last"
+    cell = cells.groupby("Viavi.Cell.Name", sort=False).agg(agg).reset_index()
+    for c in GAUGES:
+        if c in cell.columns:
+            cell[c] = cell[c].round(3 if c == "Geo.CqiLowShare" else 2)
+    cell = cell[results[-1].cell.columns]
+    ues = pd.concat([r.ue for r in results])
+    if len(ues):
+        last = ues.groupby("Geo.UeId", sort=False).last()
+        mean = ues.groupby("Geo.UeId", sort=False)[["DRB.UEThpDl", "Geo.SINR", "Geo.RSRP"]].mean()
+        cqi = ues.groupby("Geo.UeId", sort=False)["Geo.CQI"].mean().round().astype(int)
+        last[["DRB.UEThpDl", "Geo.SINR", "Geo.RSRP"]] = mean.round({"DRB.UEThpDl": 4, "Geo.SINR": 2, "Geo.RSRP": 1})
+        last["Geo.CQI"] = cqi
+        ue = last.reset_index()[results[-1].ue.columns]
+    else:
+        ue = results[-1].ue
+    summary = {}
+    for k, v in results[-1].summary.items():
+        vals = [r.summary.get(k) for r in results]
+        if k in SUMMARY_EVENTS:
+            summary[k] = int(sum(vals))
+        elif all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in vals):
+            m = float(np.mean(vals))
+            summary[k] = round(m, 3) if isinstance(v, float) else int(round(m))
+        else:
+            summary[k] = v
+    summary["samples"] = len(results)
+    return Result(ue=ue, cell=cell, summary=summary, serving=results[-1].serving)
 
 
 def _hysteresis(sel: dict, is_n1: np.ndarray, usable: np.ndarray, rsrp: np.ndarray, before: np.ndarray,

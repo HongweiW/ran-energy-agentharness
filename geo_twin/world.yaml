@@ -54,6 +54,8 @@ radio:
   min_sinr_db: -6.7          # below CQI 1: no service
   dl_share: 0.8              # DL slots x (1 - control overhead): VIAVI frame 9 DL : 1 UL, minus PDCCH/RS (assumed)
   ul_share: 0.2
+  report_samples: 3          # snapshots per 15-minute report (at 0, 5 and 10 minutes): the counters are their mean
+                             # (gauges) or sum (handovers), a user's throughput its mean over the snapshots it was in
   se_scale: 1.0              # scale on the CQI table's spectral efficiency; geo_twin.calibrate fits it to VIAVI's
                              # throughput (above 1: VIAVI's Shannon link model gets more from a given SINR)
   rank2_sinr_db: 12          # a two-antenna device uses two layers above this SINR

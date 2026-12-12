@@ -43,13 +43,15 @@ class _Bench:
         self.world = world
         self.maps = radio.maps_for(world)
         self.day = people.day_for(world, "reference")
-        self.steps = {lv: [(t, network.connected_users(world, self.maps, self.day, t, lv))
-                           for t in _steps_of(lv, every)] for lv in levels}
+        n = max(1, int(world.radio.get("report_samples", 1)))
+        self.steps = {lv: [[(t + k * 0.25 / n, network.connected_users(world, self.maps, self.day, t + k * 0.25 / n, lv))
+                            for k in range(n)] for t in _steps_of(lv, every)] for lv in levels}
 
     def mean_tp(self, level: float, se_scale: float, sleeping: set[str] = frozenset()) -> float:
-        """The twin's mean user throughput over the level's steps."""
-        tps = [network.evaluate(self.world, self.maps, u, t, set(sleeping), None, se_scale, self.day.key)
-               .ue["DRB.UEThpDl"].mean() for t, u in self.steps[level]]
+        """The twin's mean user throughput over the level's steps, each step's report as the harness sees it
+        (network.report over its snapshots)."""
+        tps = [network.report(self.world, self.maps, samples, set(sleeping), None, se_scale, self.day.key)
+               .ue["DRB.UEThpDl"].mean() for samples in self.steps[level]]
         return float(np.nanmean(tps))
 
 

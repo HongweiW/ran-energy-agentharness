@@ -328,3 +328,40 @@ def test_the_replayed_state_is_the_previous_step():
     sim.run_for("10s")
     geo = sim.extra_kpis()["geo"]
     assert geo["forced_handovers"] == 0 and geo["handovers"] > 0      # people moving at the morning rush
+
+
+# ── plan step 3b: a step's report covers its 15 minutes ─────────────────────
+
+def _snapshots(t: float, ratio: float, n: int = 3):
+    return [(t + k * 0.25 / n, network.connected_users(WORLD, MAPS, REF, t + k * 0.25 / n, ratio)) for k in range(n)]
+
+
+def test_a_report_averages_the_gauges_and_sums_the_events():
+    """PRB load and users are the mean of the snapshots, handovers their sum (each snapshot against the one
+    before), a user's throughput its mean over the snapshots it was active in."""
+    samples = _snapshots(18.0, 1.5)
+    rep = network.report(WORLD, MAPS, samples, set(), day_key=REF.key)
+    snaps, prev = [], None
+    for t, u in samples:
+        snaps.append(network.evaluate(WORLD, MAPS, u, t, set(), day_key=REF.key, prev=prev))
+        prev = snaps[-1].serving
+    prb = np.mean([s.cell["RRU.PrbTotDl"].to_numpy() for s in snaps], axis=0)
+    assert np.allclose(rep.cell["RRU.PrbTotDl"].to_numpy(), prb, atol=0.01)
+    assert rep.cell["Geo.HoOut"].sum() == sum(s.cell["Geo.HoOut"].sum() for s in snaps) > 0
+    assert rep.summary["handovers"] == sum(s.summary["handovers"] for s in snaps) and rep.summary["samples"] == 3
+    one = snaps[0].ue["Geo.UeId"].iloc[0]
+    tps = [s.ue.set_index("Geo.UeId")["DRB.UEThpDl"].get(one) for s in snaps]
+    assert rep.ue.set_index("Geo.UeId").loc[one, "DRB.UEThpDl"] == pytest.approx(np.mean([x for x in tps if x is not None]), abs=1e-3)
+    assert set(rep.ue["Geo.UeId"]) == set().union(*(set(s.ue["Geo.UeId"]) for s in snaps))
+
+
+def test_a_cell_load_moves_less_from_step_to_step_than_a_snapshot():
+    """The averaged reports of the working day change less between steps than single snapshots do."""
+    hours = [9 + q / 4 for q in range(4 * 9)]
+    n1 = [c.name for c in WORLD.n1]
+
+    def jumps(n):
+        prb = [network.report(WORLD, MAPS, _snapshots(t, 1.0, n), set(), day_key=REF.key)
+               .cell.set_index("Viavi.Cell.Name").loc[n1, "RRU.PrbTotDl"].to_numpy() for t in hours]
+        return float(np.mean(np.abs(np.diff(prb, axis=0))))
+    assert jumps(3) < 0.85 * jumps(1)

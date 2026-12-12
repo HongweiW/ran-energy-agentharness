@@ -12,8 +12,11 @@ level comes from the scenario's UE count, as on the mock.
 
 Memory between steps (plan step 2): the commands a simulation receives first, with the reason
 "accumulated state", replay what the previous step applied (make_sim_fns does that). The twin evaluates
-that state at the previous step's time (STEP before, at that time's traffic level) and uses who was on
-which cell then for hysteresis and for the handover and link-failure counters of this evaluation.
+that state at the previous step's last snapshot (at that time's traffic level) and uses who was on which
+cell then for hysteresis and for the handover and link-failure counters of this step.
+
+A step's report (plan step 3b) covers the 15 minutes from its time: network.report at report_samples
+snapshots (0, 5 and 10 minutes in), averaged as a network's counters over a period.
 """
 from __future__ import annotations
 
@@ -74,17 +77,22 @@ class Twin:
         """The network at time ts, traffic level ratio, with these N1 cells asleep. baseline: the sleeping set
         and capacity shares the network was in at the previous step; None for no memory of a previous step."""
         ts = pd.Timestamp(ts) if ts is not None else pd.Timestamp.now()
-        t_h = _hours(ts)
         day = people.day_for(self.world, self.day_key(ts))
-        users = network.connected_users(self.world, self.maps, day, t_h, ratio, multipliers)
+        samples = [(t_h, network.connected_users(self.world, self.maps, day, t_h, ratio, multipliers))
+                   for t_h in self.sample_hours(ts)]
         prev = self._previous(ts, ratio, *baseline) if baseline is not None else None
-        return network.evaluate(self.world, self.maps, users, t_h, sleeping, caps, self.se_scale, day.key, prev)
+        return network.report(self.world, self.maps, samples, sleeping, caps, self.se_scale, day.key, prev)
+
+    def sample_hours(self, ts: pd.Timestamp) -> list[float]:
+        """The snapshot times (hours after midnight) of the report that starts at ts."""
+        n = max(1, int(self.world.radio.get("report_samples", 1)))
+        return [_hours(ts + k * STEP / n) for k in range(n)]
 
     def _previous(self, ts: pd.Timestamp, ratio: float, sleeping: set[str], caps: dict[str, float]) -> dict:
-        """{user id: cell index} one step before ts, with the network in the given state, at that time's
-        traffic level and local schedules (from the active traffic profile); cached."""
+        """{user id: cell index} at the previous step's last snapshot, with the network in the given state,
+        at that time's traffic level and local schedules (from the active traffic profile); cached."""
         from tools.traffic_profile import active_name, load, local_multipliers, ratio_at
-        before = ts - STEP
+        before = ts - STEP / max(1, int(self.world.radio.get("report_samples", 1)))
         profile = load(active_name())
         now_r = ratio_at(profile["phases"], ts.hour)
         ratio_before = ratio * ratio_at(profile["phases"], before.hour) / now_r if now_r else ratio

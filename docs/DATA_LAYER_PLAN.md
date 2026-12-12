@@ -173,6 +173,20 @@ a cell's PRB load jumps between 0 and 100 % from one step to the next. The twin 
 15-minute counter, and a cell has a handful of data users at a time. Counters averaged over the step come next
 (step 3b).
 
+*Step 3b result (2026-12-12).* A step's report now covers its 15 minutes: `network.report` evaluates three
+snapshots (0, 5 and 10 minutes in; `radio.report_samples` in world.yaml), each against the one before, and
+merges them the way a network's counters over a period are: gauges (PRB load, users, CQI, SINR) averaged, events
+(handovers, link failures) summed, each user's throughput averaged over the snapshots it was active in (its last
+cell and position). The previous step's state is its last snapshot (5 minutes before). The calibration evaluates
+the same reports (`se_scale` 1.675; all-awake error at most 0.51 Mbit/s, sleep drop 0.18 on average).
+
+Stand-in day, one snapshot → three: mean step-to-step change of an awake N1 cell's PRB load (08-21 h) 19.5 → 14.6
+points, changes above 50 points 15 % → 6 % of the cell-steps; throughput 6.52 → 6.54 Mbit/s; 407 → 808 handovers
+(now counted every 5 minutes); link failures 15 → 49: at the evening peak with all cells awake, 1-6 cell-edge users
+out of about 550 a step fall below CQI 1 when the load rises. The day takes 9.6 s instead of 6.6 s. The cells still
+move more than VIAVI's (a handful of 8 Mbit/s users each; the calibrated mock is a fixed curve and does not move
+at all). 2 more tests (24).
+
 **Step 4 — Days that differ.** A day seed from the date (`GEO_TWIN_DAY=auto|YYYY-MM-DD`; unset = one reference
 weekday, for reproducible runs): weekday or weekend schedules, a day-to-day level, events (a match at the stadium),
 noise within the day. Generators write `historical_kpi.csv`, `traffic_forecast.csv` and `service_mix.csv` from twin
@@ -196,8 +210,8 @@ maps of a real city; UL power control.
 | 0 | plan | S | done 2026-12-12 | |
 | 1 | geo twin core: map, coverage, link, selection, scheduler, people at places, calibration | L | done 2026-12-12 | b5af8e0 |
 | 2 | movement, sessions, handovers, RLF | M | done 2026-12-12 | e584ebc |
-| 3 | dashboard: users and CQI | M | done 2026-12-12 | |
-| 3b | counters averaged over the 15-minute step | S | | |
+| 3 | dashboard: users and CQI | M | done 2026-12-12 | feb7b0f |
+| 3b | counters averaged over the 15-minute step | S | done 2026-12-12 | |
 | 4 | days that differ; history from the twin | M | | |
 | 5 | oCUDU users and per-UE CQI from the twin; VIAVI mobile config | M | | |
 
