@@ -37,7 +37,7 @@ import pandas as pd
 
 from ocudu_rsg import topology as topo_mod
 from ocudu_rsg.traffic import du_traffic_command, users_per_cell
-from ocudu_rsg.transport import FakeTransport, LiveTransport
+from ocudu_rsg.transport import FakeTransport, LiveTransport, PowerSampler
 
 log = logging.getLogger(__name__)
 
@@ -169,11 +169,12 @@ class LiveSession:
         scn.verify(wake | sleep)
 
         t.wait(scn.settle_s)
-        reports = t.du_metrics(scn.window_s)
+        with PowerSampler(t) as ps:         # the server's power over the metrics window (plan step 12)
+            reports = t.du_metrics(scn.window_s)
         if not reports:
             raise RuntimeError("no DU metrics report in the window (DU down or metrics disabled?)")
         self._ue, self._cell = parse_reports(scn.topo, reports, users, scn.locked, scn.caps, now=time.time())
-        self._extra = {"server_power": t.power_w(),
+        self._extra = {"server_power": ps.mean() or t.power_w(),
                        "offered_users": {k: round(v, 1) for k, v in users.items()}}
         if any(f < 1.0 for f in scn.caps.values()):
             self._extra["dl_prb_caps"] = {k: v for k, v in sorted(scn.caps.items()) if v < 1.0}

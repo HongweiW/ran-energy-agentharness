@@ -214,6 +214,9 @@ class OpsLayer:
     # expected to last into one of those hours (within late_window_h) is light.
     late_hours: dict = field(default_factory=dict)
     late_window_h: float = 1.0
+    # scale (plan step 12, agent/coordination.py): this cluster's share of the network-wide cap on new sleeps
+    # this step, set by the coordinator before the step; None = no coordinator
+    step_budget: int | None = None
 
     def __post_init__(self) -> None:
         self.model = self.cfg.power_model()
@@ -511,14 +514,19 @@ class OpsLayer:
                         else:
                             depth[c] = dl
 
-        if cfg.change_control and ok:
+        budget = self.step_budget
+        if (cfg.change_control or budget is not None) and ok:
             per_site: dict[str, int] = {}
             chosen = []
+            limit = cap if cfg.change_control else len(ok)
             for c in sorted(ok, key=lambda c: (utilization.get(c, 0.0), c)):   # coldest first
                 site = self._site(c)
-                if len(chosen) >= cap:
+                if budget is not None and len(chosen) >= budget and len(chosen) < limit:
+                    hold(c, "coord.budget", f"network-wide cap: this cluster's share is {budget} new sleeps "
+                                            f"this step")
+                elif len(chosen) >= limit:
                     hold(c, "cc.rate_limit", f"rate limit: {cap} sleeps per step")
-                elif per_site.get(site, 0) >= cfg.max_sleeps_per_site_per_step:
+                elif cfg.change_control and per_site.get(site, 0) >= cfg.max_sleeps_per_site_per_step:
                     hold(c, "cc.site_limit", f"one change per site per step ({site})")
                 else:
                     chosen.append(c)

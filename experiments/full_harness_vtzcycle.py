@@ -120,62 +120,88 @@ def run(
     oCUDU the twin starts from the capacities it kept. The twin's capacities at the end go to
     run_dir/twin_capacity.json, for the store.
     """
-    if intents is not None and intents.network_mbps() is not None:
-        operator_intent = f"{intents.network_mbps():g} Mbps"
-    # llm / validator_llm let the policy tuner pass stand-ins instead of endpoints
-    llm           = llm or get_llm(model)
-    validator_llm = validator_llm or get_validator_llm(validator_model)
-    sim_test_fn, sim_apply_fn, set_virtual_ts = make_sim_fns(
-        scenario, replay_actions=resume.applied if resume else None)
+    loop = DayLoop(scenario, operator_intent, enabled_tools, condition_name, model, validator_model, run_dir,
+                   planner_model_id, validator_model_id, policy, llm, validator_llm, verbose, bindings, resume, ops,
+                   safety, planner_prompt, agents, intents, governance, sources, memory)
+    for i in range(loop.first, n_iterations):
+        loop.step(i)
+    return loop.finish()
 
-    harness = AgentHarness(
-        llm=llm,
-        sim_test_fn=sim_test_fn,
-        sim_apply_fn=sim_apply_fn,
-        operator_intent=operator_intent,
-        enabled_tools=enabled_tools,
-        validator_llm=validator_llm,
-        policy=policy,
-        bindings=bindings,
-        ops=ops,
-        safety=safety,
-        planner_system_prompt=planner_prompt,
-        agents=agents,
-        intents=intents,
-        governance=_governance(governance, run_dir),
-        sources=_sources(sources),
-        memory=memory,
-    )
-    twin = getattr(scenario, "twin", None) if getattr(scenario, "live", False) else None
-    if twin is not None and (memory or {}).get("twin_capacity"):    # yesterday's calibration (plan step 11)
-        twin.capacity.update({k: float(v) for k, v in memory["twin_capacity"].items() if k in twin.capacity})
 
-    # midnight today (or the resumed run's); iterations advance virtually
-    ts = resume.base_ts if resume else pd.Timestamp.now().normalize()
+class DayLoop:
+    """One network's closed loop, one 15-minute step at a time: run() above, and one loop per cluster in
+    experiments/scale_day.py (plan step 12). The arguments are run()'s."""
 
-    for i in range(resume.done if resume else 0, n_iterations):
-        virtual_ts = ts + pd.Timedelta(minutes=15 * i)
+    def __init__(self, scenario, operator_intent: str, enabled_tools: frozenset[str] = ALL_TOOLS,
+                 condition_name: str = "full_harness_vtzcycle", model: str | None = None,
+                 validator_model: str | None = None, run_dir=None, planner_model_id: str = "",
+                 validator_model_id: str = "", policy: Policy | None = None, llm=None, validator_llm=None,
+                 verbose: bool = True, bindings: dict[str, dict] | None = None, resume: Resume | None = None,
+                 ops=None, safety: SafetyConfig | None = None, planner_prompt: str | None = None,
+                 agents: frozenset[str] | set[str] = frozenset(), intents=None, governance=None, sources=None,
+                 memory=None) -> None:
+        if intents is not None and intents.network_mbps() is not None:
+            operator_intent = f"{intents.network_mbps():g} Mbps"
+        # llm / validator_llm let the policy tuner pass stand-ins instead of endpoints
+        llm           = llm or get_llm(model)
+        validator_llm = validator_llm or get_validator_llm(validator_model)
+        self.sim_test_fn, sim_apply_fn, self.set_virtual_ts = make_sim_fns(
+            scenario, replay_actions=resume.applied if resume else None)
+
+        self.harness = AgentHarness(
+            llm=llm,
+            sim_test_fn=self.sim_test_fn,
+            sim_apply_fn=sim_apply_fn,
+            operator_intent=operator_intent,
+            enabled_tools=enabled_tools,
+            validator_llm=validator_llm,
+            policy=policy,
+            bindings=bindings,
+            ops=ops,
+            safety=safety,
+            planner_system_prompt=planner_prompt,
+            agents=agents,
+            intents=intents,
+            governance=_governance(governance, run_dir),
+            sources=_sources(sources),
+            memory=memory,
+        )
+        self.twin = getattr(scenario, "twin", None) if getattr(scenario, "live", False) else None
+        if self.twin is not None and (memory or {}).get("twin_capacity"):    # yesterday's calibration (step 11)
+            self.twin.capacity.update({k: float(v) for k, v in memory["twin_capacity"].items()
+                                       if k in self.twin.capacity})
+        # midnight today (or the resumed run's); iterations advance virtually
+        self.ts = resume.base_ts if resume else pd.Timestamp.now().normalize()
+        self.first = resume.done if resume else 0
+        self.operator_intent, self.intents, self.run_dir, self.verbose = operator_intent, intents, run_dir, verbose
+        self.condition_name, self.planner_model_id, self.validator_model_id = \
+            condition_name, planner_model_id, validator_model_id
+
+    def step(self, i: int) -> dict:
+        """Step i (0-based): measure, run one harness iteration, log it. Returns the log row."""
+        harness = self.harness
+        virtual_ts = self.ts + pd.Timedelta(minutes=15 * i)
 
         # Set virtual timestamp so all sim calls use the right traffic profile
-        set_virtual_ts(virtual_ts)
+        self.set_virtual_ts(virtual_ts)
 
         # Get current network state including accumulated sleep history.
         # sim_test_fn([]) replays cell_sleep_state so the Planner sees which
         # cells are sleeping and can propose wake actions when load increases.
-        _, kpis = sim_test_fn([])
+        _, kpis = self.sim_test_fn([])
 
         site_keys      = sorted(kpis["per_site"].keys())
         cell_ids       = list(range(len(site_keys)))
         utilization    = {j: kpis["per_site"][k]["n1_prb"] for j, k in enumerate(site_keys)}
         kpi_summary    = _kpi_to_text_viavi(kpis)
         sleeping_ids   = [j for j, k in enumerate(site_keys) if kpis["per_site"][k]["n1_sleeping"]]
-        if intents is not None and i == (resume.done if resume else 0):
+        if self.intents is not None and i == self.first:
             from agent.intent import load as load_intents
-            load_intents(intents.to_dict(), sectors=site_keys)    # IntentError: a scope this network lacks
+            load_intents(self.intents.to_dict(), sectors=site_keys)    # IntentError: a scope this network lacks
 
         # Reactive wake candidates: sleeping cells when QoS is already below intent.
         # The forecast tool also adds proactive wake guidance when a surge is imminent.
-        intent_mbps = float(operator_intent.split()[0])
+        intent_mbps = float(self.operator_intent.split()[0])
         wake_cands = sorted(
             sleeping_ids,
             key=lambda j: kpis["per_site"][site_keys[j]]["n12_prb"],
@@ -194,9 +220,9 @@ def run(
             pre_kpis=kpis,
         )
         r_dict = result.to_dict()
-        r_dict["condition"]        = condition_name
-        r_dict["planner_model"]    = planner_model_id
-        r_dict["validator_model"]  = validator_model_id
+        r_dict["condition"]        = self.condition_name
+        r_dict["planner_model"]    = self.planner_model_id
+        r_dict["validator_model"]  = self.validator_model_id
         r_dict["kpi_summary"]      = kpi_summary
 
         post_tp  = (r_dict["post_kpis"].get("avg_throughput_mbps")
@@ -208,7 +234,7 @@ def run(
         r_dict["qos_violated"] = violated
 
         qos_tag = "✗ QoS VIOLATION" if violated else "✓"
-        if verbose:
+        if self.verbose:
             print(
                 f"  [iter {i+1:>3}] proposed={len(result.proposed_actions)}  "
                 f"approved={len(result.approved_actions)}  "
@@ -216,15 +242,19 @@ def run(
                 f"tp={post_tp:.2f} Mbps  sleeping={sleeping}/{total}  {qos_tag}"
             )
 
-        if run_dir is not None:
-            append_result(run_dir, r_dict)
+        if self.run_dir is not None:
+            append_result(self.run_dir, r_dict)
+        return r_dict
 
-    if twin is not None and run_dir is not None:
-        (Path(run_dir) / "twin_capacity.json").write_text(json.dumps(twin.capacity, indent=1, sort_keys=True))
-    summary = harness.summary()
-    for r in summary:
-        r["condition"] = condition_name
-    return summary
+    def finish(self) -> list[dict]:
+        """The end of the run: the twin's capacities to run_dir (oCUDU), and harness.summary()."""
+        if self.twin is not None and self.run_dir is not None:
+            (Path(self.run_dir) / "twin_capacity.json").write_text(
+                json.dumps(self.twin.capacity, indent=1, sort_keys=True))
+        summary = self.harness.summary()
+        for r in summary:
+            r["condition"] = self.condition_name
+        return summary
 
 
 def memory_start(db: str | None, run_dir: Path, policy: Policy, resume=None) -> dict | None:

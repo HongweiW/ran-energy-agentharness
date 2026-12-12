@@ -23,6 +23,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -113,6 +114,50 @@ class LiveTransport:
 
     def wait(self, seconds: float) -> None:
         time.sleep(seconds)
+
+
+class PowerSampler:
+    """Server power averaged over a span (plan step 12): the Grace meters average over 50 ms only, so one read is
+    a snapshot. Reads transport.power_w() every period seconds from entering the block to leaving it.
+
+        with PowerSampler(t) as ps:
+            reports = t.du_metrics(window_s)
+        ps.mean()   # {"module_w": ..., "cpu_w": ..., "samples": n, "span_s": ...}
+    """
+
+    def __init__(self, transport, period: float = 0.1) -> None:
+        self.transport, self.period = transport, period
+        self.samples: list[dict[str, float]] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._t0 = self._t1 = 0.0
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.period):
+            self.samples.append(self.transport.power_w())
+
+    def __enter__(self) -> "PowerSampler":
+        self._t0 = time.monotonic()
+        self.samples.append(self.transport.power_w())
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        self.samples.append(self.transport.power_w())
+        self._t1 = time.monotonic()
+
+    def mean(self) -> dict[str, float]:
+        """Each meter's mean over the samples, the number of samples and the span; {} without a meter."""
+        keys = sorted({k for s in self.samples for k in s})
+        if not keys:
+            return {}
+        out = {k: round(sum(s[k] for s in self.samples if k in s) / sum(1 for s in self.samples if k in s), 2)
+               for k in keys}
+        return {**out, "samples": len(self.samples), "span_s": round(self._t1 - self._t0, 2)}
 
 
 def _power_sensors() -> dict[str, str]:

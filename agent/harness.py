@@ -150,6 +150,8 @@ class IterationResult:
     governance:         dict = field(default_factory=dict)   # levels in play, approval request and outcome, overrides
     # live data (plan step 10, tools/sources.py): what each live source returned, when, how old
     sources:            dict = field(default_factory=dict)
+    # scale (plan step 12, agent/coordination.py): the coordinator's plan for this step (budget, locks)
+    coordination:       dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         """JSON-safe log row. Keys are read by the analysis notebook and
@@ -197,6 +199,7 @@ class IterationResult:
             **({"recommended_actions": self.recommended_actions} if self.recommended_actions else {}),
             **({"governance": self.governance} if self.governance else {}),
             **({"sources": self.sources} if self.sources else {}),
+            **({"coordination": self.coordination} if self.coordination else {}),
             **(self.subagents or {}),
         }
 
@@ -295,6 +298,8 @@ class AgentHarness:
         self.gov                    = governance
         self.sources                = dict(sources or {})
         self.memory                 = memory
+        # scale (plan step 12, agent/coordination.py): {cell_id: who holds it}, set by the coordinator each step
+        self.coord_locks: dict[int, str] = {}
         if intents is not None and intents.scoped() and not self.policy.per_cell:
             self.policy = replace(self.policy, per_cell=True)     # sector floors are per-cell rules
         if memory is not None and not self.policy.memory:
@@ -743,6 +748,17 @@ class AgentHarness:
         # Governance (plan step 9): the autonomy level of each action's sector, the blast radius and the
         # operator's overrides decide what is applied now, what waits for (or failed to get) approval and
         # what is only recommended
+        # Coordination (plan step 12): another automation function holds a conflicting lock on the sector
+        if self.coord_locks:
+            keep = []
+            for a in approved:
+                who = self.coord_locks.get(a["cell_id"])
+                if who and (a["action"] == "sleep" or (a["action"] == "set" and a.get("reduce"))):
+                    rejected.append(rejected_action(a, "coord.locked", f"locked by {who}"))
+                else:
+                    keep.append(a)
+            approved = keep
+
         recommended: list[dict] = []
         gov_info: dict = {}
         if self.gov is not None:
@@ -810,12 +826,24 @@ class AgentHarness:
             recommended_actions=recommended,
             governance=gov_info,
             sources=tool_ctx.get("sources") or {},
+            coordination=self._coordination(rejected),
         )
         if "explainer" in self.agents:
             from agent.subagents.explainer import explain_step
             result.subagents["explanation"] = explain_step(result.to_dict(), self.spec)
         self.history.append(result)
         return result
+
+    def _coordination(self, rejected: list[dict]) -> dict:
+        """The coordinator's plan this step and what it held (plan step 12); {} without a coordinator."""
+        budget = self.ops.step_budget if self.ops else None
+        if budget is None and not self.coord_locks:
+            return {}
+        held = ((self.ops.shaped.held_rule if self.ops and self.ops.shaped else {}) or {})
+        return {"budget": budget,
+                "held_by_budget": sorted(c for c, rid in held.items() if rid == "coord.budget"),
+                "locked": {str(c): who for c, who in sorted(self.coord_locks.items())},
+                "refused_locked": sorted(r["cell_id"] for r in rejected if r.get("rejected_by") == "coord.locked")}
 
     def summary(self) -> list[dict]:
         """All iterations as log rows; the runners dump this to iterations.jsonl."""

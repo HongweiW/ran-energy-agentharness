@@ -189,7 +189,7 @@ beat its code-only baseline is not kept.
 | 7 Governance and autonomy levels | step 9 (done) |
 | 8 Live data with freshness | step 6 (real forecaster), step 10 (done: sources, VES alarms, PM age, freshness rules) |
 | 9 Memory across days | step 6 (learned per-cell overrides, lite); step 11 (done: store, memory rules, shadow replay report) |
-| 10 Scale and measured value | step 12+ |
+| 10 Scale and measured value | step 12 (done: a loop per cluster under a coordinator, locks, M&V on the server meter, day and week reports) |
 
 ## Steps
 
@@ -1377,7 +1377,161 @@ Not done:
 - A store shared between machines. It is one SQLite file per deployment.
 - Replay of governance days. Found above, and older than this step.
 
-**Step 12 and later — product items (roadmap #10),** one at a time, in the roadmap's order.
+**Step 12 — Scale, coordination and measured value (roadmap #10).** Built 2026-12-12.
+
+Before this step the loop ran one network of 21 sectors, alone, and every kWh it reported came from the energy
+model. Now many loops run side by side under a coordinator, another automation function can hold a sector, and a
+day's savings can be measured on a power meter against baseline days.
+
+What was built:
+- **One loop per cluster, a coordinator over them (`experiments/scale_day.py`, `agent/coordination.py`).**
+  - A cluster is the 21-sector mock network (42 cells) with its own traffic level (0.6–1.4 × the profile) and
+    region. `--cells 1000` makes 24 clusters (1008 cells); `--cells 5000` makes 119 (4998 cells). The clusters
+    are copies: the radio and the tools' data are the 21-sector network's, not a real topology.
+  - Each cluster runs the whole loop (`DayLoop`, split out of `full_harness_vtzcycle.run`: tools, rules,
+    Planner, Sim 1, Validator, Sim 2), with the ops layer and the stand-ins. Clusters are spread over worker
+    processes and run in parallel.
+  - Before each step the coordinator splits a network-wide cap on new sleeps (`--cap`, a share of the capacity
+    cells) between the clusters by their demand at the last step; regions behind on savings go first
+    (`budgets`). The ops layer holds the sleeps past a cluster's share, coldest first, as `coord.budget`.
+    Wakes are never capped, and capacity-lever cuts are not counted.
+  - Each cluster's budget, holds and locks are logged per step (`coordination`). Replay reads the budget back, so
+    a coordinated cluster day replays step for step.
+- **Locks against conflicting automation (`agent/coordination.py`).** Each function declares the parameters it
+  changes and the quantities its changes move (the O-RAN conflict-mitigation pattern):
+  - energy saving changes carrier sleep, RF channels and bandwidth, and moves load, coverage and power;
+  - a stand-in load balancer (MLB) changes cell offsets and moves load;
+  - a stand-in mobility-robustness function (MRO) changes handover offsets and moves handovers.
+  Two functions conflict on a sector when they change the same parameter or move the same quantity; energy
+  saving and MLB conflict, energy saving and MRO do not. A function takes a lock before a change and leaves a
+  sector alone while a conflicting function holds it. The energy loop holds a lock on each sector it put to
+  sleep until the wake. A sleep or cut on a sector another function holds is refused as `coord.locked`; a wake
+  goes through.
+- **Server power averaged over the step (`ocudu_rsg/transport.PowerSampler`).** The Grace meters average over
+  50 ms, so the single read per step was a snapshot. The oCUDU backend now samples every 0.1 s over the metrics
+  window (51 samples in 5 s) and logs the mean.
+- **Measured savings against a baseline (`agent/mv.py`).** IPMVP Option B: the affected equipment is measured,
+  here the server that runs the DU and CU-CP.
+  - Baseline: days in recommend mode (`policies/governance/recommend.yaml`). The loop decides and logs, and
+    nothing is applied. Same network, same profile.
+  - Model: power = a + b × offered users, fitted on the baseline days. Offered users is the traffic the network
+    is asked to carry; the loop's actions do not change it (served throughput and PRB use they do).
+  - Avoided energy per treatment step = the model at that step's offered users − the measured power, × 15 min.
+  - The 90 % interval counts the noise of the readings and of the fitted line. The baseline points are cut to
+    their effective number for the residuals' lag-1 autocorrelation (ASHRAE Guideline 14). The fit is checked
+    against Guideline 14's limits (CV(RMSE) ≤ 30 %, NMBE ≤ ±10 %).
+  - With two or more baseline days, the spread between the days' levels is added to the interval (Student t
+    over the baseline days). An A/A check fits on one baseline day and predicts the other.
+  - Within the day: every day is fitted at once, each with its own level, as power = a_day + b × users
+    + c × cells asleep. c is the server's power per sleeping cell; times the asleep cell-steps it gives the
+    energy the sleeps avoided, with the day-to-day drift fitted away.
+  - kWh, € (the price tool, per step) and kg CO2e (`--grid-kg-per-kwh`, 0.25 by default: an assumption to
+    replace with the grid's factor). The energy model's radio savings sit next to the measurement, labelled as
+    modelled. A "baseline" day with applied actions is flagged as not a baseline.
+- **Day and week reports for the NOC and management (`agent/daily_report.py`).**
+  - Savings: modelled, and measured with `--baseline`.
+  - Service: steps below intent, and how many had a cell asleep. The breaches the network mean hides. The
+    intents' met share.
+  - Incidents, one row per step and kind, with the step, the time and the trace id: rollbacks, late deep wakes,
+    pre-check refusals, spells below intent, safety events, failed live sources.
+  - What went to people: escalations, holds, approvals and their outcome, actions only recommended.
+  - Several runs make a week: a row per day and the totals.
+- Tests (`tests/test_coordination.py`, `tests/test_mv.py`, `tests/test_daily_report.py`):
+  - the cap split and the lock table;
+  - the budget holding sleeps coldest first;
+  - a locked sector not put to sleep;
+  - a coordinated two-cluster day keeping the cap with no conflict, replaying step for step;
+  - a known saving found inside its interval, the A/A check, autocorrelation widening the interval;
+  - days at different levels: the day-level interval widens and the within-day fit still finds each cell's watts;
+  - a day report's incidents, traces and escalations, and a week's totals.
+
+**Done: a 1 k-cell mock day finishes within the step budget.** `output/scale/step12`, weekday, stand-ins, `full_ops`
+in every cluster, workers pinned to 36 cores. A step is every cluster's whole loop and the coordinator's work
+between steps.
+
+| Network | Workers | Day (96 steps) | Step, max / p95 / mean | Budget |
+|---|---|---|---|---|
+| 1 k cells: 24 clusters, 1008 cells | 24 | 10.8–12.2 s | 0.31 / 0.16 / 0.13 s | 900 s |
+| 5 k cells: 119 clusters, 4998 cells, cap 5 %, MLB with locks | 32 | 59.1 s | 0.79 / 0.75 / 0.62 s | 900 s |
+| 1 k cells, the local LLM (Nemotron 3 Nano 30B-A3B FP8 on vLLM) as Planner and Validator in all 24 clusters at once, steps 88–91 (22:00–22:45) | 24 | – | 113.7 s max, 71.3 s mean, over those 4 steps | 900 s |
+
+With the LLM, the Planner took 10.5 s on average (113.7 s at most) and the Validator 14.7 s. With 24 requests at
+once, 16 of the 96 cluster-steps got an empty (13), cut-off (2) or unreadable (1) Planner reply. Those steps
+failed closed: no new sleeps, and the wakes went.
+
+**The network-wide cap trades savings for smaller waves of change** (1 k cells; savings modelled).
+
+| Cap on new sleeps per step | kWh saved | Most new sleeps in a step | Sleeps held by the cap (cell-steps) | Rollbacks |
+|---|---|---|---|---|
+| none (each cluster's own rate limit) | 521.9 | 144 | 0 | 20 |
+| 20 % of capacity cells (101) | 511.6 | 101 | 629 | 20 |
+| 10 % (50) | 462.3 | 50 | 2331 | 9 |
+| 5 % (25) | 365.5 | 25 | 5807 | 0 |
+| 2 % (10) | 190.0 | 10 | 12644 | 0 |
+
+- Without a cap, 144 cells (14 % of the network) went to sleep in one step. At 5 % the network keeps 70 % of the
+  savings with no rollback. The cap lets the coldest candidates go first.
+- Users were below intent in 336 cluster-steps in every arm, each with no cell asleep: the busier clusters run
+  out of capacity at the morning and evening peaks.
+- Under a tight cap the regions come out even (2 %: 47.3–47.7 kWh each), because regions behind go first. With no
+  cap they range from 125.5 to 133.3 kWh.
+
+**Done: the energy loop and a load balancer never act on the same sector at once** (1 k cells, cap 2 %, the MLB
+stand-in re-tuning a rotating 3 % of the sectors, each change held 2 steps).
+
+| | Without locks | With locks |
+|---|---|---|
+| MLB changes | 1442 | 1149 (293 deferred: the energy loop held the sector) |
+| Conflicts: MLB changed a sector whose capacity cell the energy loop changed that step or kept asleep | 314 | 0 |
+| Sleeps refused, `coord.locked` | 0 | 20 |
+| kWh saved | 190.0 | 185.3 |
+
+At 5 k cells with locks: 4690 MLB changes, 2451 deferred, 246 sleeps refused, 0 conflicts.
+
+**Done: savings reported against an agreed baseline, with measured power, on oCUDU.** Live stack, three days in a row
+(weekday, stand-ins, 96 steps of about 12 s, so a day takes 17–20 minutes). The stack was restarted before each
+day, so every day started with all cells on. The baseline days were in recommend mode, one before and one after
+the treatment day (`full_ops`): 204 actions recommended, none applied. Power is the mean of 51 samples over each
+step's 5 s metrics window. Output: `output/mv/step12` (`report/MV_REPORT.md`, `day_report/REPORT.md`).
+
+| | Server module (Grace) | CPU cores |
+|---|---|---|
+| Baseline fit: power vs offered users, 192 steps | R² 0.93, CV(RMSE) 1.2 %, NMBE 0.0 % | R² 0.95, CV(RMSE) 3.3 %, NMBE 0.0 % |
+| Day level: avoided against the adjusted baseline (90 %) | +0.021 ± 0.321 kWh, not significant | +0.008 ± 0.211 kWh, not significant |
+| A/A: the second baseline day against the first | 0.058 kWh less (2.4 W lower) | 0.038 kWh less |
+| Within the day: per sleeping cell | −1.06 ± 0.53 W | −0.73 ± 0.36 W |
+| Within the day: avoided by the sleeps (260 cell-steps) | +0.069 ± 0.035 kWh, 1.3 % of the day | +0.048 ± 0.023 kWh |
+| Modelled at the radio units, the same day | 5.94 kWh | |
+
+- **A sleep saves power on the server: about 1 W per sleeping cell, 0.7 W of it in the CPU cores.** That is
+  the DU no longer running the cell's PHY and MAC.
+- **The day-level comparison cannot show this saving.**
+  - The two baseline days, with nothing applied on either, differ by 2.4 W. Over the day the sleeps save
+    0.7 W on average.
+  - With two baseline days, the day-to-day spread is itself uncertain: t = 6.3 at 1 degree of freedom. More
+    baseline days would narrow it.
+  - The within-day estimate fits each day's level, so the drift does not hide the saving.
+- **The model's radio saving is about 85 times the server's:** 5.94 kWh against 0.069 kWh. Most of a sleep's
+  saving is at the radio, which is not measured here.
+- **The service held.** No step was below intent on any of the three days, and 22 actions were applied on the
+  treatment day.
+- **Other load on the server.** A ZMQ gNB demo from another project ran all three days, and the vLLM container
+  sat idle on the GPU. The module meter includes both, so both are part of every day's level.
+
+Not done:
+- A real 1 k-cell topology. The clusters are copies of one 21-sector network with no neighbours between them, so
+  a sleep at a cluster's edge loads nothing in the next one.
+- Real rApps. MLB and MRO are stand-ins in the coordinator's process; locks are not taken over an O-RAN interface
+  (A1, R1) or through a conflict-mitigation function in a RIC.
+- Measured radio power. The oCUDU server has no radio unit; the radio savings stay modelled, and the deep-sleep
+  figures stay vendor-assumed (`levers.yaml`, roadmap #10 step 6): that needs a vendor's data.
+- M&V on real time. A live step is about 12 s of wall time standing for 15 minutes, so a "day" is 19 minutes of
+  readings. An audit would use weeks of real days, or control cells left untouched alongside.
+- Memory per cluster. The store keys a network by backend and data folder, which the copies share;
+  `scale_day` runs without memory.
+- Links from a report's incident to the dashboard. The report gives the step and the trace id; the dashboard has
+  no URL for a run's step.
+- Sending the reports. `agent.daily_report` writes them; nothing schedules or mails them.
 
 ## Tracker
 
@@ -1394,8 +1548,8 @@ Not done:
 | 8 | structured intent: scopes, windows, conflict check, intent report and panel (roadmap #5) | M | done 2026-12-11 | 6af8ab9 |
 | 9 | governance: autonomy levels, approvals, overrides, audit chain, dashboard roles, injection guard (roadmap #7) | M | done 2026-12-12 | 09e4d29 |
 | 10 | live data with freshness: sources per tool, VES alarms, PM age, freshness rules, live oCUDU day (roadmap #8) | L | done 2026-12-12 | 68e03f4 |
-| 11 | memory across days: per-sector store, memory rules, light sleep by memory, shadow replay report (roadmap #9) | L | done 2026-12-12 | |
-| 12+ | scale and measured value | XL | todo | |
+| 11 | memory across days: per-sector store, memory rules, light sleep by memory, shadow replay report (roadmap #9) | L | done 2026-12-12 | 89a3a1d |
+| 12 | scale and coordination: a loop per cluster, coordinator cap, locks against other automation; measured savings against a baseline (M&V); day and week reports (roadmap #10) | XL | done 2026-12-12 | |
 
 Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks.
 

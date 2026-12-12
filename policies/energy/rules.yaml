@@ -414,3 +414,6 @@ guardrails:
   - {id: gov.pinned, doc: "The operator pinned the sector awake: its sleeps and cuts are refused, a sleeping cell there is woken."}
   - {id: gov.approval_rejected, doc: "The sleep or cut needed approval (autonomy level approve, or the blast radius) and the operator rejected it."}
   - {id: gov.approval_timeout, doc: "The sleep or cut needed approval and no decision came within approval.wait_s: no change."}
+  # scale (plan step 12, agent/coordination.py): a coordinator over the clusters' loops
+  - {id: coord.budget, doc: "The coordinator caps new sleeps per step across the whole network; this cluster's share is used up (held by the ops layer, coldest first)."}
+  - {id: coord.locked, doc: "Another automation function (an rApp or SON function) holds a lock on the sector for a conflicting change: no sleep or cut there. Wakes go."}

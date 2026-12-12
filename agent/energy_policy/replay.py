@@ -161,6 +161,7 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
                 layer.floor_groups = floors_at(intents, ts.hour + ts.minute / 60, keys)
         if layer:
             layer.begin_step(r["iteration"], ts, pre, sleeping)
+            layer.step_budget = (r.get("coordination") or {}).get("budget")   # the coordinator's (plan step 12)
         if forecaster:
             forecaster.observe(ts, pre.get("ue_reports"))
         record = None

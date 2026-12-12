@@ -171,6 +171,13 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
    # A policy change ships with its replay report: recorded days through the policy folder,
    # open loop (sleeps given up, new sleeps near trouble); `check` refuses the folder without it
    python -m agent.energy_policy shadow output/<run> ... --write
+   # Scale and coordination (agent/coordination.py): one loop per cluster of 21 sectors, a
+   # coordinator with a network-wide cap on new sleeps, a stand-in load balancer and locks
+   python -m experiments.scale_day --cells 1000 --cap 0.05 --mlb --locks
+   # Measured savings (agent/mv.py): a treatment day against baseline days in recommend mode,
+   # on the server's power meters (oCUDU); and the day / week report for the NOC
+   python -m agent.mv --baseline output/<baseline day> ... --treatment output/<day>
+   python -m agent.daily_report output/<day> ... [--baseline output/<baseline day> ...]
    ```
 
 ### Local

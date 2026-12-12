@@ -1,6 +1,6 @@
-# Replay report: policy `08d5a23ba127`
+# Replay report: policy `e82a0faa195d`
 
-Made 2026-12-12T02:30:59+00:00 by `python -m agent.energy_policy shadow --write` (agent/energy_policy/shadow.py): the policy folder replayed open loop on recorded days. An estimate: the network follows the log.
+Made 2026-12-12T04:08:25+00:00 by `python -m agent.energy_policy shadow --write` (agent/energy_policy/shadow.py): the policy folder replayed open loop on recorded days. An estimate: the network follows the log.
 
 The policy makes the same decisions as the recorded days at every compared step.
 

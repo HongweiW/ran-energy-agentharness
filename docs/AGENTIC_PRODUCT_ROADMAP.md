@@ -28,7 +28,7 @@ build is in exceptions, intent and explanation.
 | 7 | [Governance, autonomy levels, human in the loop](#7-governance-autonomy-levels-human-in-the-loop) | P1 | M | 1 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 9): `agent/governance.py` (levels per scope, blast radius, pin / pause / safe mode, hash-chained audit log), `dashboard/auth.py` (viewer and operator tokens), the Control view, `agent/guard.py` and `discovery.v2`, `eval/eval_injection.py`; open: SSO, TLS, approvals per area owner, an external anchor for the chain |
 | 8 | [Live data with freshness checks](#8-live-data-with-freshness-checks) | P2 | L | 1 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 10): `tools/sources.py` (a source per tool, timestamped answers, logged and replayed), `tools/ves.py` (alarms from VES fault and heartbeat events), PM age per cell on oCUDU, freshness rules (`guard.alarm_feed`, `blk.pm_stale`, `cl.*`); a live oCUDU day with VES alarms; open: live sources for topology and tariff, PM over O1 / VES, the collector's transport, a real FM |
 | 9 | [Memory and learning across days](#9-memory-and-learning-across-days) | P2 | L | 3, 6 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 11): `agent/memory.py` (per-sector days in SQLite, `--memory`), memory rules (`blk.past_rollbacks`, `wake.past_rollbacks`, `blk.twin_untrusted`), light sleep where deep warmed up late, twin capacity carried over, `shadow` replay report required by `check`; open: thresholds learned from the store, approval for repeat offenders, the twin carry-over live |
-| 10 | [Scale, coordination and measured value](#10-scale-coordination-and-measured-value) | P2 | XL | 4, 8 | todo |
+| 10 | [Scale, coordination and measured value](#10-scale-coordination-and-measured-value) | P2 | XL | 4, 8 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 12): a loop per cluster under a coordinator (`experiments/scale_day.py`; 1 k cells at 0.31 s a step, 114 s with the local LLM), a network-wide cap on new sleeps, locks against other automation (`agent/coordination.py`), M&V on the server meter against recommend-mode baseline days (`agent/mv.py`), day and week reports (`agent/daily_report.py`); open: a real topology, real rApps, radio power measured, vendor deep-sleep figures |
 
 Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks, XL ≈ more. Suggested order: 1 → 3 → 2 → 6 → 4 → 5 → 7 →
 8 → 9 → 10. The first three are small and make every later A/B result trustworthy.
@@ -363,3 +363,26 @@ Thousands of cells, coordinated with other automation, and savings that a financ
 **Done when**
 - A 1 k-cell mock day finishes within the step budget.
 - Savings are reported against an agreed baseline with measured power on at least one backend.
+
+**Built** (plan step 12, 2026-12-12):
+- Step 1 is built as `experiments/scale_day.py`.
+  - A cluster is a copy of the 21-sector mock network, and each runs the whole loop in a worker process.
+  - The coordinator splits a network-wide cap on new sleeps; regions behind on savings go first.
+  - A 1 k-cell day (24 clusters) takes 0.31 s a step at most with the stand-ins, and 114 s with the local LLM
+    in every cluster. 5 k cells take 0.79 s a step.
+- Step 2 is built with stand-ins. Each function declares the parameters it changes and the quantities it moves,
+  and takes a lock before a change. Energy saving and a load balancer conflict (both move load); mobility
+  robustness does not. With locks the load balancer and the energy loop never touched the same sector in the
+  same step (314 conflicts without).
+- Step 3 is built for the server: power averaged over each step's window. Radio power stays modelled, and is
+  labelled so in the dashboard and the reports.
+- Step 4 is built as `agent/mv.py`, after IPMVP Option B and ASHRAE Guideline 14.
+  - The baseline is days in recommend mode.
+  - The report gives an A/A check, a day-to-day term, and a within-day estimate per sleeping cell, in kWh, €
+    and CO2e.
+- Step 5 is built as `agent/daily_report.py`: day and week reports.
+- Step 6 is not done: it needs a vendor's data.
+
+On three live oCUDU days, a sleeping cell took 1.06 ± 0.53 W off the server: 0.069 kWh, 1.3 % of the day. The day-level
+comparison cannot show it, because two baseline days with nothing applied differ by 2.4 W. The model puts the
+radio saving at about 85 times the server's.

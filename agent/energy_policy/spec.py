@@ -66,7 +66,8 @@ STAGES = {
 }
 GUARDRAILS = ("gr.on_menu", "gr.only_candidates", "gr.harness_wakes", "gr.qos_wake", "gr.certified",
               "gr.load_shift_set", "gr.validator_veto", "gr.fail_closed",
-              "gov.safe_mode", "gov.pinned", "gov.approval_rejected", "gov.approval_timeout")
+              "gov.safe_mode", "gov.pinned", "gov.approval_rejected", "gov.approval_timeout",
+              "coord.budget", "coord.locked")
 TOGETHER_CHECKS = frozenset({"load_shift"})
 
 

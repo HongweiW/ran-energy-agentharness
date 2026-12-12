@@ -260,6 +260,10 @@ Every step in `iterations.jsonl` carries:
   request and its outcome, `deep_to_light`, the overrides in force), and refusals in `rejected_actions` under the
   guardrails `gov.safe_mode`, `gov.pinned`, `gov.approval_rejected` and `gov.approval_timeout`. An approved action
   carries `approved_by`. The run's audit chain is in `RUN/governance/audit.jsonl`.
+- under a coordinator (plan step 12, `agent/coordination.py`, `experiments/scale_day.py`): `coordination` (this
+  cluster's `budget` of new sleeps this step, the sleeps `held_by_budget`, the sectors `locked` by another automation
+  function and the sleeps `refused_locked`). Sleeps past the budget are held as `coord.budget` (in `rule_hits`);
+  a sleep or cut on a locked sector is rejected as `coord.locked`. Wakes are never held or refused by either.
 
 To answer "why did cell 3 sleep at 01:15?", read the action's `rule_ids`. For "why did it not sleep?", look up that
 step's `rule_hits` and `rejected_actions` for cell 3.
