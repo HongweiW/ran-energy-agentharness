@@ -1622,7 +1622,7 @@ Not done:
 | 10 | live data with freshness: sources per tool, VES alarms, PM age, freshness rules, live oCUDU day (roadmap #8) | L | done 2026-12-12 | 68e03f4 |
 | 11 | memory across days: per-sector store, memory rules, light sleep by memory, shadow replay report (roadmap #9) | L | done 2026-12-12 | 89a3a1d |
 | 12 | scale and coordination: a loop per cluster, coordinator cap, locks against other automation; measured savings against a baseline (M&V); day and week reports (roadmap #10) | XL | done 2026-12-12 | 6933f52 |
-| 13 | observability to the end: span tree, OTLP export, the trace in the dashboard, metrics and drift alerts (roadmap #6) | M | done 2026-12-12 | |
+| 13 | observability to the end: span tree, OTLP export, the trace in the dashboard, metrics and drift alerts (roadmap #6) | M | done 2026-12-12 | d7009d8 |
 
 Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks.
 
