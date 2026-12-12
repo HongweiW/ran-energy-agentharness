@@ -264,6 +264,9 @@ Every step in `iterations.jsonl` carries:
   cluster's `budget` of new sleeps this step, the sleeps `held_by_budget`, the sectors `locked` by another automation
   function and the sleeps `refused_locked`). Sleeps past the budget are held as `coord.budget` (in `rule_hits`);
   a sleep or cut on a locked sector is rejected as `coord.locked`. Wakes are never held or refused by either.
+- `trace` (plan steps 7 and 13): `trace_id`, `start_ns`, `ms`, and `spans`, each with `name`, `id`, `parent` (the
+  span it ran inside), `at` (ms after the step began), `ms`, and its attributes; an LLM call's span has `model`,
+  `status`, `format`, `attempts` and, where the endpoint reports them, `tokens_in` and `tokens_out`.
 
 To answer "why did cell 3 sleep at 01:15?", read the action's `rule_ids`. For "why did it not sleep?", look up that
 step's `rule_hits` and `rejected_actions` for cell 3.

@@ -11,6 +11,8 @@ incident names its step, time and trace id, the key to the step in the log, the 
                (the LLM circuit breaker), live sources that failed
   people       escalations and holds by the agent, approvals asked and their outcome, actions only recommended,
                operator overrides in force
+  health       (plan step 13, eval/drift.py) per day: failed LLM replies, how often the Planner copied the solver,
+               Validator vetoes, rollbacks per 100 sleeps, step time, tokens; and the drift alerts over the days
 
     python -m agent.daily_report RUN [RUN ...] [--baseline RUN ...] [--write DIR]
 
@@ -248,11 +250,17 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--write", default=None, help="folder for report.json and REPORT.md")
     a = p.parse_args(argv)
     reps = [day(r, a.baseline, a.grid_kg_per_kwh) for r in a.runs]
-    md = "\n".join(([week(reps)] if len(reps) > 1 else []) + [to_markdown(r) for r in reps])
+    from eval.drift import alerts, run_metrics, to_markdown as health
+    ms = [run_metrics(r) for r in a.runs]
+    found = alerts(ms)
+    md = "\n".join(([week(reps)] if len(reps) > 1 else []) + [health(ms, found)] + [to_markdown(r) for r in reps])
     if a.write:
         out = Path(a.write)
         out.mkdir(parents=True, exist_ok=True)
-        (out / "report.json").write_text(json.dumps(reps if len(reps) > 1 else reps[0], indent=1))
+        (out / "report.json").write_text(json.dumps({"days": reps, "health": {"runs": ms, "alerts": found}}
+                                                    if len(reps) > 1 else {**reps[0], "health": {"runs": ms,
+                                                                                                  "alerts": found}},
+                                                    indent=1))
         (out / "REPORT.md").write_text(md)
     print(md)
 

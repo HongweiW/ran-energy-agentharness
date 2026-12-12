@@ -176,6 +176,7 @@ class DayLoop:
         self.operator_intent, self.intents, self.run_dir, self.verbose = operator_intent, intents, run_dir, verbose
         self.condition_name, self.planner_model_id, self.validator_model_id = \
             condition_name, planner_model_id, validator_model_id
+        self.harness.trace_attrs = {"run": Path(run_dir).name if run_dir else None, "condition": condition_name}
 
     def step(self, i: int) -> dict:
         """Step i (0-based): measure, run one harness iteration, log it. Returns the log row."""
@@ -251,6 +252,10 @@ class DayLoop:
         if self.twin is not None and self.run_dir is not None:
             (Path(self.run_dir) / "twin_capacity.json").write_text(
                 json.dumps(self.twin.capacity, indent=1, sort_keys=True))
+        from agent import otlp
+        stats = otlp.flush()                 # the exported traces (plan step 13), when export is on
+        if stats and self.verbose:
+            print(f"  traces to {otlp.endpoint()}: {stats}")
         summary = self.harness.summary()
         for r in summary:
             r["condition"] = self.condition_name

@@ -185,7 +185,7 @@ beat its code-only baseline is not kept.
 | 3 Verification on by default | step 1 |
 | 4 Solver decides, LLM handles exceptions | steps 2–5 build the solver; step 7 the exception agent |
 | 5 Intent as an interface | step 8 (done); its words-to-intents front end follows the policy author of step 7 |
-| 6 Observability and eval gate | step 2 (policy hash, rule ids in logs), step 7 (tracing, gate) |
+| 6 Observability and eval gate | step 2 (policy hash, rule ids in logs), step 7 (tracing, gate), step 13 (done: OTLP export, the trace in the dashboard, drift alerts) |
 | 7 Governance and autonomy levels | step 9 (done) |
 | 8 Live data with freshness | step 6 (real forecaster), step 10 (done: sources, VES alarms, PM age, freshness rules) |
 | 9 Memory across days | step 6 (learned per-cell overrides, lite); step 11 (done: store, memory rules, shadow replay report) |
@@ -1456,8 +1456,9 @@ between steps.
 | 1 k cells, the local LLM (Nemotron 3 Nano 30B-A3B FP8 on vLLM) as Planner and Validator in all 24 clusters at once, steps 88–91 (22:00–22:45) | 24 | – | 113.7 s max, 71.3 s mean, over those 4 steps | 900 s |
 
 With the LLM, the Planner took 10.5 s on average (113.7 s at most) and the Validator 14.7 s. With 24 requests at
-once, 16 of the 96 cluster-steps got an empty (13), cut-off (2) or unreadable (1) Planner reply. Those steps
-failed closed: no new sleeps, and the wakes went.
+once, 3 of the 96 cluster-steps got a cut-off (2) or unreadable (1) Planner reply. Those steps failed closed: no
+new sleeps, and the wakes went. At 13 more the Planner answered with an empty list, which was right: those steps
+had no sleep candidate.
 
 **The network-wide cap trades savings for smaller waves of change** (1 k cells; savings modelled).
 
@@ -1533,6 +1534,77 @@ Not done:
   no URL for a run's step.
 - Sending the reports. `agent.daily_report` writes them; nothing schedules or mails them.
 
+**Step 13 — Observability to the end (roadmap #6).** Built 2026-12-12.
+
+Step 7 gave each step a trace id and a flat list of timed spans in the log, and a release gate. Three things
+were missing: a collector that received the traces, a dashboard that showed them, and anything that watched the
+agent's behaviour over days.
+
+What was built:
+- **Spans as a tree (`agent/trace.py`).** Each span has an id, the id of the span it ran inside, and its start
+  after the step began; the trace has its wall-clock start. An LLM call's span also carries the prompt and
+  completion tokens, where the endpoint reports them (`agent/llm_call.py`).
+- **Export to an OpenTelemetry collector (`agent/otlp.py`).**
+  - It sends OTLP over HTTP with JSON, with no SDK to install. It is on when `OTEL_EXPORTER_OTLP_ENDPOINT` (or
+    `..._TRACES_ENDPOINT`) is set; `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` work as in the SDKs.
+  - A step is one trace. A root span "step N" carries the run, condition, virtual time, mode, Planner status,
+    actions applied and rejected, and the policy and prompt hashes. The recorded spans sit under it, nested as
+    they ran.
+  - The OTLP trace id is the log's 16-hex id padded with zeros, and Jaeger shows it without them. The id in
+    `iterations.jsonl`, the dashboard and the day report finds the trace in the collector.
+  - Sending runs in a background thread with a bounded queue. A dead collector costs nothing; failures are
+    counted and warned about once, and the end of a run waits for the queue.
+- **The dashboard reads the trace.** The agent-flow view has a "Trace of this step" card: the spans as a
+  waterfall, nested, with each span's attributes on hover and failed calls marked. With `TRACE_UI_URL` (e.g.
+  `http://127.0.0.1:16686/trace/{trace_id}`) it links to the step in the trace viewer.
+- **Metrics per run and over time, and drift alerts (`eval/drift.py`, `eval/drift.yaml`).**
+  - Per run:
+    - LLM steps, and the share whose replies failed;
+    - degraded steps;
+    - how often the Planner proposed exactly the solver's SLEEP list (1 − that is its deviation from it);
+    - the LLM Validator's veto rate;
+    - rollbacks per 100 sleeps;
+    - step time (95th percentile);
+    - tokens per LLM step;
+    - kWh.
+  - The alerts run per network and Planner model over the last 7 runs:
+    - a Validator that rejected nothing over 50 or more proposals;
+    - a Planner that copies the solver at 95 % or more of its steps, or at 5 % or less;
+    - failed replies over 10 %;
+    - the circuit breaker open on two days or more;
+    - the latest day against the earlier ones: rollbacks up 2×, kWh down by half, steps over half the 15-minute
+      budget, tokens up 2×.
+  - Stand-ins are not judged on copying. `python -m eval.drift RUN ...`. The day and week reports carry it as
+    "Agent health".
+- Tests (`tests/test_observability.py`):
+  - spans nesting;
+  - the OTLP tree under the log's id;
+  - tokens from both usage fields;
+  - a mock run sending each step to a collector, and the dashboard reading the trace;
+  - export off without an endpoint, and a dead collector not holding a step;
+  - the drift alerts;
+  - the metrics from a log.
+
+**Done: one trace id per step links the dashboard to every call.** A mock day exported to the local Jaeger
+(`OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`). Jaeger's API returned the step's trace under the log's trace
+id (`649793e6a7b9418d`) as `step 3`, with `assemble`, `planner` > `llm.planner.actions`, `sim1`, `validator` and
+`sim2` under it. A call to the local nemotron logged 23 prompt and 58 completion tokens on its span.
+
+**Done: drift is a finding.** On the 1 k-cell day of step 12 with nemotron as Planner (24 clusters, 4 LLM steps
+each), the check fires: the Planner proposed exactly the solver's SLEEP list at 96 % of 25 steps with candidates.
+The Validator vetoed none. With stand-ins nothing is flagged. The gate was already built (step 7); a deliberately
+broken prompt fails it.
+
+The A/B matrix is unchanged by this step: 149 of 149 runs match step 12, action for action.
+
+Not done:
+- Metrics as time series in a store (Prometheus or similar). They are computed from the run logs on demand.
+- Cost in money. Tokens are counted; the local model has no price, and no price table is kept.
+- Alerts that page someone. They go into the reports.
+- The gate in CI. It runs by hand or from a job; this repository has no CI configuration.
+- Traces of steps logged before this step have no start times; the dashboard draws their spans one after
+  another, and the export lays them end to end.
+
 ## Tracker
 
 | Step | Scope | Effort | Status | Commit |
@@ -1549,7 +1621,8 @@ Not done:
 | 9 | governance: autonomy levels, approvals, overrides, audit chain, dashboard roles, injection guard (roadmap #7) | M | done 2026-12-12 | 09e4d29 |
 | 10 | live data with freshness: sources per tool, VES alarms, PM age, freshness rules, live oCUDU day (roadmap #8) | L | done 2026-12-12 | 68e03f4 |
 | 11 | memory across days: per-sector store, memory rules, light sleep by memory, shadow replay report (roadmap #9) | L | done 2026-12-12 | 89a3a1d |
-| 12 | scale and coordination: a loop per cluster, coordinator cap, locks against other automation; measured savings against a baseline (M&V); day and week reports (roadmap #10) | XL | done 2026-12-12 | |
+| 12 | scale and coordination: a loop per cluster, coordinator cap, locks against other automation; measured savings against a baseline (M&V); day and week reports (roadmap #10) | XL | done 2026-12-12 | 6933f52 |
+| 13 | observability to the end: span tree, OTLP export, the trace in the dashboard, metrics and drift alerts (roadmap #6) | M | done 2026-12-12 | |
 
 Effort: S ≈ a day, M ≈ a few days, L ≈ one to two weeks.
 

@@ -11,6 +11,10 @@ attributes.
 span() outside a step trace does nothing, so the parts can be called alone (tests, the replay, the explainer
 web app). The trace id goes into the log row; an LLM call's span carries the prompt id, the reply format and
 the status, so a slow or failed call is found by its trace id.
+
+Each span has an id (1, 2, ... in the order they start), the id of the span it ran inside (parent, absent at the
+top), and its start (at, ms after the step began); the trace has its wall-clock start (start_ns). With these
+agent/otlp.py sends the step to an OpenTelemetry collector as a tree, and the dashboard draws it.
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator
 
 _CURRENT: contextvars.ContextVar["Trace | None"] = contextvars.ContextVar("agent_trace", default=None)
+_OPEN: contextvars.ContextVar[tuple] = contextvars.ContextVar("agent_open_spans", default=())
 
 
 @dataclass
@@ -30,9 +35,11 @@ class Trace:
     step: int
     spans: list[dict] = field(default_factory=list)
     _t0: float = field(default_factory=time.perf_counter)
+    start_ns: int = field(default_factory=time.time_ns)
+    _n: int = 0
 
     def as_dict(self) -> dict:
-        return {"trace_id": self.trace_id, "step": self.step,
+        return {"trace_id": self.trace_id, "step": self.step, "start_ns": self.start_ns,
                 "ms": round((time.perf_counter() - self._t0) * 1000, 1), "spans": list(self.spans)}
 
     def count(self, prefix: str) -> int:
@@ -62,12 +69,23 @@ def span(name: str, **attrs: Any) -> Iterator[dict]:
     tr = _CURRENT.get()
     rec: dict = {"name": name, **attrs}
     t0 = time.perf_counter()
+    token = None
+    if tr is not None:
+        tr._n += 1
+        rec["id"] = tr._n
+        open_ = _OPEN.get()
+        if open_:
+            rec["parent"] = open_[-1]
+        rec["at"] = round((t0 - tr._t0) * 1000, 1)
+        token = _OPEN.set((*open_, tr._n))
     try:
         yield rec
     except Exception as e:
         rec["error"] = type(e).__name__
         raise
     finally:
+        if token is not None:
+            _OPEN.reset(token)
         if tr is not None:
             rec["ms"] = round((time.perf_counter() - t0) * 1000, 1)
             tr.spans.append(rec)

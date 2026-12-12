@@ -243,3 +243,15 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 #govBanner .approval { margin: 12px 18px 0; border: 1.5px solid var(--warn); }
 .actrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* the step's trace (plan step 13) */
+.trace .trow { display: grid; grid-template-columns: minmax(160px, 240px) 1fr 140px; align-items: center; gap: 10px; min-height: 22px; border-radius: 4px; }
+.trace .trow:not(.axis):hover { background: var(--raise); }
+.trace .trow.axis { font-size: 11px; color: var(--ink-3); min-height: 16px; }
+.trace .tname { font-size: 12px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trace .ttrack { position: relative; height: 10px; }
+.trace .trow.axis .ttrack { height: auto; border-bottom: 1px solid var(--axis); }
+.trace .bar { position: absolute; top: 0; height: 10px; background: var(--s1); border-radius: 0 3px 3px 0; }
+.trace .bar.bad { background: var(--crit); }
+.trace .tms { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.trace .bad-l { color: var(--crit-ink); }

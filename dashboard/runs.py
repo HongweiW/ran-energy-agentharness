@@ -19,6 +19,7 @@ step is n_sleeping × (P0 − P_SLEEP). The UI labels these numbers "modelled".
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -228,6 +229,7 @@ def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dic
             "intents": r.get("intents"),                       # agent/intent.py step report (plan step 8)
             "recommended": _actions(r.get("recommended_actions"), keys),   # not applied: recommend / paused (step 9)
             "governance": r.get("governance"),
+            "trace": r.get("trace"),                           # agent/trace.py: id, start, spans (plan step 13)
         })
 
     metrics = None
@@ -272,6 +274,8 @@ def normalize(run_dir: Path, since: int = 0, running: bool | None = None) -> dic
                  "phases": profile["phases"],
                  "cell_keys": keys,
                  "intents": (cfg.get("intents") or {}).get("intents"),   # the run's structured intents
+                 # a trace viewer's URL with {trace_id} (e.g. Jaeger's http://127.0.0.1:16686/trace/{trace_id})
+                 "trace_ui": os.getenv("TRACE_UI_URL", "").strip() or None,
                  "power_model": {"p0_w": P0_W, "load_slope_w": LOAD_SLOPE_W, "p_sleep_w": P_SLEEP_W,
                                  "source": "EARTH macro cell (Auer et al. 2011), per sector"},
                  "metrics": metrics},

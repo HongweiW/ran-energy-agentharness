@@ -178,6 +178,11 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
    # on the server's power meters (oCUDU); and the day / week report for the NOC
    python -m agent.mv --baseline output/<baseline day> ... --treatment output/<day>
    python -m agent.daily_report output/<day> ... [--baseline output/<baseline day> ...]
+   # Traces to an OpenTelemetry collector (agent/otlp.py), the step's trace in the dashboard
+   # with a link to the viewer, and drift alerts over days (eval/drift.py)
+   OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 USE_MOCK_RSG=1 python experiments/full_harness_vtzcycle.py ...
+   TRACE_UI_URL='http://127.0.0.1:16686/trace/{trace_id}' python dashboard/server.py
+   python -m eval.drift output/<run> ...
    ```
 
 ### Local

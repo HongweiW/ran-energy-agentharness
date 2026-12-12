@@ -1,0 +1,28 @@
+# Drift alerts (plan step 13, eval/drift.py): when the agent's behaviour over recent days is a finding, not a
+# success. Each check runs per network and Planner model over the last `window` runs (days).
+window: 7
+checks:
+  validator_silent:        # the Validator rejected nothing over many sleep proposals
+    min_proposals: 50
+  planner_copies:          # an LLM Planner proposed exactly the solver's SLEEP list at almost every step
+    max_copy_rate: 0.95
+    min_steps: 20
+  planner_never_copies:    # or hardly ever: it ignores the plan the rules computed
+    min_copy_rate: 0.05
+    min_steps: 20
+  fallbacks:               # LLM replies failed (timeout, error, cut off, unreadable): those steps failed closed
+    max_rate: 0.10
+    min_steps: 20
+  degraded:                # the circuit breaker opened (no LLM, no new sleeps) on this many days or more
+    min_days: 2
+  rollbacks_up:            # the latest day's rollbacks per 100 sleeps against the earlier days' mean
+    factor: 2.0
+    min_rollbacks: 3
+  savings_down:            # the latest day's kWh against the median of earlier days with the same profile
+    factor: 0.5
+    min_days: 3
+  slow_steps:              # the latest day's 95th-percentile step time against the 900 s step
+    max_share_of_step: 0.5
+  tokens_up:               # the latest day's tokens per LLM step against the earlier days' median
+    factor: 2.0
+    min_days: 3

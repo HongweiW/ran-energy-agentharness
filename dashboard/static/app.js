@@ -640,6 +640,44 @@ function flowModel(s, m) {
   return { lanes, msgs };
 }
 
+// ── the step's trace (plan step 13): agent/trace.py's spans as a waterfall ──
+function traceCard(s, m) {
+  const tr = s.trace;
+  const link = tr && m.trace_ui ? h('a', { class: 'go', href: m.trace_ui.replace('{trace_id}', tr.trace_id), target: '_blank',
+    rel: 'noopener', text: 'open in the trace viewer ↗' }) : null;
+  const card = h('div', { class: 'card trace' }, h('h2', {}, 'Trace of this step',
+    h('span', { class: 'muted', text: tr ? `id ${tr.trace_id} · ${fmt1(tr.ms)} ms` : 'not in this log' }), link));
+  if (!tr || !(tr.spans || []).length) { card.appendChild(h('div', { class: 'muted', text: 'No spans recorded for this step.' })); return card; }
+  const spans = tr.spans.map((sp, k) => ({ ...sp, id: sp.id ?? `k${k}` }));
+  const timed = spans.every(sp => sp.at !== undefined);
+  if (!timed) { let t = 0; spans.forEach(sp => { sp.at = t; t += sp.ms || 0; }); }   // an older log: end to end
+  const kids = new Map();
+  spans.forEach(sp => { const p = sp.parent ?? 'root'; if (!kids.has(p)) kids.set(p, []); kids.get(p).push(sp); });
+  const order = [];
+  const walk = (p, d) => (kids.get(p) || []).sort((a, b) => a.at - b.at).forEach(sp => { order.push([sp, d]); walk(sp.id, d + 1); });
+  walk('root', 0);
+  const total = Math.max(tr.ms || 0, ...spans.map(sp => sp.at + (sp.ms || 0))) || 1;
+  const SKIP = new Set(['name', 'id', 'parent', 'at', 'ms']);
+  card.appendChild(h('div', { class: 'trow axis' }, h('div', {}), h('div', { class: 'ttrack' },
+    h('span', { text: '0' }), h('span', { style: 'float:right', text: `${fmt1(total)} ms` })), h('div', {})));
+  for (const [sp, d] of order) {
+    const failed = sp.error || (sp.status && sp.status !== 'ok' && sp.status !== 'empty');
+    const row = h('div', { class: 'trow' },
+      h('div', { class: 'tname', style: `padding-left:${d * 14}px`, text: sp.name }),
+      h('div', { class: 'ttrack' }, h('div', { class: `bar${failed ? ' bad' : ''}`,
+        style: `left:${100 * sp.at / total}%;width:max(2px, ${100 * (sp.ms || 0) / total}%)` })),
+      h('div', { class: 'tms' }, `${fmt1(sp.ms)} ms`, failed ? h('span', { class: 'bad-l', text: ` ✕ ${sp.error || sp.status}` }) : null));
+    const attrs = Object.entries(sp).filter(([k]) => !SKIP.has(k));
+    row.addEventListener('mousemove', e => showTip(e, sp.name, [
+      { value: `${fmt1(sp.at)} ms`, label: 'start, after the step began' }, { value: `${fmt1(sp.ms)} ms`, label: 'duration' },
+      ...attrs.map(([k, v]) => ({ value: typeof v === 'object' ? JSON.stringify(v) : String(v), label: k }))]));
+    row.addEventListener('mouseleave', hideTip);
+    card.appendChild(row);
+  }
+  if (!timed) card.appendChild(h('div', { class: 'muted', style: 'margin-top:6px', text: 'Start times are not in this log: spans are drawn one after another.' }));
+  return card;
+}
+
 function renderFlow(v) {
   const m = S.run.meta, s = cur();
   const { lanes, msgs } = flowModel(s, m);
@@ -670,7 +708,8 @@ function renderFlow(v) {
   dec.appendChild(h('div', { class: 'legend' }, h('span', {}, h('i', { class: 'sw', style: `background:${s1}` }), 'applied'),
     h('span', {}, h('i', { class: 'sw', style: `background:${s2}` }), 'rejected')));
   charts.append(lat, dec);
-  v.replaceChildren(h('div', { class: 'flow' }, seqCard, payload), h('div', { style: 'height:12px' }), charts);
+  v.replaceChildren(h('div', { class: 'flow' }, seqCard, payload), h('div', { style: 'height:12px' }), traceCard(s, m),
+    h('div', { style: 'height:12px' }), charts);
   const done = soFar();
   requestAnimationFrame(() => {
     dayChart(latEl, { height: 160, group: 'flow', now: s.minute, onClick: x => { const j = steps().findIndex(d => d.minute === x); if (j >= 0) go(j); },

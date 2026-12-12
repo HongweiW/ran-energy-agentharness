@@ -66,6 +66,8 @@ class LLMReply:
     attempts: int = 1
     format: str = "text"   # json_schema: the endpoint enforced the reply's schema; text: it did not
     cut_off: bool = False  # the reply hit the token limit (finish_reason "length")
+    tokens_in: int | None = None    # prompt and completion tokens, when the endpoint reports them
+    tokens_out: int | None = None
 
     @property
     def raw(self) -> str:
@@ -133,7 +135,9 @@ def call(llm, messages: list[dict], *, reply: str | None = None, timeout_s: floa
     from agent.trace import span
     with span(f"llm.{reply or 'text'}", model=str(getattr(llm, "model_name", "") or type(llm).__name__)) as sp:
         out = _call(llm, messages, reply=reply, timeout_s=timeout_s, retries=retries, backoff_s=backoff_s)
-        sp.update(status=out.status, format=out.format, attempts=out.attempts)
+        sp.update(status=out.status, format=out.format, attempts=out.attempts,
+                  **({"tokens_in": out.tokens_in} if out.tokens_in is not None else {}),
+                  **({"tokens_out": out.tokens_out} if out.tokens_out is not None else {}))
         return out
 
 
@@ -163,9 +167,11 @@ def _call(llm, messages: list[dict], *, reply: str | None = None, timeout_s: flo
             if refused:
                 _REFUSED.add(_endpoint(llm))
             meta = getattr(response, "response_metadata", None)
+            t_in, t_out = _tokens(response)
             return LLMReply(content=getattr(response, "content", "") or "", status="ok",
                             elapsed_s=time.time() - t0, attempts=attempt, format=fmt,
-                            cut_off=isinstance(meta, dict) and meta.get("finish_reason") == "length")
+                            cut_off=isinstance(meta, dict) and meta.get("finish_reason") == "length",
+                            tokens_in=t_in, tokens_out=t_out)
         except FutureTimeout:
             return LLMReply(content="", status="timeout", error=f"{timeout_s:g} s",
                             elapsed_s=time.time() - t0, attempts=attempt, format=fmt)
@@ -183,6 +189,18 @@ def _call(llm, messages: list[dict], *, reply: str | None = None, timeout_s: flo
             pool.shutdown(wait=False)
     return LLMReply(content="", status="error", error=error, elapsed_s=time.time() - t0,
                     attempts=attempt, format=fmt)
+
+
+def _tokens(response) -> tuple[int | None, int | None]:
+    """(prompt, completion) tokens of a LangChain reply: usage_metadata, else the OpenAI token_usage."""
+    u = getattr(response, "usage_metadata", None)
+    if isinstance(u, dict) and u.get("input_tokens") is not None:
+        return int(u["input_tokens"]), int(u.get("output_tokens") or 0)
+    meta = getattr(response, "response_metadata", None)
+    tu = meta.get("token_usage") if isinstance(meta, dict) else None
+    if isinstance(tu, dict) and tu.get("prompt_tokens") is not None:
+        return int(tu["prompt_tokens"]), int(tu.get("completion_tokens") or 0)
+    return None, None
 
 
 def status_of(raw: str | None, reader: Callable[[str], Any]) -> str:

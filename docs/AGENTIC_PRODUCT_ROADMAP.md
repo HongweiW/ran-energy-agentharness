@@ -24,7 +24,7 @@ build is in exceptions, intent and explanation.
 | 3 | [Verification and rollback on by default](#3-verification-and-rollback-on-by-default) | P0 | S | none | done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 1) |
 | 4 | [A solver decides, the LLM handles exceptions](#4-a-solver-decides-the-llm-handles-exceptions) | P1 | L | 1, 2 | done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 7): the solver is the policy engine (rules, ops stages, lever solver), not a separate MILP; exception rules in `policies/energy/rules.yaml`; the agent uses a JSON tool protocol, not native tool calling |
 | 5 | [Intent as a real interface](#5-intent-as-a-real-interface) | P1 | M | 2 | done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 8): `agent/intent.py`, scopes by sector, site or place with windows; floors become sector overrides and area checks in the ops layer; energy targets are reported, not enforced; open: slices, € targets, an energy bound from the forecast |
-| 6 | [Agent observability and eval-gated releases](#6-agent-observability-and-eval-gated-releases) | P1 | M | 2 | partly done 2026-12-11 (`ENERGY_SAVING_PLAN.md` step 7): a trace per step in the log (`agent/trace.py`, not OpenTelemetry yet), `eval/gate.py` with offline and model tiers; open: export to a collector, the dashboard reading the trace, drift alerts |
+| 6 | [Agent observability and eval-gated releases](#6-agent-observability-and-eval-gated-releases) | P1 | M | 2 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` steps 7 and 13): a trace per step as a span tree (`agent/trace.py`), OTLP export to a collector (`agent/otlp.py`), the trace in the dashboard's flow view, metrics per run and drift alerts (`eval/drift.py`), `eval/gate.py` with offline and model tiers; open: metrics in a time-series store, the gate in CI |
 | 7 | [Governance, autonomy levels, human in the loop](#7-governance-autonomy-levels-human-in-the-loop) | P1 | M | 1 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 9): `agent/governance.py` (levels per scope, blast radius, pin / pause / safe mode, hash-chained audit log), `dashboard/auth.py` (viewer and operator tokens), the Control view, `agent/guard.py` and `discovery.v2`, `eval/eval_injection.py`; open: SSO, TLS, approvals per area owner, an external anchor for the chain |
 | 8 | [Live data with freshness checks](#8-live-data-with-freshness-checks) | P2 | L | 1 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 10): `tools/sources.py` (a source per tool, timestamped answers, logged and replayed), `tools/ves.py` (alarms from VES fault and heartbeat events), PM age per cell on oCUDU, freshness rules (`guard.alarm_feed`, `blk.pm_stale`, `cl.*`); a live oCUDU day with VES alarms; open: live sources for topology and tariff, PM over O1 / VES, the collector's transport, a real FM |
 | 9 | [Memory and learning across days](#9-memory-and-learning-across-days) | P2 | L | 3, 6 | done 2026-12-12 (`ENERGY_SAVING_PLAN.md` step 11): `agent/memory.py` (per-sector days in SQLite, `--memory`), memory rules (`blk.past_rollbacks`, `wake.past_rollbacks`, `blk.twin_untrusted`), light sleep where deep warmed up late, twin capacity carried over, `shadow` replay report required by `check`; open: thresholds learned from the store, approval for repeat offenders, the twin carry-over live |
@@ -229,6 +229,27 @@ Every decision is traceable end to end; prompt, model or policy changes ship onl
 **Done when**
 - One trace id per step links the dashboard to every call.
 - A deliberately broken prompt fails the gate.
+
+**Built** (plan steps 7 and 13, 2026-12-12):
+- Step 1 is built.
+  - Each step is a trace of nested spans: tools, solver, each LLM call with model, prompt id, status, format,
+    attempts and tokens, Sim 1, Validator, Sim 2.
+  - With `OTEL_EXPORTER_OTLP_ENDPOINT` set, each step is sent over OTLP/HTTP as a tree under the log's trace id.
+    No SDK is needed.
+  - The dashboard's flow view draws the step's trace and links to the trace viewer.
+- Step 2 is built from the logs (`eval/drift.py`):
+  - failed replies, degraded steps;
+  - the Planner's deviation from the solver;
+  - the Validator's veto rate;
+  - rollbacks;
+  - step time;
+  - tokens.
+  Cost in money is not built: the local model has no price.
+- Step 3 is built (step 7): `eval/gate.py`. It runs by hand or as a job; there is no CI here.
+- Step 4 is built as the drift checks in `eval/drift.yaml`, reported in the day and week reports.
+
+On the 1 k-cell day with nemotron as Planner, the check found that the Planner copied the solver's SLEEP list at
+96 % of its steps.
 
 ---
 

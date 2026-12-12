@@ -300,6 +300,8 @@ class AgentHarness:
         self.memory                 = memory
         # scale (plan step 12, agent/coordination.py): {cell_id: who holds it}, set by the coordinator each step
         self.coord_locks: dict[int, str] = {}
+        # plan step 13: attributes of every step's root span in the exported trace (agent/otlp.py), e.g. the run
+        self.trace_attrs: dict = {}
         if intents is not None and intents.scoped() and not self.policy.per_cell:
             self.policy = replace(self.policy, per_cell=True)     # sector floors are per-cell rules
         if memory is not None and not self.policy.memory:
@@ -359,6 +361,11 @@ class AgentHarness:
         result.trace = tr.as_dict()
         if self.gov is not None:
             self.gov.end_step(result.to_dict())
+        from agent import otlp               # plan step 13: to an OpenTelemetry collector, when one is set
+        otlp.export(result.trace, {**self.trace_attrs, "timestamp": str(timestamp), "mode": result.mode or None,
+                                   "planner_status": result.planner_status, "approved": len(result.approved_actions),
+                                   "rejected": len(result.rejected_actions), "policy_hash": self.policy_hash,
+                                   "prompt_hash": self.prompt_hash})
         return result
 
     def _step(
