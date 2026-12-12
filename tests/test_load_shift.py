@@ -6,6 +6,9 @@ replaced by a small fixed one; no LLM or RSG needed.
 
 Run from the project root:
     python -m pytest tests/        (or: python tests/test_load_shift.py)
+
+Role in the harness: the regression tests of the joint load-shift check, which keeps sleeps that are safe one
+by one from overloading a neighbour or a coverage cell together.
 """
 from __future__ import annotations
 
@@ -69,6 +72,7 @@ def test_a_sleeping_neighbour_cannot_absorb_its_share_goes_to_the_coverage_cell(
 
 
 def test_a_cell_already_asleep_shifts_nothing_new():
+    """A cell already asleep moves no new load, so it is safe."""
     with _patch():
         r = itf.query([3], UTIL, already_sleeping={3}, coverage_prb={3: 10.0})
     assert r["neighbor_load_pct"] == {} and r["coverage_load_pct"] == {} and r["safe"]
@@ -93,6 +97,7 @@ def test_harness_rejects_proposed_sleeps_that_overload_together():
     sim = lambda actions: ("avg_throughput=9.00 Mbps  sleeping=0/42", {})  # noqa: E731
 
     def apply(actions):
+        """Sim 2: record the applied actions."""
         applied.extend(actions)
         return sim(actions)
 

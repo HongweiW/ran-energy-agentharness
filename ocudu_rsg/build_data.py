@@ -71,6 +71,10 @@ def history_from_runs(run_dirs: list[Path]) -> pd.DataFrame:
 
 
 def build(out: Path, run_dirs: list[Path], topology_path: str | None = None) -> dict:
+    """Write the tools' data folder for the oCUDU topology (data/ocudu): each synthetic dataset cut or mapped
+    to the topology's cells, calibrated from oCUDU runs where given. Returns where each file came from (the
+    provenance printed by main).
+    """
     topo = topo_mod.load(topology_path)
     n = len(topo.n1)
     if not (SYNTHETIC / "catalog.yaml").exists():
@@ -111,6 +115,7 @@ def build(out: Path, run_dirs: list[Path], topology_path: str | None = None) -> 
 
 
 def main() -> None:
+    """CLI: build the data folder and print each file's provenance and the HARNESS_DATA_DIR to use."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=str(PROJECT_ROOT / "data" / "ocudu"))
     ap.add_argument("--runs", nargs="*", default=[], help="run folders of oCUDU runs (output/run_*)")

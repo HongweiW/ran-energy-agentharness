@@ -15,6 +15,11 @@ The cause is read from the evidence in code, in this order:
 Applied: a quarantine of $quarantine_steps × 4 more steps (it only keeps the cell on air). Proposed, not
 applied: an override (policies/energy/overrides/ form, enabled: false) halving the sector's
 prb_sleep_threshold, or, for "local", a lower surge_ratio. A person enables it.
+
+Role in the harness: the "learn from a failure" helper of the verify-then-rollback loop.
+AgentHarness.run_iteration calls investigate() on a step where agent/ops.py rolled back a cell for the second
+time; the finding is logged under the step's subagents.investigation, where the dashboard and the daily report
+show it, and the extended quarantine keeps the ops layer from sleeping the cell again too soon.
 """
 from __future__ import annotations
 
@@ -25,6 +30,10 @@ QUICK_STEPS = 2
 
 
 def _evidence(cell: int, history: list, names: dict[int, str]) -> dict[str, Any]:
+    """What the run's own log says about one cell: the steps it was put to sleep and rolled back, the coverage
+    cell's PRB at each rollback, how often its sector was slower than the median sector, and how long each
+    rolled-back sleep lasted. investigate() picks the cause from these figures.
+    """
     sector = names.get(cell)
     sleeps, rollbacks, n12_at_rb, slower = [], [], [], 0
     for r in history:

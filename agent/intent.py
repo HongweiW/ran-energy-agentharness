@@ -35,6 +35,13 @@ are reported: the stricter floor applies.
 The step report (logged as `intents`) gives each intent met / at_risk / missed / inactive with the value and
 the reason; the day report the share of its active steps met (agent/intent.day_report, the dashboard's Intents
 tab, the NOC report).
+
+Role in the harness: the operator's side of the decision. experiments/full_harness_vtzcycle loads the file
+(--intents), takes its network floor as the run's intent, and hands the IntentSet to AgentHarness. The harness
+compiles the scoped floors into sector overrides once the sector names are known (overrides()), gives the ops
+layer each hour's floors for its rollback and pre-check (floors_at()), and logs step_report() under `intents`.
+The replay reads the same file back; the dashboard's Intents tab, the NOC report and agent/daily_report.py
+read day_report(). agent/governance.py reuses the scope language (sectors_of()).
 """
 from __future__ import annotations
 
@@ -61,6 +68,9 @@ class IntentError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
+    """One checked intent: its id, scope (all or sectors / sites / places), kind (a throughput floor or an
+    energy target), target, optional window in hours, and priority (1 is the highest).
+    """
     id: str
     scope: Any                                # "all" or {"sectors"|"sites"|"places": [...]}
     kind: str                                 # one of EXPECTATIONS
@@ -70,6 +80,7 @@ class Intent:
     doc: str = ""
 
     def active(self, hour: float) -> bool:
+        """Whether the intent applies at this hour of the day (a window may wrap midnight)."""
         if self.window is None:
             return True
         a, b = self.window
@@ -77,21 +88,27 @@ class Intent:
 
     @property
     def network(self) -> bool:
+        """True for an intent over the whole network."""
         return self.scope == "all"
 
 
 @dataclass
 class IntentSet:
+    """The intents of one file after the checks, with the source path and the allowed overlaps reported as
+    warnings.
+    """
     intents: list[Intent]
     source: str = ""
     warnings: list[str] = field(default_factory=list)
 
     @property
     def qos(self) -> list[Intent]:
+        """The throughput-floor intents."""
         return [i for i in self.intents if i.kind == "min_user_throughput_mbps"]
 
     @property
     def energy(self) -> list[Intent]:
+        """The energy-target intents."""
         return [i for i in self.intents if i.kind == "energy_saving_kwh_day"]
 
     def network_mbps(self) -> float | None:
@@ -104,6 +121,7 @@ class IntentSet:
         return [i for i in self.qos if not (i.network and i.window is None)]
 
     def to_dict(self) -> dict:
+        """The set in its file form, as logged in run_config.json and read back by the replay."""
         return {"source": self.source, "intents": [
             {"id": i.id, "scope": i.scope, "expectation": {i.kind: i.target},
              **({"window": _fmt_window(i.window)} if i.window else {}), "priority": i.priority,
@@ -111,10 +129,14 @@ class IntentSet:
 
 
 def _fmt_window(w) -> str:
+    """A (start, end) hour pair as "HH:MM-HH:MM"."""
     return "-".join(f"{int(h):02d}:{int(round((h % 1) * 60)):02d}" for h in w)
 
 
 def _hours(text: str) -> tuple[float, float]:
+    """Parse "HH:MM-HH:MM" into a (start, end) hour pair; ValueError when malformed, outside 00:00-24:00 or
+    empty.
+    """
     m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*", str(text))
     if not m:
         raise ValueError(f"window {text!r} must be HH:MM-HH:MM")
@@ -128,6 +150,7 @@ def _hours(text: str) -> tuple[float, float]:
 
 
 def places() -> dict[str, list[str]]:
+    """The named places of data/places.yaml, lower-cased, with their sectors ({} without the file)."""
     p = ROOT / "data" / "places.yaml"
     return {str(k).lower(): list(v) for k, v in (yaml.safe_load(p.read_text()) or {}).items()} if p.exists() else {}
 
@@ -219,6 +242,7 @@ def load(path_or_dict, backend: str | None = None, sectors: list[str] | None = N
 
 
 def _overlap(a: Intent, b: Intent, sectors: list[str] | None) -> bool:
+    """Whether two intents apply to a common sector at a common quarter-hour of the day."""
     sa, sb = set(sectors_of(a.scope, sectors)), set(sectors_of(b.scope, sectors))
     if not (a.network or b.network or sa & sb):
         return False
@@ -462,6 +486,9 @@ def draft_llm(text: str, llm, sectors: list[str] | None = None) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI: check an intent file, draft one from words (grammar or LLM, then checked), or report a run's
+    fulfilment per intent.
+    """
     ap = argparse.ArgumentParser(prog="python -m agent.intent", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="validate and conflict-check an intent file")

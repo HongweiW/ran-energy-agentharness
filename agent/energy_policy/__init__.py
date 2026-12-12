@@ -12,6 +12,11 @@ and the engine that applies it every step.
 
 Kept free of tool imports (only rules.py imports tools/), so agent/policy.py,
 agent/ops.py and agent/energy_model.py can take their defaults from here.
+
+Role in the harness: the single source of truth for what the agent may do (plan step 2). AgentHarness,
+agent/context.assemble, the solver, the replay and the eval gate all read the policy through this package, and
+every log row carries the policy hash from spec.py, so a decision can be traced to the exact rule set that
+made it.
 """
 from __future__ import annotations
 

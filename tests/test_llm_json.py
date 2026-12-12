@@ -5,6 +5,9 @@ parsers built on it. The replies are shaped like Nemotron's: reasoning, then
 
 Run from the project root:
     python -m pytest tests/        (or: python tests/test_llm_json.py)
+
+Role in the harness: every LLM reply the harness acts on is read by agent/llm_json.py; these tests make sure a
+reasoning model's thinking is never mistaken for its answer.
 """
 from __future__ import annotations
 

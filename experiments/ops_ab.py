@@ -52,6 +52,11 @@ Cases (each a 96-step day at 5 Mbit/s):
                                  [--policy <yaml>]   # every full case under this policy
 
 Writes output/ops_ab/<stamp>/{runs/, results.json, results.md}.
+
+Role in the harness: the regression matrix every plan step is judged by. Each step re-runs it and compares the
+decisions and scores with the step before (identical where the step should change nothing); its results.md
+tables are the evidence in docs/COMMERCIAL_OPS.md and docs/ENERGY_SAVING_PLAN.md. It launches the same runner
+the dashboard uses (dashboard/launch_run.py), so a case is a real day of the harness, not a model of one.
 """
 from __future__ import annotations
 
@@ -107,6 +112,9 @@ PROFILES = ["weekday", "weekend", "stadium_event", "stadium_local"]
 
 
 def cases(only: str | None, backends: list[str]) -> list[dict]:
+    """The cases to run: the matrix (backend x profile x condition) and/or the stress groups (forecast wrong,
+    local event not foreseen, demand noise with three seeds), each with its name, group and extra environment.
+    """
     out = []
     if only in (None, "matrix"):
         for b in backends:
@@ -133,6 +141,11 @@ def cases(only: str | None, backends: list[str]) -> list[dict]:
 
 
 def run_case(case: dict, root: Path, intent: str, iterations: int, llm: str, policy: str | None = None) -> dict:
+    """Run one case as its own process through dashboard/launch_run.py with the backend's and the case's
+    environment and the condition's flags, then score the day (experiments/ops_report.score plus the local
+    event, agentic, intent and governance figures where they apply). A failed run returns its exit code and
+    log.
+    """
     run_dir = root / "runs" / case["name"]
     env = {**os.environ, **BACKEND_ENV[case["backend"]], **case.get("env", {})}
     env["TRAFFIC_PROFILE"] = case["profile"]
@@ -189,6 +202,7 @@ COLUMNS = ["kwh_per_day", "eur_per_day", "sleep_fraction", "qos_viol_mean", "avo
 
 
 def to_markdown(results: list[dict]) -> str:
+    """The results as one Markdown table per group, the COLUMNS in order."""
     lines = []
     for group in dict.fromkeys(r["group"] for r in results):
         lines.append(f"\n### {group}\n")
@@ -205,6 +219,9 @@ def to_markdown(results: list[dict]) -> str:
 
 
 def main() -> None:
+    """CLI: write the ablation configs, run the selected cases in parallel (--jobs), print a line per case,
+    and write results.json and results.md.
+    """
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     p.add_argument("--jobs", type=int, default=16)
     p.add_argument("--only", choices=["matrix", "stress"], default=None)

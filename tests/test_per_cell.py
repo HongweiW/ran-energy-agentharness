@@ -4,6 +4,10 @@ Local schedules in the traffic profiles, the per-cell quantile forecaster, the
 per_cell rules (surge and slow sector per cell, the scoped throughput guard and
 QoS wakes), the ops layer per cell, the overrides folder and `learn`, and the
 local-event score.
+
+Role in the harness: the regression tests of plan step 6. They hold that a local event (a stadium match) is
+handled on its own cells only, that the rest of the network decides as before, and that a sector override
+changes only its sectors.
 """
 from __future__ import annotations
 
@@ -25,12 +29,16 @@ STADIUM = load("stadium_local")
 
 
 def at(h: int, m: int = 0) -> pd.Timestamp:
+    """A time on the reference day."""
     return DAY + pd.Timedelta(hours=h, minutes=m)
 
 
 # ── profiles ─────────────────────────────────────────────────────────────────
 
 def test_a_local_schedule_moves_only_its_cells():
+    """A profile's local schedule multiplies only its cells' users and only in its hours; the network-wide
+    profiles have none.
+    """
     assert STADIUM["local"][0]["cells"] == [4, 5]
     assert local_multipliers(12, STADIUM) == {}
     assert local_multipliers(13, STADIUM) == {4: 3.0, 5: 3.0}
@@ -41,6 +49,7 @@ def test_a_local_schedule_moves_only_its_cells():
 
 
 def test_a_local_schedule_must_tile_the_day(tmp_path):
+    """A local schedule with a gap in the day is refused."""
     bad = tmp_path / "bad.yaml"
     bad.write_text("phases: [{name: All, start_hour: 0, duration_hours: 24, ue_ratio: 1.0}]\n"
                    "local: [{cells: [1], phases: [{name: A, start_hour: 0, duration_hours: 20, ue_ratio: 1.0}]}]\n")
@@ -51,6 +60,9 @@ def test_a_local_schedule_must_tile_the_day(tmp_path):
 # ── the forecaster ───────────────────────────────────────────────────────────
 
 def test_the_cell_forecast_sees_the_stadium_and_matches_the_network_elsewhere():
+    """The per-cell forecast sees the stadium surge on its two cells, gives every other cell the network's
+    surge, and honours a sector's own surge ratio.
+    """
     f = CellForecaster(profile=STADIUM)
     q = f.query(at(12, 30), list(range(21)), horizon=3)
     assert {c for c, v in q.items() if v["surge_step"]} == {4, 5}
@@ -66,6 +78,9 @@ def test_the_cell_forecast_sees_the_stadium_and_matches_the_network_elsewhere():
 
 
 def test_the_forecast_loses_confidence_after_a_miss_and_regains_it():
+    """A forecast that missed loses confidence (so deep sleep is not risked) and regains it after a window of
+    good steps; an empty measurement is ignored.
+    """
     f = CellForecaster(profile=load("weekday"), tol=0.25, window=4)
     for i, users in enumerate([100, 100, 100]):               # afternoon, as forecast
         f.observe(at(16, 15 * i), users)
@@ -83,6 +98,9 @@ def test_the_forecast_loses_confidence_after_a_miss_and_regains_it():
 # ── the simulators ───────────────────────────────────────────────────────────
 
 def _mock_reports(ratio: float, mult: dict, sleep=()):
+    """The mock's UE reports at this load with local multipliers and cells asleep; returns the module, the
+    table and each cell's mean throughput.
+    """
     from mock_rsg import scenario as ms
     scn = ms.Scenario("ai_rsg_config/config.conf", "mock://")
     sim = ms.MockSimulation("t", int(200 * ratio), ms._calibrated_profile(scn.calibration, ratio), mult,
@@ -96,6 +114,9 @@ def _mock_reports(ratio: float, mult: dict, sleep=()):
 
 
 def test_the_mock_serves_a_local_event_at_its_own_level():
+    """On the mock the event's users come on top and slow only their cells; sleeping elsewhere does not push
+    users onto them; sleeping the event cell moves its users to the slower coverage cell.
+    """
     ms, ue, tp = _mock_reports(0.5, {4: 5.0, 5: 5.0})
     assert len(ue) == 100 + 2 * round(100 / 21 * 4)           # the event's users come on top
     assert tp[ms._N1_NAMES[4]] < 3.0 < 6.5 < tp[ms._N1_NAMES[0]]
@@ -106,6 +127,7 @@ def test_the_mock_serves_a_local_event_at_its_own_level():
 
 
 def test_ocudu_scales_a_sectors_users():
+    """On oCUDU a local multiplier scales only that sector's users."""
     from ocudu_rsg import topology
     from ocudu_rsg.traffic import users_per_cell
     topo = topology.load(None)
@@ -118,6 +140,9 @@ def test_ocudu_scales_a_sectors_users():
 # ── the rules ────────────────────────────────────────────────────────────────
 
 def _state(spec, *, sleeping=(), tp=6.0, sector_tp=None, cell_fc=None, util=None, sector=6.0):
+    """The policy state of the 21-cell network at 12:30, with sector throughputs and an optional per-cell
+    forecast.
+    """
     cells = list(range(21))
     kpi = {c: {"n1_prb": 5.0, "n12_prb": 10.0, "avg_qos": (sector_tp or {}).get(c, sector), "ue_reports": 5,
                "n1_sleeping": c in sleeping} for c in cells}
@@ -131,6 +156,7 @@ def _state(spec, *, sleeping=(), tp=6.0, sector_tp=None, cell_fc=None, util=None
 
 
 def _params(spec, **kw):
+    """The rule parameters with policy fields replaced by keyword."""
     from dataclasses import replace
 
     from agent.energy_policy import params_for
@@ -138,6 +164,9 @@ def _params(spec, **kw):
 
 
 def test_a_local_surge_blocks_and_wakes_its_own_cells_only():
+    """With $per_cell on, a local surge blocks and wakes its own cells only; with it off the rules behave as
+    before.
+    """
     spec = load_spec()
     fc = CellForecaster(profile=STADIUM).query(at(12, 30), list(range(21)))
     out = evaluate(spec, _state(spec, sleeping=(5, 9), cell_fc=fc), _params(spec, per_cell=True))
@@ -149,6 +178,8 @@ def test_a_local_surge_blocks_and_wakes_its_own_cells_only():
 
 
 def test_the_guard_holds_the_network_only_for_a_shortfall_that_is_not_local():
+    """A shortfall caused by two slow sectors blocks only them; one spread over the network stops every sleep.
+    """
     spec = load_spec()
     slow = {4: 2.8, 5: 2.8}                       # the mean is 5.45, under the 5.5 floor; the median 6.0
     on, off = _params(spec, per_cell=True), _params(spec)
@@ -161,6 +192,9 @@ def test_the_guard_holds_the_network_only_for_a_shortfall_that_is_not_local():
 
 
 def test_the_qos_wakes_are_scoped_to_the_slow_sectors_when_the_shortfall_is_local():
+    """QoS wakes go only to the slow sectors when the shortfall is local, to all candidates when it is wide or
+    unknown.
+    """
     from agent.harness import scope_qos_wakes
     kpi = {c: {"avg_qos": 6.0, "ue_reports": 3} for c in range(6)}
     kpi[4] = {"avg_qos": 3.0, "ue_reports": 3}
@@ -173,6 +207,9 @@ def test_the_qos_wakes_are_scoped_to_the_slow_sectors_when_the_shortfall_is_loca
 # ── the ops layer ────────────────────────────────────────────────────────────
 
 def test_ops_holds_a_sleep_its_own_forecast_ends_soon_and_deep_needs_confidence():
+    """The ops layer holds a sleep its cell's own forecast would end soon, and puts a cell whose forecast is
+    not confident into light sleep only.
+    """
     from agent.ops import OpsConfig, OpsLayer
     layer = OpsLayer(OpsConfig(sleep_entry_steps=1), 5.0)
     layer.begin_step(1, at(23, 0), {"per_site": {f"S{c // 3}/C{c % 3}": {} for c in range(6)}}, [])
@@ -188,6 +225,7 @@ def test_ops_holds_a_sleep_its_own_forecast_ends_soon_and_deep_needs_confidence(
 # ── overrides ────────────────────────────────────────────────────────────────
 
 def _folder(tmp_path, text: str):
+    """A copy of the policy folder whose only override is the given YAML text."""
     from agent.energy_policy.spec import POLICY_DIR
     dst = tmp_path / "energy"
     shutil.copytree(POLICY_DIR, dst)
@@ -198,6 +236,7 @@ def _folder(tmp_path, text: str):
 
 
 def test_the_shipped_override_is_off_and_valid():
+    """The shipped override loads, is disabled and changes nothing."""
     spec = load_spec()
     (o,) = spec.overrides
     assert o.enabled is False and o.group == "per_cell" and "gNB02/C2" in o.sectors
@@ -205,6 +244,7 @@ def test_the_shipped_override_is_off_and_valid():
 
 
 def test_an_override_changes_its_sectors_rules_only(tmp_path):
+    """An override changes the rules for its sectors only."""
     spec = load_spec(_folder(tmp_path, "sectors: [S/C3]\nparams: {prb_sleep_threshold: 5.0}\n"))
     st = _state(spec, util={c: 6.0 for c in range(21)})
     out = evaluate(spec, st, _params(spec))
@@ -215,6 +255,7 @@ def test_an_override_changes_its_sectors_rules_only(tmp_path):
 
 
 def test_an_override_with_a_group_applies_only_while_its_switch_is_on(tmp_path):
+    """An override in a group applies only while that group's switch is on."""
     spec = load_spec(_folder(tmp_path, "sectors: [S/C3]\nparams: {prb_sleep_threshold: 5.0}\ngroup: per_cell\n"))
     assert spec.cell_params({"per_cell": False}, "S/C3") is None
     assert spec.cell_params({"per_cell": True}, "S/C3") == {"per_cell": True, "prb_sleep_threshold": 5.0}
@@ -228,11 +269,15 @@ def test_an_override_with_a_group_applies_only_while_its_switch_is_on(tmp_path):
     ("sectors: [A/C1]\nparams: {prb_sleep_threshold: 5}\ngroup: nope\n", "group 'nope'"),
 ])
 def test_a_bad_override_is_refused(tmp_path, text, msg):
+    """An override that sets a switch, an unknown or out-of-bounds parameter, no sectors or an unknown group
+    is refused.
+    """
     with pytest.raises(PolicyError, match=msg):
         load_spec(_folder(tmp_path, text))
 
 
 def _run(tmp_path, name: str, rows: list[dict]):
+    """Write rows as a run folder's iterations.jsonl; returns the folder."""
     d = tmp_path / name
     d.mkdir()
     (d / "iterations.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
@@ -240,6 +285,9 @@ def _run(tmp_path, name: str, rows: list[dict]):
 
 
 def test_learn_proposes_overrides_for_troubled_sectors_not_network_events(tmp_path):
+    """`learn` proposes a disabled, stricter override for a sector with repeat trouble, and ignores events
+    that hit the whole network.
+    """
     from agent.energy_policy.__main__ import learn
     per_site = {f"S{i // 3}/C{i % 3}": {} for i in range(6)}
     rows = [{"pre_kpis": {"per_site": per_site}, "ops": {"rollback": {"4": "x"}}},
@@ -255,6 +303,9 @@ def test_learn_proposes_overrides_for_troubled_sectors_not_network_events(tmp_pa
 # ── scoring ──────────────────────────────────────────────────────────────────
 
 def test_the_local_event_score_names_the_cells_touched():
+    """The local-event score counts the cells touched in the event's window, those outside the event, guard
+    steps and sector violations.
+    """
     from experiments.ops_report import event_window, local_event
     cells, steps = event_window(STADIUM)
     assert cells == [4, 5] and steps == list(range(52, 68))
@@ -271,6 +322,7 @@ def test_the_local_event_score_names_the_cells_touched():
 
 
 def test_the_per_cell_policy_file_switches_it_on():
+    """policies/per_cell.yaml turns $per_cell on; the default keeps it off."""
     assert load_policy("policies/per_cell.yaml").per_cell is True and DEFAULT_POLICY.per_cell is False
 
 

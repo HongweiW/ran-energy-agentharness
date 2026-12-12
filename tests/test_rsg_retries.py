@@ -22,14 +22,18 @@ from experiments.common import (  # noqa: E402
 
 
 class _Response:
+    """A VIAVI 429 response with the cool-down it reports."""
     status_code = 429
 
     def json(self):
+        """The quota error body."""
         return {"cooldown_remaining_seconds": 1795, "error": "Quota exceeded"}
 
 
 class HTTPError(Exception):
+    """A requests-style 429 error carrying the response."""
     def __init__(self):
+        """Build the error with its 429 response."""
         super().__init__("429 Client Error: TOO MANY REQUESTS")
         self.response = _Response()
 
@@ -42,6 +46,7 @@ def _attempts(*outcomes):
     it = iter(outcomes)
 
     def attempt():
+        """Raise the next exception, or return the next value ("ok" once they run out)."""
         o = next(it, "ok")
         if isinstance(o, Exception):
             raise o

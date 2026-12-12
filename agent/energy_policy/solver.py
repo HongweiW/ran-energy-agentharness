@@ -22,6 +22,11 @@ network-wide budget would make this a knapsack; there is none yet.
 The plan is guidance: the Planner may take it, take part of it, or choose
 other allowed options (planner.v3); actions.Menu rejects an option the rules
 do not allow. With the Planner stand-in (no answer) the harness applies it.
+
+Role in the harness: the capacity-lever half of the solver. agent/context.assemble calls solve() each step
+after the sleep and wake lists are fixed; the plan goes into the Planner's guidance ("Capacity levers"), into
+the Planner agent's get_options tool as the solver's pick, and is applied as is on solver steps (no exception
+rule holds).
 """
 from __future__ import annotations
 
@@ -34,6 +39,9 @@ from agent.energy_policy.rules import LeverOutcome
 
 @dataclass(frozen=True)
 class Change:
+    """One cell's lever change this step: the option it moves to, the option it has now, the reason shown to
+    the Planner and the NOC, and the rule ids that allowed it.
+    """
     cell: int
     option: Option
     before: Option
@@ -42,6 +50,7 @@ class Change:
 
     @property
     def restores(self) -> bool:
+        """True when the change gives capacity back (a restore), not takes it away."""
         return self.option.capacity > self.before.capacity
 
     def actions(self) -> list[dict]:

@@ -34,6 +34,10 @@ class Cell:
 
 @dataclass
 class Topology:
+    """The oCUDU network as the harness sees it (topology.yaml): PLMN, test-UE slots per cell, the N1 and N12
+    layers with their capacities, the users per sector and their split, neighbour weights, the cells, and the
+    uplink model.
+    """
     plmn: str
     test_ues_per_cell: int
     layers: dict
@@ -67,9 +71,11 @@ class Topology:
         return [c for c in self.cells if c.layer == "N12"]
 
     def by_name(self, name: str) -> Cell:
+        """The cell with this name ("S1/N1/C2")."""
         return next(c for c in self.cells if c.name == name)
 
     def by_pci(self, pci: int) -> Cell | None:
+        """The cell with this PCI, or None (a report from a cell the topology does not know)."""
         return next((c for c in self.cells if c.pci == pci), None)
 
     def cgi(self, cell: Cell) -> dict:

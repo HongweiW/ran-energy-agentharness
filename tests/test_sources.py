@@ -1,6 +1,11 @@
 """Live data with freshness (plan step 10, tools/sources.py, tools/ves.py): the VES alarm adapter, a stale or
 missing alarm feed holding every sleep, an alarm from the feed holding its cell, a silent oCUDU cell not put to
-sleep, and replay of a run with a live source."""
+sleep, and replay of a run with a live source.
+
+Role in the harness: the regression tests of plan step 10. They hold that the loop never sleeps a cell on data
+it cannot trust: a stale or missing alarm feed, or a cell whose reports stopped, holds the sleep, and a run
+with a live source still replays from its log.
+"""
 from __future__ import annotations
 
 import json
@@ -15,6 +20,10 @@ MOCK = {j: f"gNB{s:02d}/C{c}" for j, (s, c) in enumerate((s, c) for s in range(1
 
 
 def test_the_ves_adapter_follows_faults_clears_and_heartbeats(tmp_path):
+    """The VES adapter maps faults to cells (a DU fault to its sectors), clears them, ages the feed by its
+    last event, waits for a half-written line, counts a broken one, survives rotation, and its observation
+    replays from the log.
+    """
     sp, now = tmp_path / "ves.jsonl", [1000.0]
     v = VesAlarms(sp, clock=lambda: now[0])
     o = v.fetch(None, names=MOCK)
@@ -44,6 +53,7 @@ def test_the_ves_adapter_follows_faults_clears_and_heartbeats(tmp_path):
 
 
 def test_a_sources_file_is_checked():
+    """A sources file with an unknown adapter or a tool without a live adapter is refused."""
     assert load_sources({"sources": {"alarm_fault": {"adapter": "ves", "spool": "x.jsonl"}}})
     with pytest.raises(SourcesError) as e:
         load_sources({"sources": {"alarm_fault": {"adapter": "kafka"}, "energy_pricing": {"adapter": "ves"}}})
@@ -51,6 +61,7 @@ def test_a_sources_file_is_checked():
 
 
 def _night(tmp_path, monkeypatch, spool_lines, steps=8):
+    """Run a mock night with the alarm feed from a spool holding these events; returns the log rows."""
     monkeypatch.setenv("USE_MOCK_RSG", "1")
     import experiments.common as common
     from agent.ops import OpsConfig
@@ -66,6 +77,7 @@ def _night(tmp_path, monkeypatch, spool_lines, steps=8):
 
 
 def _replays(tmp_path, rows):
+    """Check the run replays at every step from its log, the live source included."""
     from agent.energy_policy.replay import replay
     from agent.ops import OpsConfig
     from agent.policy import DEFAULT_POLICY, policy_record
@@ -77,6 +89,9 @@ def _replays(tmp_path, rows):
 
 
 def test_a_stale_alarm_feed_holds_every_sleep(tmp_path, monkeypatch):
+    """An alarm feed silent for an hour holds every sleep, says so in the guidance, logs its age, and the day
+    replays.
+    """
     import time
     rows = _night(tmp_path, monkeypatch, [event("heartbeat", now=time.time() - 3600)])
     assert all(not [a for a in r["approved_actions"] if a["action"] == "sleep"] for r in rows)
@@ -87,6 +102,7 @@ def test_a_stale_alarm_feed_holds_every_sleep(tmp_path, monkeypatch):
 
 
 def test_a_missing_alarm_feed_holds_every_sleep(tmp_path, monkeypatch):
+    """No alarm feed at all holds every sleep."""
     rows = _night(tmp_path, monkeypatch, [], steps=4)
     assert all(not r["approved_actions"] for r in rows)
     assert "ALARM FEED DOWN: no spool file" in rows[0]["tool_context_text"]
@@ -94,6 +110,8 @@ def test_a_missing_alarm_feed_holds_every_sleep(tmp_path, monkeypatch):
 
 
 def test_an_alarm_from_the_feed_holds_its_cell_and_the_rest_sleeps(tmp_path, monkeypatch):
+    """A fault from the live feed blocks its cell only; the rest of the network sleeps, and the day replays.
+    """
     import time
     rows = _night(tmp_path, monkeypatch, [event("heartbeat", now=time.time()),
                                           event("fault", "du-1", condition="RU temperature high", severity="MAJOR",

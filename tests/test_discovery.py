@@ -32,12 +32,15 @@ SOURCES = ["historical_kpi.csv", "traffic_forecast.csv", "faults.csv",
 
 
 class StubLLM:
+    """An LLM stand-in that always answers the same text."""
     model_name = "stub"
 
     def __init__(self, reply: str):
+        """Keep the fixed reply."""
         self.reply = reply
 
     def invoke(self, messages):
+        """Answer with the fixed reply."""
         return type("Reply", (), {"content": self.reply})()
 
 
@@ -183,10 +186,13 @@ def test_eval_keeps_raw_responses_and_counts_unparsed_ones_apart_from_empty_choi
                "site_inventory": {"tool": None}}
 
     class Replies(StubLLM):
+        """A stand-in that answers each call with the next reply in the list."""
         def __init__(self, replies):
+            """Keep the replies in order."""
             self.replies = iter(replies)
 
         def invoke(self, messages):
+            """Answer with the next reply."""
             return type("Reply", (), {"content": next(self.replies)})()
 
     llm = Replies(['<think>long</think>{"selected": [{"dataset": "faults", "reason": "safety"}, '

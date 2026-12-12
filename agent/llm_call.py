@@ -82,6 +82,7 @@ class LLMReply:
 
 
 def _env_float(name: str, default: float) -> float:
+    """A float from the environment (LLM_TIMEOUT and the like); the default when unset or unreadable."""
     try:
         return float(os.getenv(name, default))
     except ValueError:
@@ -98,6 +99,7 @@ def structured_mode() -> str:
 
 
 def _endpoint(llm) -> str:
+    """The key under which an endpoint that refused response_format is remembered: base URL and model."""
     return f"{getattr(llm, 'openai_api_base', '') or ''}|{getattr(llm, 'model_name', '') or ''}"
 
 

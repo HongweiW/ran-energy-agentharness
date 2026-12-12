@@ -3,6 +3,10 @@ Plan step 5: the capacity levers (RF channel switching, bandwidth adaptation)
 and symbol-shutdown accounting: levers.yaml, the capacity_levers rules
 (switch multi_lever, off by default), the solver, the menu, the backends'
 capacity effect (mock, oCUDU twin and DU PRB caps), the energy by lever.
+
+Role in the harness: the regression tests of plan step 5. They hold that a capacity cut never takes a cell
+below what its load needs, that every cut and restore is named by a rule, and that a run without the levers
+saves exactly what it saved before.
 """
 from __future__ import annotations
 
@@ -52,6 +56,9 @@ def _state(prb: dict[int, float], levers: dict[int, dict] | None = None, sleepin
 # ── levers.yaml ──────────────────────────────────────────────────────────────
 
 def test_the_capacity_levers_combine_into_options_that_save_less_than_a_sleep():
+    """levers.yaml combines into nine options, each saving less than a light sleep (a carrier on air draws
+    more than one asleep), and symbol shutdown saves more the emptier the cell.
+    """
     opts = options(SPEC)
     assert opts[0].key == "4T/100MHz" and opts[0].capacity == 1.0 and opts[0].saving_w == 0.0
     assert len(opts) == 9
@@ -64,6 +71,9 @@ def test_the_capacity_levers_combine_into_options_that_save_less_than_a_sleep():
 
 
 def test_bad_lever_figures_are_refused_at_load(tmp_path):
+    """Lever figures that break the model (a cut saving as much as a sleep, a full state below full capacity,
+    a capacity of 0) are refused with the reasons.
+    """
     folder = tmp_path / "energy"
     shutil.copytree(ROOT / "policies" / "energy", folder)
     path = folder / "levers.yaml"
@@ -81,6 +91,7 @@ def test_bad_lever_figures_are_refused_at_load(tmp_path):
 
 
 def test_only_allow_rules_read_the_option(tmp_path):
+    """Only the levers' allow rules may read opt.*; a sleep or restore rule that does is refused."""
     folder = tmp_path / "energy"
     shutil.copytree(ROOT / "policies" / "energy", folder)
     path = folder / "rules.yaml"
@@ -97,12 +108,16 @@ def test_only_allow_rules_read_the_option(tmp_path):
 # ── the rules and the solver ─────────────────────────────────────────────────
 
 def test_the_levers_are_off_by_default():
+    """Without $multi_lever no lever rule runs; the shipped multi_lever policy turns them on."""
     assert not OFF["multi_lever"] and ON["multi_lever"]
     assert evaluate_levers(SPEC, _state({c: 20.0 for c in range(4)}), OFF) is None
     assert load_policy("policies/multi_lever.yaml").multi_lever
 
 
 def test_a_cell_may_take_only_the_options_its_load_fits_in_with_headroom():
+    """A cell may only take the options its load fits in with headroom; a busy, faulty or sleeping cell gets
+    none, each with its rule.
+    """
     out = evaluate_levers(SPEC, _state({0: 20.0, 1: 50.0, 2: 5.0, 3: 0.0}, sleeping=[3], faults=[2]), ON)
     # 20 % of the full carrier: below 60 % at capacity > 1/3 (1T/100MHz at 45 % fits, 2T/40MHz at 28 % not)
     assert [o.key for o in out.allowed[0]] == ["2T/100MHz", "4T/60MHz", "1T/100MHz", "2T/60MHz", "4T/40MHz"]
@@ -113,6 +128,9 @@ def test_a_cell_may_take_only_the_options_its_load_fits_in_with_headroom():
 
 
 def test_the_solver_takes_the_option_that_saves_most_and_restores_under_load():
+    """The solver picks the option that saves most, restores a cell under load, keeps a cell between the
+    thresholds (hysteresis), ignores a gain below the minimum, and skips a cell on its way to sleep.
+    """
     # measured on their 2T carriers (70 %): cell 1 at 85 %, cell 2 at 70 %, cell 3 at 30 %
     st = _state({0: 20.0, 1: 85.0 * 0.7, 2: 70.0 * 0.7, 3: 30.0 * 0.7},
                 levers={1: {"rf_channels": "2T"}, 2: {"rf_channels": "2T"}, 3: {"rf_channels": "2T"}})
@@ -130,6 +148,7 @@ def test_the_solver_takes_the_option_that_saves_most_and_restores_under_load():
 
 
 def test_a_surge_or_low_throughput_blocks_cuts_and_restores_the_reduced_cells():
+    """A coming surge or throughput below intent blocks every cut and restores the cells already cut."""
     st = _state({0: 10.0, 1: 10.0, 2: 10.0, 3: 10.0}, levers={1: {"bandwidth": "60MHz"}}, surge=True)
     out = evaluate_levers(SPEC, st, ON)
     assert out.blocked["cl.surge"] == [0, 1, 2, 3] and not any(out.allowed.values())
@@ -140,6 +159,9 @@ def test_a_surge_or_low_throughput_blocks_cuts_and_restores_the_reduced_cells():
 
 
 def test_the_rules_read_a_reduced_cells_load_on_its_full_carrier():
+    """A cut cell's PRB is converted to a share of its full carrier before the rules compare it; cells without
+    levers are left untouched.
+    """
     from agent.energy_policy.state import full_carrier_load
     # 20 % measured on a carrier cut to 18 % is 3.6 % of the full carrier: what the sleep gate, the
     # load-shift check and the ops stages compare
@@ -151,6 +173,7 @@ def test_the_rules_read_a_reduced_cells_load_on_its_full_carrier():
 # ── the menu and the replies ─────────────────────────────────────────────────
 
 def _menu(levers_on: bool, now=None, allowed=None, restore=None):
+    """The menu of a four-cell step (cell 3 asleep), with the levers' context or without it."""
     ctx = {"sleep_candidates": [0]}
     if levers_on:
         ctx["levers"] = {"now": now or {}, "allowed": allowed or {}, "restore": restore or {},
@@ -159,15 +182,20 @@ def _menu(levers_on: bool, now=None, allowed=None, restore=None):
 
 
 def _set(cell, lever, state):
+    """A normalised set action for one lever."""
     return normalize({"cell_id": cell, "lever": lever, "state": state, "reason": "r"})
 
 
 def test_without_the_switch_a_lever_action_is_not_on_the_menu():
+    """With the levers off, a set action is refused by the menu."""
     kept, out = _menu(False).screen([_set(1, "rf_channels", "2T")])
     assert not kept and out[0]["rejected_by"] == "gr.on_menu" and "no lever 'rf_channels'" in out[0]["reason"]
 
 
 def test_the_menu_checks_a_cells_lever_actions_together():
+    """The menu checks a cell's set actions together: allowed options and restores pass with their rules; a
+    cut with a sleep, on a sleeping cell, to an option not allowed, or to the state the cell is in is refused.
+    """
     menu = _menu(True, now={2: {"rf_channels": "2T"}},
                  allowed={1: ["2T/100MHz", "1T/100MHz"], 2: ["1T/100MHz"]}, restore={2: ["cl.restore_load"]})
     kept, out = menu.screen([
@@ -190,6 +218,7 @@ def test_the_menu_checks_a_cells_lever_actions_together():
 
 
 def test_the_lever_reply_reads_into_actions():
+    """A Planner reply naming levers reads into set and sleep actions."""
     acts = read_planner('{"actions": [{"cell_id": 4, "lever": "rf_channels", "state": "2T", "reason": "x"},'
                         ' {"cell_id": 5, "lever": "carrier_sleep", "state": "sleep", "reason": "y"}]}')
     assert [(a["action"], a["lever"], a["state"]) for a in acts] == [("set", "rf_channels", "2T"),
@@ -197,6 +226,9 @@ def test_the_lever_reply_reads_into_actions():
 
 
 def test_the_code_validator_vetoes_cuts_below_intent():
+    """When Sim 1 predicts throughput below intent, the Validator stand-in vetoes the cuts but not restores or
+    wakes.
+    """
     from agent.validator import ValidatorInput
     from experiments.tune_policy import RuleValidator
     acts = [{"action": "set", "cell_id": 1, "reduces_capacity": True},
@@ -209,6 +241,9 @@ def test_the_code_validator_vetoes_cuts_below_intent():
 # ── energy ───────────────────────────────────────────────────────────────────
 
 def test_lever_energy_counts_reduced_awake_cells_and_symbol_shutdown_apart():
+    """Energy counts each lever's saving on awake cut cells, the switching cost and symbol shutdown apart, and
+    adds them to the sleep saving.
+    """
     per_site = {"a": {"n1_sleeping": False, "n1_prb": 50.0, "n1_levers": {"rf_channels": "2T", "bandwidth": "60MHz"}},
                 "b": {"n1_sleeping": False, "n1_prb": 0.0},
                 "c": {"n1_sleeping": True, "n1_prb": 0.0, "n1_levers": {"rf_channels": "1T"}}}
@@ -223,6 +258,7 @@ def test_lever_energy_counts_reduced_awake_cells_and_symbol_shutdown_apart():
 
 
 def test_a_run_without_levers_saves_what_it_saved_before():
+    """A run without levers reports the same saving as before plan step 5."""
     rows = [{"timestamp": "2026-12-11 02:00:00", "approved_actions": [{"action": "sleep", "cell_id": 0}],
              "post_kpis": {"sleeping_cells": 1, "per_site": {"a": {"n1_sleeping": True, "n1_prb": 0.0}}}}]
     e = episode_energy(rows)
@@ -233,6 +269,7 @@ def test_a_run_without_levers_saves_what_it_saved_before():
 # ── the backends ─────────────────────────────────────────────────────────────
 
 def test_the_sim_wrapper_tracks_levers_and_a_sleep_resets_them():
+    """The sim wrapper keeps each cell's lever states; a sleep or a restore to full clears them."""
     now = _levers_after({}, [_set(1, "rf_channels", "2T"), _set(2, "bandwidth", "40MHz")])
     assert now == {1: {"rf_channels": "2T"}, 2: {"bandwidth": "40MHz"}}
     now = _levers_after(now, [normalize({"action": "sleep", "cell_id": 1}), _set(2, "bandwidth", "100MHz")])
@@ -240,6 +277,9 @@ def test_the_sim_wrapper_tracks_levers_and_a_sleep_resets_them():
 
 
 def test_the_mock_cut_raises_prb_and_costs_some_throughput():
+    """On the mock a cut raises the cell's PRB by its capacity, keeps its users, leaves the neighbours alone
+    and costs some throughput.
+    """
     logging.disable(logging.INFO)
     from mock_rsg.scenario import Scenario
     scn = Scenario("t")
@@ -258,6 +298,9 @@ def test_the_mock_cut_raises_prb_and_costs_some_throughput():
 
 
 def test_ocudu_caps_go_to_the_du_as_prb_limits_and_prb_is_of_the_reduced_carrier():
+    """On oCUDU a cut is sent to the DU as a PRB limit, the reported PRB is of the reduced carrier, a restore
+    lifts the limit, and a new session reads the caps back from the DU.
+    """
     logging.disable(logging.INFO)
     from ocudu_rsg.scenario import Scenario
     from ocudu_rsg.topology import load
@@ -270,6 +313,7 @@ def test_ocudu_caps_go_to_the_du_as_prb_limits_and_prb_is_of_the_reduced_carrier
     nof = topo.layers[cell.layer]["nof_prb"]
 
     def measure(cap):
+        """One measurement with the first N1 cell at this cap (None: no cap command)."""
         sim = scn.simulation()
         sim.start()
         if cap is not None:
@@ -306,6 +350,9 @@ def test_a_backend_without_capacity_levers_refuses_set_actions(capsys):
 
 
 def test_the_mock_wrapper_reports_the_reduced_cells_options():
+    """The wrapper reports each cut cell's lever states and capacity, replays them on the next Sim 1, and a
+    sleep then a wake brings the cell back at full capacity.
+    """
     logging.disable(logging.INFO)
     from experiments.common import make_sim_fns
     from mock_rsg.scenario import Scenario

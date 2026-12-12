@@ -55,6 +55,9 @@ def _config() -> dict:
 
 
 def _ratio(config: dict) -> float:
+    """The scenario's UE count as a multiple of the nominal BASE_UES: the load level make_sim_fns set for this
+    step's traffic phase.
+    """
     total = sum(d.get("ues", 0) for g in config["UE_Configuration"]["UE_Groups"]
                 for d in g.get("distribution", []))
     return max(total, 1) / BASE_UES
@@ -124,6 +127,7 @@ class LiveSession:
     """One observation or Sim 2 on oCUDU (what make_sim_fns calls a simulation)."""
 
     def __init__(self, scn: "Scenario") -> None:
+        """A session over the live scenario: no cells asked to sleep yet, no capacity caps."""
         self.scn = scn
         self.desired: set[str] = set()
         self.desired_caps: dict[str, float] = {}   # capacity levers: {cell: share of the carrier}
@@ -131,6 +135,9 @@ class LiveSession:
         self._extra: dict = {}
 
     def start(self) -> None:
+        """Start a run from all cells awake, as the VIAVI SDK does; the commands that follow say what to
+        change.
+        """
         self.desired = set()                    # SDK semantics: a fresh run starts all awake
         self.desired_caps = {}
 
@@ -181,6 +188,7 @@ class LiveSession:
         scn.twin.learn(self._cell, users, scn.caps)
 
     def query(self, table: str, start: int = 0, stop: int = 10) -> pd.DataFrame:
+        """The UE or cell report table of the last measurement, in the VIAVI column names."""
         return self._ue if table == "UEReports" else self._cell
 
     def extra_kpis(self) -> dict:
@@ -188,6 +196,7 @@ class LiveSession:
         return self._extra
 
     def finish(self) -> None:
+        """Nothing to release: the network keeps the state the run left."""
         pass
 
 
@@ -207,6 +216,10 @@ class Scenario:
     cell_multipliers: dict = {}   # harness cell id -> load factor; experiments/common.py sets it each step
 
     def __init__(self, transport=None, topology_path: str | None = None) -> None:
+        """Load the topology, choose the transport (FakeTransport with OCUDU_FAKE=1, else the live DU and
+        CU-CP), read the timing settings from the environment, read back the cells locked and the PRB caps the
+        network already has (it outlives a run), and build the twin that Sim 1 uses.
+        """
         self.topo = topo_mod.load(topology_path)
         fake = os.getenv("OCUDU_FAKE", "").strip().lower() in ("1", "true", "yes")
         self.transport = transport or (FakeTransport(self.topo) if fake else LiveTransport())
@@ -298,6 +311,7 @@ class Scenario:
             self.transport.wait(0.5)
 
     def simulation(self, force_start: bool = True, adk_pace: bool = True) -> LiveSession:
+        """A LiveSession: one observation or Sim 2 on the network."""
         return LiveSession(self)
 
 
@@ -318,6 +332,9 @@ class TwinScenario:
     local_schedules = True        # demand from the live scenario's cell_multipliers
 
     def __init__(self, live: Scenario) -> None:
+        """A twin of the live scenario, sharing its config (UE counts) and starting from the topology's
+        capacity per cell.
+        """
         self.live_scn = live
         self.topo = live.topo
         self.config = live.config               # same UE counts: make_sim_fns edits one dict
@@ -335,27 +352,38 @@ class TwinScenario:
                 self.capacity[name] = round(0.7 * self.capacity[name] + 0.3 * est, 1)
 
     def simulation(self, force_start: bool = True, adk_pace: bool = True) -> "TwinSession":
+        """A TwinSession: one Sim 1 prediction."""
         return TwinSession(self)
 
 
 class TwinSession:
+    """One Sim 1 on the twin: the cells to sleep and the caps are recorded, and run_for predicts the UE and
+    cell tables from the twin's capacities without touching the network.
+    """
     def __init__(self, twin: TwinScenario) -> None:
+        """A prediction over this twin, from all cells awake."""
         self.twin = twin
         self.sleeping: set[str] = set()
         self.caps: dict[str, float] = {}
         self._ue = self._cell = None
 
     def start(self) -> None:
+        """Start from all cells awake with no caps."""
         self.sleeping = set()
         self.caps = {}
 
     def command(self, cmd: str, cell: str, reason: str = "", capacity: float | None = None) -> None:
+        """Record a turn_off, turn_on or set_capacity for the prediction."""
         if cmd == "set_capacity":
             self.caps[cell] = float(capacity)
             return
         (self.sleeping.add if cmd == "turn_off" else self.sleeping.discard)(cell)
 
     def run_for(self, duration: str) -> None:
+        """Predict the layout: spread the users over the cells left on air (as the live network would), then
+        each cell's PRB from its offered load over its learned capacity (under its cap), and each user's
+        throughput as the served load shared out.
+        """
         topo, rate = self.twin.topo, self.twin.topo.user_rate_mbps
         users = users_per_cell(topo, _ratio(self.twin.config), self.sleeping, self.twin.live_scn.sector_mult())
         cells, ues = [], []
@@ -374,10 +402,13 @@ class TwinSession:
         self._cell = pd.DataFrame(cells)
 
     def query(self, table: str, start: int = 0, stop: int = 10) -> pd.DataFrame:
+        """The predicted UE or cell table."""
         return self._ue if table == "UEReports" else self._cell
 
     def extra_kpis(self) -> dict:
+        """Marks the KPIs as the twin's prediction, not a measurement."""
         return {"predicted_by": "twin"}
 
     def finish(self) -> None:
+        """Nothing to release."""
         pass

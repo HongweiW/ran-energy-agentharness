@@ -31,6 +31,16 @@ answered empty on the second turn of a chat). After max_calls tool calls the age
 further tool call is no answer, and the step fails closed (agent/safety.py).
 
 Each tool call is a span of the step's trace (agent/trace.py); each LLM turn is one through agent/llm_call.
+
+Role in the harness: the "decide" step on exception steps only (plan step 7). AgentHarness.run_iteration
+builds AgentTools from the step's policy state, context and menu, and calls run_agent() when an exception rule
+of rules.yaml holds ($agentic on); otherwise the solver decides without an LLM. The actions it answers go
+through the same menu screen, Validator, governance and ops layer as the solver's, so the agent can propose
+but never apply anything the policy forbids. eval/eval_agent.py scores it against the solver on the exception
+fixtures.
+
+NOTE: the tools' descriptions the LLM reads are in its prompt (agent/prompts/planner.v4.md), not in the
+docstrings below; eval/gate.py checks that the prompt names every tool of TOOLS.
 """
 from __future__ import annotations
 
@@ -91,6 +101,9 @@ class AgentTools:
 
     # ── the tools ────────────────────────────────────────────────────────────
     def get_cell_state(self, cell_id: int) -> dict:
+        """Tool get_cell_state: the cell's policy inputs this step (rounded), its sector, the rules that acted
+        on it, and with the ops layer its sleep depth and quarantine.
+        """
         if cell_id not in self.state.cells:
             return {"error": f"no cell {cell_id}"}
         out: dict[str, Any] = {"cell_id": cell_id, "sector": self.names.get(cell_id, "")}
@@ -105,6 +118,10 @@ class AgentTools:
         return out
 
     def get_options(self, cell_id: int) -> dict:
+        """Tool get_options: what the menu allows the cell this step (sleep or wake, and the capacity-lever
+        options with their savings), whether the solver has it on its SLEEP or WAKE list, and the solver's
+        lever pick for it.
+        """
         if cell_id not in self.state.cells:
             return {"error": f"no cell {cell_id}"}
         m = self.menu
@@ -122,6 +139,10 @@ class AgentTools:
         return out
 
     def simulate(self, actions: list[dict]) -> dict:
+        """Tool simulate: screen a candidate plan with the menu, then run Sim 1 on what is left (the network
+        is not changed): throughput, whether it meets the intent, the three slowest sectors, and the actions
+        the menu refused with their rule.
+        """
         from agent.energy_policy.actions import normalize
         acts = [a for a in map(normalize, actions or []) if a is not None]
         kept, refused = self.menu.screen(acts)
@@ -141,6 +162,9 @@ class AgentTools:
         return out
 
     def get_forecast(self, cell_id: int) -> dict:
+        """Tool get_forecast: the network forecast (ratio now, next steps, surge) and the cell's own forecast
+        band, with whether the forecaster is confident and its recent error.
+        """
         fc = self.ctx.get("traffic_forecast") or {}
         out: dict[str, Any] = {"network": {k: fc.get(k) for k in ("current_ratio", "forecast", "surge_imminent",
                                                                      "surge_step") if k in fc}}
@@ -153,6 +177,9 @@ class AgentTools:
         return out
 
     def get_history(self, cell_id: int) -> dict:
+        """Tool get_history: the cell's last HISTORY_STEPS steps (done, refused and by which rule, rolled
+        back, its sector's and the network's throughput) and, with a memory store, its sector's past days.
+        """
         rows = []
         sector = self.names.get(cell_id)
         for r in self.history[-HISTORY_STEPS:]:
@@ -174,6 +201,9 @@ class AgentTools:
         return out
 
     def get_neighbours(self, cell_id: int) -> dict:
+        """Tool get_neighbours: the other cells on the same site (asleep or not, their N1 PRB) and the load on
+        the cell's coverage cell.
+        """
         name = self.names.get(cell_id)
         if not name:
             return {"cell_id": cell_id, "error": "no sector names in this run's measurement"}
@@ -185,6 +215,7 @@ class AgentTools:
                 "coverage_n12_prb": _round(_get(self.state, cell_id, "n12.prb"))}
 
     def run(self, turn: dict) -> dict:
+        """Dispatch one tool turn to its method; an unknown tool returns an error the agent reads."""
         tool, c = turn["tool"], turn["cell_id"]
         if tool == "simulate":
             return self.simulate(turn["actions"])
@@ -197,6 +228,7 @@ class AgentTools:
 
 
 def _get(state, cell, name):
+    """An input of the step's state, or None when it is unavailable."""
     try:
         return state.get(cell, name)
     except Unavailable:
@@ -204,6 +236,7 @@ def _get(state, cell, name):
 
 
 def _round(v):
+    """A float rounded to 2 decimals for the agent to read; other values as they are."""
     return round(v, 2) if isinstance(v, float) else v
 
 

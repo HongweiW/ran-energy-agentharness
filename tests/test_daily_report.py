@@ -1,4 +1,8 @@
-"""Day and week reports for the NOC and management (plan step 12, agent/daily_report.py)."""
+"""Day and week reports for the NOC and management (plan step 12, agent/daily_report.py).
+
+Role in the harness: the regression tests of agent/daily_report.py: what the NOC and management read must name
+each incident's step and trace and everything handed to people.
+"""
 from __future__ import annotations
 
 import json
@@ -10,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _mock_day(path: Path, monkeypatch, steps: int = 8) -> list[dict]:
+    """Run a short mock day with the stand-ins into path and return its log rows."""
     monkeypatch.setenv("USE_MOCK_RSG", "1")
     from agent.ops import OpsConfig
     from experiments.full_harness_vtzcycle import run
@@ -24,6 +29,9 @@ def _mock_day(path: Path, monkeypatch, steps: int = 8) -> list[dict]:
 
 
 def test_a_day_report_lists_incidents_with_their_trace_and_what_went_to_people(tmp_path, monkeypatch):
+    """A day with rollbacks, a spell below intent, a breaker event, a rejected approval and an escalation:
+    each shows up as an incident or a hand-off with its step and trace id, grouped one row per step and kind.
+    """
     rows = _mock_day(tmp_path / "d1", monkeypatch)
     rows[3]["ops"]["rollback"] = {"0": "rollback: coverage cell at 100% PRB > 85% in gNB01/C1",
                                   "4": "rollback: users at 3.1 Mbit/s in gNB02/C2"}
@@ -50,6 +58,7 @@ def test_a_day_report_lists_incidents_with_their_trace_and_what_went_to_people(t
 
 
 def test_a_week_has_a_row_per_day_and_the_totals(tmp_path, monkeypatch):
+    """The week table has a row per day and totals that add up."""
     _mock_day(tmp_path / "d1", monkeypatch, 4)
     _mock_day(tmp_path / "d2", monkeypatch, 4)
     reps = [day(tmp_path / "d1"), day(tmp_path / "d2")]

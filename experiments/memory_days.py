@@ -20,6 +20,11 @@ Sequences:
     python -m experiments.memory_days [--out DIR] [--jobs 12] [--days 4] [--only NAME ...]
 
 Writes DIR/{runs/<sequence>/<arm>/day<N>/, memory/<sequence>.sqlite, results.json, results.md}.
+
+Role in the harness: the evidence for plan step 11. It shows, on the same days with and without the memory
+store, whether the memory rules (blk.past_rollbacks, wake.past_rollbacks, blk.twin_untrusted) and the
+light-sleep-by-memory stage cut repeat rollbacks without costing energy elsewhere; the plan's step 11 section
+quotes its results.md.
 """
 from __future__ import annotations
 
@@ -49,6 +54,7 @@ MEMORY_RULES = ("blk.past_rollbacks", "wake.past_rollbacks", "blk.twin_untrusted
 def sequences(days: int) -> dict[str, list[dict]]:
     """{name: [day, ...]}, each day {backend, profile, env, ops}."""
     def same(backend, profile, env=None, ops=None):
+        """`days` identical days of one backend and profile."""
         return [{"backend": backend, "profile": profile, "env": env or {}, "ops": ops} for _ in range(days)]
     return {
         "mock_stadium_local": same("mock", "stadium_local"),
@@ -62,6 +68,10 @@ def sequences(days: int) -> dict[str, list[dict]]:
 
 
 def run_day(day: dict, run_dir: Path, root: Path, db: Path | None, intent: str) -> dict:
+    """Run one 96-step day through dashboard/launch_run.py (full_ops, stand-ins; with --memory when the arm
+    has a store), score it, and count what memory did: hits of each memory rule and the sectors they hit,
+    sleeps made light by memory, how many days the run read, and the rollback times per sector.
+    """
     env = {**os.environ, **BACKEND_ENV[day["backend"]], **day["env"], "TRAFFIC_PROFILE": day["profile"]}
     cmd = [sys.executable, str(PROJECT_ROOT / "dashboard" / "launch_run.py"), "--run-dir", str(run_dir),
            "--intent", intent, "--iterations", "96", "--llm", "standin", "--condition", "full_ops"]
@@ -102,6 +112,9 @@ def run_day(day: dict, run_dir: Path, root: Path, db: Path | None, intent: str) 
 
 
 def run_arm(name: str, days: list[dict], arm: str, root: Path, intent: str) -> list[dict]:
+    """Run one sequence's days in order for one arm, with a fresh store for the memory arm, and print a line
+    per day.
+    """
     db = root / "memory" / f"{name}.sqlite" if arm == "memory" else None
     if db is not None and db.exists():
         db.unlink()
@@ -117,6 +130,7 @@ def run_arm(name: str, days: list[dict], arm: str, root: Path, intent: str) -> l
 
 
 def to_markdown(results: list[dict]) -> str:
+    """The results as one table per sequence, a row per day and arm."""
     lines = []
     for seq in dict.fromkeys(r["sequence"] for r in results):
         lines += [f"### {seq}", "",
@@ -141,6 +155,9 @@ def to_markdown(results: list[dict]) -> str:
 
 
 def main() -> None:
+    """CLI: write the ablation configs, run every sequence's two arms in parallel, and write results.json and
+    results.md.
+    """
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     p.add_argument("--out", default=None)
     p.add_argument("--jobs", type=int, default=12)

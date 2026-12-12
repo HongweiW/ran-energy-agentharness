@@ -15,6 +15,11 @@ the status, so a slow or failed call is found by its trace id.
 Each span has an id (1, 2, ... in the order they start), the id of the span it ran inside (parent, absent at the
 top), and its start (at, ms after the step began); the trace has its wall-clock start (start_ns). With these
 agent/otlp.py sends the step to an OpenTelemetry collector as a tree, and the dashboard draws it.
+
+Role in the harness: the backbone of observability (plan steps 7 and 13). AgentHarness.run_iteration opens
+step_trace() once per step; agent/llm_call.py and agent/planner_agent.py open spans inside it. The finished
+trace goes into the step's log row (read by the dashboard's waterfall, eval/drift.py and the daily report) and
+to agent/otlp.export() for a collector.
 """
 from __future__ import annotations
 
@@ -31,6 +36,9 @@ _OPEN: contextvars.ContextVar[tuple] = contextvars.ContextVar("agent_open_spans"
 
 @dataclass
 class Trace:
+    """The spans of one decision step, under one trace id (16 hex characters, also logged in the step's row).
+    _t0 is the perf-counter origin for each span's "at"; _n numbers the spans in the order they open.
+    """
     trace_id: str
     step: int
     spans: list[dict] = field(default_factory=list)
@@ -39,6 +47,7 @@ class Trace:
     _n: int = 0
 
     def as_dict(self) -> dict:
+        """The trace as the log row stores it: trace id, step, wall-clock start, total ms and the spans."""
         return {"trace_id": self.trace_id, "step": self.step, "start_ns": self.start_ns,
                 "ms": round((time.perf_counter() - self._t0) * 1000, 1), "spans": list(self.spans)}
 
@@ -48,6 +57,7 @@ class Trace:
 
 
 def current() -> Trace | None:
+    """The step trace open in this context, or None outside a step (tests, replay, explainer)."""
     return _CURRENT.get()
 
 

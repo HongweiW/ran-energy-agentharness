@@ -31,6 +31,11 @@ What is not measured: the radio units. The oCUDU server has none (the DU runs in
 model (agent/ops.py, levers.yaml) gives the radio savings, reported next to the measurement as modelled.
 
     python -m agent.mv --baseline RUN [RUN ...] --treatment RUN [--grid-kg-per-kwh 0.25] [--write DIR]
+
+Role in the harness: the "did it really save energy" check at the end of the chain, run offline after live
+oCUDU days (baseline days in governance recommend mode, then a treatment day). agent/daily_report.py calls
+report() when a day is given baseline days, so the NOC and management see the measured server saving with its
+interval next to the radio saving the energy model claims. Nothing in the live loop reads it.
 """
 from __future__ import annotations
 
@@ -160,6 +165,11 @@ def per_cell(days: list[list[dict]], treatment: list[dict], meter: str) -> dict 
 
 def report(baselines: list[str | Path], treatment: str | Path, grid_kg_per_kwh: float = 0.25,
            meters: tuple[str, ...] = METERS) -> dict:
+    """The measured savings of one treatment day against the baseline days, per meter: the baseline model and
+    whether it meets ASHRAE Guideline 14 (CV(RMSE), NMBE), the avoided kWh, euros and kg CO2e with a 90 %
+    interval that includes the day-to-day term, the A/A checks between baseline days, the within-day per-cell
+    estimate, and the energy model's radio saving for comparison.
+    """
     base_days = {str(b): samples(b) for b in baselines}
     treat = samples(treatment)
     rep: dict = {"baselines": list(base_days), "treatment": str(treatment), "grid_kg_per_kwh": grid_kg_per_kwh,
@@ -267,6 +277,7 @@ def to_markdown(rep: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """CLI: print the M&V report as Markdown and, with --write, keep mv_report.json and MV_REPORT.md."""
     p = argparse.ArgumentParser(description="Measured savings of a treatment day against baseline days.")
     p.add_argument("--baseline", nargs="+", required=True)
     p.add_argument("--treatment", required=True)

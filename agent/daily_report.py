@@ -17,6 +17,11 @@ incident names its step, time and trace id, the key to the step in the log, the 
     python -m agent.daily_report RUN [RUN ...] [--baseline RUN ...] [--write DIR]
 
 One run: that day's report. Several (a week): a table with a row per day and the totals, then each day's report.
+
+Role in the harness: the people-facing end of the loop. It reads only what the runs wrote (iterations.jsonl,
+run_config.json, the governance folder) and combines experiments/ops_report.score (modelled savings and
+service), agent/intent.day_report (intents), agent/mv.report (measured savings) and eval/drift.py (agent
+health) into one page per day or week. Nothing in the loop depends on it.
 """
 from __future__ import annotations
 
@@ -26,11 +31,13 @@ from pathlib import Path
 
 
 def _rows(run_dir: Path) -> list[dict]:
+    """The run's log rows, in step order."""
     return sorted((json.loads(x) for x in (run_dir / "iterations.jsonl").read_text().splitlines() if x.strip()),
                   key=lambda r: r["iteration"])
 
 
 def _names(rows: list[dict]) -> dict[int, str]:
+    """{cell id: sector name} from the first step that has per-sector KPIs ({} if none)."""
     for r in rows:
         per_site = (r.get("pre_kpis") or {}).get("per_site") or {}
         if per_site:
@@ -39,6 +46,7 @@ def _names(rows: list[dict]) -> dict[int, str]:
 
 
 def _ref(r: dict) -> dict:
+    """The key to one step in every other view: its step number, time of day and trace id."""
     return {"step": r["iteration"], "time": str(r["timestamp"])[11:16],
             "trace": (r.get("trace") or {}).get("trace_id", "")}
 
@@ -150,6 +158,9 @@ KIND_ORDER = ("below intent", "rollback", "late deep wake", "pre-check refused",
 
 
 def to_markdown(rep: dict) -> str:
+    """One day's report as Markdown: summary, savings (modelled and, if given, measured), service, intents,
+    incidents grouped by step and kind, and what went to people.
+    """
     sv, se, st = rep["savings"], rep["service"], rep["stability"]
     inc, ppl = rep["incidents"], rep["people"]
     rollbacks = sum(1 for x in inc if x["kind"] == "rollback")
@@ -243,6 +254,9 @@ def week(reports: list[dict]) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """CLI: build the report of each run, the week table when there are several, and the agent-health section
+    from eval/drift.py; print it and, with --write, keep REPORT.md and report.json.
+    """
     p = argparse.ArgumentParser(description="Day and week reports for the NOC and management.")
     p.add_argument("runs", nargs="+")
     p.add_argument("--baseline", nargs="+", default=None, help="baseline days for measured savings (agent/mv.py)")

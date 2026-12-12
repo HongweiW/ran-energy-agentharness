@@ -20,6 +20,11 @@ open on several days, and the latest day against the earlier ones: more rollback
 tokens. A stand-in Planner is not judged on copying.
 
     python -m eval.drift RUN [RUN ...] [--config eval/drift.yaml] [--json FILE]
+
+Role in the harness: the "watch the agent over time" end of observability. It reads only the logs the loop
+writes (iterations.jsonl with each step's trace, run_config.json), so it works on any run, old or new.
+agent/daily_report.py puts its table and alerts in every day and week report as "Agent health"; on its own it
+is the check an operator runs over the last week of runs.
 """
 from __future__ import annotations
 
@@ -38,6 +43,7 @@ STEP_S = 900.0
 
 
 def _pct(xs: list[float], q: float) -> float | None:
+    """The q-quantile of xs by the nearest rank (None for no values)."""
     if not xs:
         return None
     xs = sorted(xs)
@@ -45,6 +51,11 @@ def _pct(xs: list[float], q: float) -> float | None:
 
 
 def run_metrics(run_dir: str | Path) -> dict:
+    """One run's metrics, from its log alone: which Planner and Validator models really answered (from the LLM
+    spans, stand-ins left out), LLM steps and failed replies, breaker steps, how often the Planner proposed
+    exactly the solver's SLEEP list, Validator vetoes per proposed sleep, rollbacks per 100 sleeps, step
+    times, tokens per LLM step and the kWh saved, plus the run's network, profile and date for grouping.
+    """
     run_dir = Path(run_dir)
     cfg = json.loads((run_dir / "run_config.json").read_text()) if (run_dir / "run_config.json").exists() else {}
     rows = sorted((json.loads(x) for x in (run_dir / "iterations.jsonl").read_text().splitlines() if x.strip()),
@@ -122,6 +133,9 @@ def alerts(metrics: list[dict], cfg: dict | None = None) -> list[dict]:
     out: list[dict] = []
 
     def alert(check: str, group: tuple, what: str, runs: list[dict]) -> None:
+        """Record one alert: which check fired, for which network and Planner, what it saw, and the runs it is
+        based on.
+        """
         out.append({"check": check, "network": group[0], "planner": group[1], "what": what,
                     "runs": [m["run"] for m in runs]})
 
@@ -184,6 +198,7 @@ COLUMNS = [("date", "Day"), ("run", "Run"), ("planner", "Planner"), ("llm_steps"
 
 
 def _cell(k: str, v) -> str:
+    """One metric as a table cell: rates in %, the run name as code, missing as a dash."""
     if v is None:
         return "–"
     if k in ("fallback_rate", "copy_rate", "veto_rate"):
@@ -192,6 +207,7 @@ def _cell(k: str, v) -> str:
 
 
 def to_markdown(metrics: list[dict], found: list[dict]) -> str:
+    """The "Agent health" section: a row of metrics per run, then the drift alerts."""
     L = ["## Agent health", "", "| " + " | ".join(t for _, t in COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
     L += ["| " + " | ".join(_cell(k, m.get(k)) for k, _ in COLUMNS) + " |" for m in metrics]
     L += ["", "Drift alerts:" if found else "No drift alerts.", ""]
@@ -200,6 +216,9 @@ def to_markdown(metrics: list[dict], found: list[dict]) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """CLI: compute the metrics of each run (oldest first), the alerts under --config, print them and, with
+    --json, keep them.
+    """
     p = argparse.ArgumentParser(description="Metrics per run and drift alerts.")
     p.add_argument("runs", nargs="+")
     p.add_argument("--config", default=str(CONFIG))

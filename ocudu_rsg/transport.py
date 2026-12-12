@@ -34,6 +34,10 @@ class LiveTransport:
     """A running oCUDU DU (test mode) and CU-CP."""
 
     def __init__(self, du_url: str | None = None, cucp_url: str | None = None) -> None:
+        """Point at the DU and CU-CP WebSocket servers (OCUDU_DU_WS, OCUDU_CUCP_WS), find the server's power
+        meters, and choose how cells are switched: at the DU (cell_activate / cell_deactivate, the default) or
+        at the CU-CP (cell_lock / cell_unlock, OCUDU_LOCK_VIA=cucp).
+        """
         self.du_url = du_url or os.getenv("OCUDU_DU_WS", "ws://127.0.0.1:8001")
         self.cucp_url = cucp_url or os.getenv("OCUDU_CUCP_WS", "ws://127.0.0.1:8002")
         self._power = _power_sensors()
@@ -58,9 +62,11 @@ class LiveTransport:
         return result if isinstance(result, dict) else {}
 
     def du_command(self, cmd: dict) -> dict:
+        """Send one command to the DU's WebSocket server and return its payload."""
         return self._command(self.du_url, cmd)
 
     def cucp_command(self, cmd: dict) -> dict:
+        """Send one command to the CU-CP's WebSocket server and return its payload."""
         return self._command(self.cucp_url, cmd)
 
     def set_cell(self, cgi: dict, on: bool) -> None:
@@ -113,6 +119,7 @@ class LiveTransport:
         return out
 
     def wait(self, seconds: float) -> None:
+        """Let the network settle for real time (the fake's wait returns at once)."""
         time.sleep(seconds)
 
 
@@ -126,6 +133,7 @@ class PowerSampler:
     """
 
     def __init__(self, transport, period: float = 0.1) -> None:
+        """Sample transport.power_w() every period seconds once the block is entered."""
         self.transport, self.period = transport, period
         self.samples: list[dict[str, float]] = []
         self._stop = threading.Event()
@@ -133,10 +141,12 @@ class PowerSampler:
         self._t0 = self._t1 = 0.0
 
     def _run(self) -> None:
+        """The sampling thread: one reading per period until the block is left."""
         while not self._stop.wait(self.period):
             self.samples.append(self.transport.power_w())
 
     def __enter__(self) -> "PowerSampler":
+        """Take a first reading and start sampling."""
         self._t0 = time.monotonic()
         self.samples.append(self.transport.power_w())
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -144,6 +154,7 @@ class PowerSampler:
         return self
 
     def __exit__(self, *exc) -> None:
+        """Stop sampling, take a last reading and note the span."""
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2)
@@ -183,6 +194,7 @@ class FakeTransport:
     """
 
     def __init__(self, topo: Topology) -> None:
+        """An offline DU and CU-CP for one topology: every cell on air, no traffic, no PRB caps."""
         self.topo = topo
         self.locked: set[int] = set()        # nci
         self.traffic: dict | None = None
@@ -191,6 +203,9 @@ class FakeTransport:
         self.silent: set[int] = set()        # pci: on air but its reports stop (a stale-PM test; plan step 10)
 
     def du_command(self, cmd: dict) -> dict:
+        """Act on a DU command as the real DU would for the fake's state: take the test-mode traffic, switch a
+        cell, set or report the PRB caps. Every command is kept in log, so tests can read what was sent.
+        """
         self.log.append(cmd)
         if cmd.get("cmd") == "test_mode_traffic_set":
             self.traffic = cmd
@@ -207,12 +222,15 @@ class FakeTransport:
         return {}
 
     def set_cell(self, cgi: dict, on: bool) -> None:
+        """Switch one cell on or off, as at the DU."""
         self.du_command({"cmd": "cell_activate" if on else "cell_deactivate", "cgi": cgi})
 
     def cells_off(self, topo: Topology, names: list[str]) -> set[str]:
+        """The cells of these names that are switched off."""
         return {n for n in names if topo.by_name(n).nci in self.locked}
 
     def cucp_command(self, cmd: dict) -> dict:
+        """Act on a CU-CP command: lock, unlock, or report a cell's state."""
         self.log.append(cmd)
         nci = cmd.get("cgi", {}).get("nci")
         if cmd["cmd"] == "cell_lock":
@@ -226,6 +244,9 @@ class FakeTransport:
         return {}
 
     def _cells(self) -> list[dict]:
+        """One DU report's cells: per cell on air (and not silenced), its PRB use and each test UE's served
+        rate, from the offered traffic and the cell's capacity under its PRB cap.
+        """
         t = self.topo.test_ues_per_cell
         cells = []
         for c in sorted(self.topo.cells, key=lambda c: c.du_index):
@@ -249,13 +270,16 @@ class FakeTransport:
         return cells
 
     def du_metrics(self, seconds: float) -> list[dict]:
+        """One report, now, whatever the window (the fake has no clock)."""
         now = time.time()
         return [{"timestamp": now, "_rx": now, "cells": self._cells()}]
 
     def power_w(self) -> dict[str, float]:
+        """The made-up server power of the class doc for the cells on air and their traffic."""
         cells = self._cells()
         mbps = sum(u["dl_brate"] for c in cells for u in c["ue_list"]) / 1e6
         return {"module_w": round(250 + 12 * len(cells) + 0.02 * mbps, 1)}
 
     def wait(self, seconds: float) -> None:
+        """Return at once: the fake has nothing to wait for."""
         pass

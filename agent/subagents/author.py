@@ -14,6 +14,11 @@ loaded (every check of `python -m agent.energy_policy check`), then each run is 
 (per_cell on, the run's own policy otherwise), and the change in sleep candidates and wakes is reported. The
 proposal is written with enabled: false. Nothing is applied: a person reads the report, moves the file into
 policies/energy/overrides/ and sets enabled: true.
+
+Role in the harness: the offline way for an operator's wording to become policy without editing YAML by hand.
+Its output never reaches a running loop on its own: a proposal is written with enabled: false and only applies
+once a person enables it under policies/energy/overrides/. agent/intent.py reuses places(), resolve() and
+draft_rules() to read structured intents written in words.
 """
 from __future__ import annotations
 
@@ -35,6 +40,9 @@ _FROM = re.compile(r"(?:from|between)\s+(\d{1,2})(?::00)?\s*(?:h\s*)?(?:to|and|-
 
 
 def places() -> dict[str, list[str]]:
+    """The named places of data/places.yaml, lower-cased, each with its sector names ({} when the file is
+    missing). The author and agent/intent.py resolve "downtown" and the like through it.
+    """
     return {str(k).lower(): list(v) for k, v in (yaml.safe_load(PLACES.read_text()) or {}).items()} \
         if PLACES.exists() else {}
 

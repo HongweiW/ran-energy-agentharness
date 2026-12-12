@@ -30,6 +30,9 @@ from agent.energy_policy.spec import Spec
 
 @dataclass(frozen=True)
 class LeverState:
+    """One state of a capacity lever (e.g. rf_channels 2T): the share of capacity it keeps, the watts it saves
+    against full, the energy one switch to it costs, and its doc.
+    """
     name: str
     capacity: float
     saving_w: float
@@ -39,6 +42,9 @@ class LeverState:
 
 @dataclass(frozen=True)
 class CapacityLever:
+    """A capacity lever of levers.yaml (rf_channels, bandwidth): its full state, its states, and how each
+    state is applied on the network (apply).
+    """
     name: str
     full: str
     states: dict[str, LeverState]
@@ -54,6 +60,7 @@ class Option:
     saving_w: float
 
     def state(self, lever: str) -> str:
+        """This option's state of one lever."""
         return dict(self.states)[lever]
 
     @property
@@ -62,6 +69,9 @@ class Option:
         return "/".join(s for _, s in self.states)
 
     def as_dict(self) -> dict[str, Any]:
+        """The option as logged and shown to the Planner agent: each lever's state, the capacity kept and the
+        watts saved.
+        """
         return {**dict(self.states), "capacity": self.capacity, "saving_w": self.saving_w}
 
 
@@ -100,6 +110,7 @@ def options(spec: Spec) -> list[Option]:
 
 
 def full_option(spec: Spec) -> Option:
+    """Every capacity lever at its full state: what a restore returns a cell to."""
     return option_of(spec, {})
 
 

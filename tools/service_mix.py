@@ -27,6 +27,9 @@ COLUMNS = ("voice_ues", "priority_ues", "urllc_ues", "n1_only_share", "co_covera
 
 @lru_cache(maxsize=4)
 def _load(path: str) -> pd.DataFrame | None:
+    """The service-mix CSV with a time-of-day column in minutes (cached); None when the file is missing, so
+    the tool answers nothing rather than failing.
+    """
     p = Path(path)
     if not p.exists():
         return None

@@ -475,6 +475,9 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
                                f"{type(target).__name__} has no set_capacity")
 
         def _attempt():
+            """One simulation on the target (the twin for Sim 1 on oCUDU, else the scenario): start, run,
+            query the UE and cell reports, finish. Wrapped in the RSG retry loop.
+            """
             sim = target.simulation(force_start=True, adk_pace=True)
             sim.start()
 
@@ -566,6 +569,7 @@ def make_sim_fns(scenario, replay_actions: list[dict] | None = None):
 
         return _kpi_to_text_viavi(kpis), kpis
 
+    # Sim 1 tests a plan without keeping it; Sim 2 applies it and keeps the sleep and lever state
     def sim_test_fn(actions):  return _run(actions, update_state=False)
     def sim_apply_fn(actions): return _run(actions, update_state=True)
 
@@ -650,6 +654,9 @@ class Resume:
     """
 
     def __init__(self, run_dir: Path, config: dict, iterations: list[dict]):
+        """Read what a stopped run left: the next iteration, the actions it applied (to rebuild the sleep
+        state), its virtual midnight and its folder.
+        """
         self.run_dir = run_dir
         self.config  = config
         self.done    = len(iterations)
@@ -871,6 +878,8 @@ def get_current_kpis(scenario, timestamp: pd.Timestamp | None = None) -> dict:
     scenario.config["System"]["duration"]   = SIM_DURATION
 
     def _attempt():
+        """One no-action simulation of the current traffic phase: the UE and cell reports of its last second.
+        """
         sim = scenario.simulation(force_start=True, adk_pace=True)
         sim.start()
         sim.run_for(f"{SIM_DURATION}s")

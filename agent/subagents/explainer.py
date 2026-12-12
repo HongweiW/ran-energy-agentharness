@@ -8,6 +8,11 @@ behind it; and a daily report.
 The step line is code: it reads the log row (agent/harness.IterationResult.to_dict), so it makes no LLM call
 and cannot misstate a rule id. The report is code too; --llm asks the Planner's model once for a short
 summary paragraph on top, from the report's own figures.
+
+Role in the harness: the "tell people what happened" end of the loop. AgentHarness calls explain_step() on
+every step when the explainer sub-agent is on, and the line is logged under subagents.explanation, where the
+dashboard shows it; noc_report() is the code-only daily summary that agent/daily_report.py extends for the NOC
+and management.
 """
 from __future__ import annotations
 
@@ -19,11 +24,13 @@ from typing import Any
 
 
 def _cells(xs) -> str:
+    """Cell ids as a short sorted list: the first eight, then "(+N)"."""
     xs = sorted(xs)
     return ", ".join(map(str, xs[:8])) + (f" (+{len(xs) - 8})" if len(xs) > 8 else "")
 
 
 def _rules(actions: list[dict]) -> str:
+    """The rule ids behind a group of actions, as " [id, id]" (empty when none)."""
     ids = sorted({r for a in actions for r in (a.get("rule_ids") or [])})
     return f" [{', '.join(ids)}]" if ids else ""
 
@@ -72,6 +79,7 @@ def explain_step(row: dict, spec=None) -> str:
 def _spans(times: list[str]) -> str:
     """["08:00", "08:15", "08:30", "18:00"] -> "08:00-08:30, 18:00": consecutive 15-min steps joined."""
     def m(t):
+        """Minutes since midnight of an "HH:MM" time."""
         return int(t[:2]) * 60 + int(t[3:5])
     out, start, last = [], None, None
     for t in times:
@@ -153,6 +161,9 @@ def summarise(report: str, llm) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI: build the NOC daily report of one run folder (intent from --intent or its run_config.json),
+    optionally with the LLM summary paragraph, print it and write it to --out.
+    """
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("run", help="a run folder with iterations.jsonl")
     ap.add_argument("--intent", type=float, default=None, help="the intent in Mbit/s (default: the run config's)")

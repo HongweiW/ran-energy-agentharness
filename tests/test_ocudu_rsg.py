@@ -30,11 +30,13 @@ from ocudu_rsg.transport import FakeTransport  # noqa: E402
 
 @pytest.fixture
 def scn():
+    """An oCUDU scenario over FakeTransport: the live code paths with the commands logged, no network."""
     topo = topology.load()
     return Scenario(transport=FakeTransport(topo))
 
 
 def _cell_cmds(scn):
+    """The cell switch commands the scenario sent, in order."""
     return [c for c in scn.transport.log if c["cmd"] in ("cell_deactivate", "cell_activate")]
 
 

@@ -7,6 +7,9 @@ No network, browser or LLM needed.
 
 Run from the project root:
     python -m pytest tests/test_dashboard.py
+
+Role in the harness: what the demo dashboard shows must match the runs; these tests guard the data layer under
+it and the traffic schedule every backend shares.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ from tools import traffic_profile  # noqa: E402
 # ── traffic profiles ─────────────────────────────────────────────────────────
 
 def test_default_profile_is_the_published_weekday_schedule(monkeypatch):
+    """Without TRAFFIC_PROFILE the schedule is the published weekday, which every result so far was run on."""
     monkeypatch.delenv("TRAFFIC_PROFILE", raising=False)
     phases = traffic_profile.active_profiles()
     assert [p["ue_ratio"] for p in phases] == [0.1, 1.5, 1.0, 0.5, 2.0, 1.0, 0.1]
@@ -33,6 +37,7 @@ def test_default_profile_is_the_published_weekday_schedule(monkeypatch):
 
 
 def test_every_shipped_profile_covers_the_day():
+    """Every shipped traffic profile tiles all 24 hours."""
     ids = [p["id"] for p in traffic_profile.available()]
     assert ids[0] == "weekday" and "stadium_event" in ids and "weekend" in ids
     for p in traffic_profile.available():
@@ -40,11 +45,13 @@ def test_every_shipped_profile_covers_the_day():
 
 
 def test_traffic_profile_env_selects_a_file(monkeypatch):
+    """TRAFFIC_PROFILE switches the schedule (the stadium peak at 2.5x)."""
     monkeypatch.setenv("TRAFFIC_PROFILE", "stadium_event")
     assert max(p["ue_ratio"] for p in traffic_profile.active_profiles()) == 2.5
 
 
 def test_a_profile_with_a_gap_is_refused(tmp_path):
+    """A profile with a gap in the day is refused when loaded, not run with missing hours."""
     bad = tmp_path / "gap.yaml"
     bad.write_text("phases:\n  - {name: A, start_hour: 0, duration_hours: 10, ue_ratio: 1}\n"
                    "  - {name: B, start_hour: 12, duration_hours: 12, ue_ratio: 1}\n")
@@ -61,16 +68,23 @@ CAL = {"profiles": {
 
 
 def test_a_calibrated_ratio_is_used_as_it_is():
+    """A load level VIAVI was calibrated at is used without blending."""
     assert _calibrated_profile(CAL, 1.02) is CAL["profiles"]["1"]
 
 
 def test_a_ratio_between_levels_blends_them():
+    """A level between two calibrated ones blends their throughput and PRB; a cell missing in one level stays
+    uncalibrated.
+    """
     p = _calibrated_profile(CAL, 1.5)
     assert abs(calibrated_throughput(p, 0) - 5.0) < 1e-9
     assert p["n1_prb"] == [30.0, None]          # a cell missing in one level stays uncalibrated
 
 
 def test_a_ratio_past_the_highest_level_extrapolates_and_clamps_prb():
+    """A level past the highest calibrated one extrapolates (PRB clamped to 100 %), and one below the lowest
+    is clamped to it.
+    """
     p = _calibrated_profile(CAL, 4.0)
     assert abs(calibrated_throughput(p, 0) - 0.0) < 1e-9     # 4.0 - 2 x 2.0
     assert p["n1_prb"][0] == 80.0
@@ -80,12 +94,16 @@ def test_a_ratio_past_the_highest_level_extrapolates_and_clamps_prb():
 # ── run normalisation ────────────────────────────────────────────────────────
 
 def _state(sleep_c2: bool, tp: float) -> dict:
+    """A two-sector KPI snapshot, the second sector's N1 asleep or not."""
     return {"avg_throughput_mbps": tp, "sleeping_cells": int(sleep_c2), "total_cells": 4,
             "per_site": {"S1/C1": {"n1_prb": 50.0, "n12_prb": 10.0, "avg_qos": tp, "n1_sleeping": False},
                          "S1/C2": {"n1_prb": 0.0, "n12_prb": 20.0, "avg_qos": 0.0, "n1_sleeping": sleep_c2}}}
 
 
 def test_normalize_reads_rows_with_and_without_timestamps(tmp_path):
+    """Old log rows without timestamps and new ones are both normalised: times, phases, sector names for cell
+    ids, QoS, modelled power and the run's metrics.
+    """
     (tmp_path / "run_config.json").write_text(json.dumps(
         {"condition": "full_harness_vtzcycle", "intent": "5 Mbps", "iterations": 2, "backend": "mock"}))
     rows = [
@@ -115,6 +133,7 @@ def test_normalize_reads_rows_with_and_without_timestamps(tmp_path):
 
 
 def test_a_run_without_config_says_its_backend_is_unknown(tmp_path):
+    """A run folder without run_config.json is shown with its backend unknown, not guessed."""
     (tmp_path / "iterations.jsonl").write_text(json.dumps(
         {"iteration": 1, "approved_actions": [], "post_kpis": _state(False, 6.0)}) + "\n")
     assert normalize(tmp_path)["meta"]["backend"] == "unknown"
@@ -123,6 +142,9 @@ def test_a_run_without_config_says_its_backend_is_unknown(tmp_path):
 # ── launcher checks (nothing is started) ─────────────────────────────────────
 
 def test_launch_refuses_combinations_that_cannot_run():
+    """The launcher refuses a condition that needs an LLM with the stand-ins, and an unknown backend or
+    condition, before starting anything.
+    """
     from dashboard.server import launch
     with pytest.raises(ValueError, match="need an LLM"):
         launch({"backend": "mock", "condition": "twin", "llm": "standin"})

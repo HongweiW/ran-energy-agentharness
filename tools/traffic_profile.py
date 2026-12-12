@@ -83,6 +83,7 @@ def load(name_or_path: str | None = None) -> dict:
     with open(path) as f:
         doc = yaml.safe_load(f)
     def read(items: list, where: str) -> list[dict]:
+        """A list of phases from the YAML as typed dicts, checked to tile the day (_check)."""
         return _check([{"name": str(p["name"]), "start_hour": int(p["start_hour"]),
                         "duration_hours": int(p["duration_hours"]), "ue_ratio": float(p["ue_ratio"])}
                        for p in items], where)

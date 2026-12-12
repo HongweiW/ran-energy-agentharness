@@ -1,4 +1,8 @@
-"""Scale and coordination (plan step 12): the coordinator's budget, the lock table, and a coordinated day."""
+"""Scale and coordination (plan step 12): the coordinator's budget, the lock table, and a coordinated day.
+
+Role in the harness: the regression tests of the scale layer (agent/coordination.py, the budget hold in
+agent/ops.py, the lock check in agent/harness.py, experiments/scale_day.py).
+"""
 from __future__ import annotations
 
 import json
@@ -14,6 +18,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_the_cap_is_split_by_demand_and_regions_behind_go_first():
+    """The network-wide cap is shared out by demand, a region behind its energy target is served first, and
+    nothing of the cap is lost.
+    """
     assert budgets({"a": 3, "b": 0}, None) == {"a": None, "b": None}
     got = budgets({"a": 5, "b": 1, "c": 0}, 6)
     assert sum(got.values()) == 6 and got["a"] >= got["b"] >= got["c"]
@@ -22,6 +29,9 @@ def test_the_cap_is_split_by_demand_and_regions_behind_go_first():
 
 
 def test_a_lock_holds_off_only_a_conflicting_function():
+    """Load balancing's lock stops the energy loop from sleeping that sector but not an unrelated function;
+    locks expire at their last step and release frees them.
+    """
     t = LockTable()
     assert ENERGY.conflicts(MLB) and not ENERGY.conflicts(MRO)             # both move load; MRO only handovers
     assert t.take("c0/S1", MLB, 4, 5, "cio")
@@ -36,6 +46,7 @@ def test_a_lock_holds_off_only_a_conflicting_function():
 
 
 def _loop(tmp_path, monkeypatch):
+    """A mock-network DayLoop with the stand-ins and the ops layer, without a run folder."""
     monkeypatch.setenv("USE_MOCK_RSG", "1")
     from agent.ops import OpsConfig
     from experiments.full_harness_vtzcycle import DayLoop
@@ -47,10 +58,14 @@ def _loop(tmp_path, monkeypatch):
 
 
 def _sleeps(r):
+    """The cells a step put to sleep."""
     return [a["cell_id"] for a in r["approved_actions"] if a["action"] == "sleep"]
 
 
 def test_the_budget_holds_the_sleeps_past_it_coldest_first(tmp_path, monkeypatch):
+    """A cluster given a budget of one sleep never sleeps more in a step, logs the held cells as coord.budget,
+    and a loop without a coordinator logs no coordination record.
+    """
     free, capped = _loop(tmp_path, monkeypatch), _loop(tmp_path, monkeypatch)
     capped.harness.ops.step_budget = 1
     a = [free.step(i) for i in range(6)]
@@ -64,6 +79,9 @@ def test_the_budget_holds_the_sleeps_past_it_coldest_first(tmp_path, monkeypatch
 
 
 def test_a_sector_another_function_holds_is_not_put_to_sleep(tmp_path, monkeypatch):
+    """A sector locked by another function is never put to sleep; the refusals are logged as coord.locked with
+    the lock holder.
+    """
     loop = _loop(tmp_path, monkeypatch)
     loop.harness.coord_locks = {c: "load-balancing (cio)" for c in range(21)}
     rows = [loop.step(i) for i in range(6)]
@@ -74,6 +92,9 @@ def test_a_sector_another_function_holds_is_not_put_to_sleep(tmp_path, monkeypat
 
 
 def test_a_coordinated_day_keeps_the_cap_avoids_conflicts_and_replays(tmp_path):
+    """A small coordinated day end to end: the cap is kept, no conflicts with load balancing, every step fits
+    in 15 minutes, and a cluster's log replays with no differing step.
+    """
     out = tmp_path / "scale"
     subprocess.run([sys.executable, "-m", "experiments.scale_day", "--cells", "84", "--workers", "2", "--steps",
                     "24", "--cap", "0.05", "--mlb", "--locks", "--logs", "--out", str(out)],

@@ -41,6 +41,10 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 
 def main() -> None:
+    """Start one run as the dashboard (or experiments/ops_ab.py) asks: parse the condition and its files, pace
+    the log writes when --pace is set, write run_config.json, connect the backend (resetting the oCUDU load to
+    its nominal UE count), and hand over to the condition's runner.
+    """
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--condition", required=True,
                    choices=["rules", "openloop", "twin", "full", "full_tuned", "full_ops"])
@@ -79,6 +83,7 @@ def main() -> None:
         _append = common.append_result
 
         def paced_append(run_dir, result):
+            """common.append_result followed by a pause, so a fast run can be watched step by step."""
             _append(run_dir, result)
             time.sleep(a.pace)
         common.append_result = paced_append

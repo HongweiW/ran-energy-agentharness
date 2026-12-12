@@ -1,6 +1,12 @@
 """Memory across days (plan step 11, agent/memory.py): the store, the memory rules at a past rollback's hour,
 light sleep where deep warmed up late, reactive planned wakes under change control, the shadow replay report
-a policy change ships with, and three stadium days in a row where the third holds the stadium sector."""
+a policy change ships with, and three stadium days in a row where the third holds the stadium sector.
+
+Role in the harness: the regression tests of plan step 11. They show the loop learns across days what it
+should (a sector rolled back at the same hour, a deep sleep that warmed up late, the twin's capacity), forgets
+what it should (network-wide events, other networks), and that a policy change is refused without its replay
+report.
+"""
 from __future__ import annotations
 
 import json
@@ -39,6 +45,10 @@ def _day(path, rolled=(), network_wide_at=None, late=(), precheck=(), backend="m
 
 
 def test_the_store_keeps_each_sectors_days_and_leaves_network_wide_events_out(tmp_path):
+    """The store summarises each day per sector (rollback hours, late wakes, prechecks, twin error), leaves
+    out events that hit the whole network, keeps networks apart, re-ingests a day as the newest, and forgets
+    one on request.
+    """
     mem = Memory(tmp_path / "m.sqlite")
     d1 = _day(tmp_path / "d1", rolled=[(4, 2)], network_wide_at=6, late=[(5, 1)], precheck=[(3, 3)], twin=2.0)
     d2 = _day(tmp_path / "d2", rolled=[(5, 2)], twin=4.0)
@@ -64,6 +74,7 @@ def test_the_store_keeps_each_sectors_days_and_leaves_network_wide_events_out(tm
 
 
 def test_near_counts_across_midnight():
+    """Hours one apart across midnight count as near."""
     assert near([23.75, 13.0], 0.25, 1.0) == 1
     assert near([13.0, 13.0], 12.0, 1.0) == 2 and near([13.0], 11.75, 1.0) == 0
 
@@ -72,6 +83,7 @@ MOCK = {j: f"gNB{s:02d}/C{c}" for j, (s, c) in enumerate((s, c) for s in range(1
 
 
 def _assemble(hour, memory, on=True, ts="2026-12-12"):
+    """The guidance for the 21-cell mock at this hour, with the memory record given and $memory on or off."""
     from agent.context import assemble
     from agent.policy import DEFAULT_POLICY
     ctx, text = assemble(timestamp=pd.Timestamp(ts) + pd.Timedelta(hours=hour), cell_ids=list(MOCK),
@@ -82,6 +94,10 @@ def _assemble(hour, memory, on=True, ts="2026-12-12"):
 
 
 def test_a_sector_rolled_back_twice_at_an_hour_is_held_and_woken_around_it():
+    """A sector rolled back at the same hour on two days is held from sleep, and woken if asleep, around that
+    hour only; once is not enough; without a store the memory rules are off; a cell whose twin error is large
+    is not trusted.
+    """
     rec = {"days": 2, "sectors": {"gNB02/C2": {"rollbacks": [13.0, 13.0]}, "gNB02/C3": {"rollbacks": [13.0, 13.25]},
                                   "gNB03/C1": {"rollbacks": [13.0]}}}
     ctx, text = _assemble(12.25, rec)
@@ -101,6 +117,9 @@ def test_a_sector_rolled_back_twice_at_an_hour_is_held_and_woken_around_it():
 
 
 def test_a_sleep_running_into_an_hour_its_deep_sleep_warmed_up_late_is_light():
+    """A sleep that would run into an hour where this cell's deep sleep woke late is light instead; a late
+    hour outside the sleep changes nothing.
+    """
     from agent.ops import OpsConfig, OpsLayer
     night = pd.Timestamp("2026-01-01 01:00")       # weekday: asleep until the 08:00 surge
     out = {}
@@ -131,6 +150,9 @@ def test_a_reactive_planned_wake_goes_at_once_under_change_control():
 
 
 def _stadium_days(tmp_path, monkeypatch, n=3, steps=58):
+    """Run n stadium days on the mock in a row with the memory store between them; returns each day's log
+    rows.
+    """
     monkeypatch.setenv("USE_MOCK_RSG", "1")
     monkeypatch.setenv("TRAFFIC_PROFILE", "stadium_local")
     import experiments.common as common
@@ -160,6 +182,10 @@ def _stadium_days(tmp_path, monkeypatch, n=3, steps=58):
 
 
 def test_a_sector_rolled_back_on_two_days_is_held_on_the_third_and_replays(tmp_path, monkeypatch):
+    """Three stadium days: the sector rolled back at 13:00 on the first two is woken at 12:00 and held
+    12:00-14:00 on the third, is on air at kickoff, and the day replays; the shadow what-if with a looser
+    limit shows the sleep it would have risked.
+    """
     from agent.energy_policy.replay import replay
     from agent.energy_policy.shadow import shadow_day
     from agent.policy import DEFAULT_POLICY
@@ -167,6 +193,7 @@ def test_a_sector_rolled_back_on_two_days_is_held_on_the_third_and_replays(tmp_p
     stadium = 5                                                          # gNB02/C3
 
     def rolled(rows):
+        """The (time, cell) of each rollback in a day."""
         return [(r["timestamp"][11:16], c) for r in rows for c in (r["ops"].get("rollback") or {})]
     assert rolled(days[0]) == rolled(days[1]) == [("13:00", str(stadium))]
     cfg = json.loads((tmp_path / "day3" / "run_config.json").read_text())
@@ -193,6 +220,9 @@ def test_a_sector_rolled_back_on_two_days_is_held_on_the_third_and_replays(tmp_p
 
 
 def test_a_policy_change_ships_with_its_replay_report(tmp_path):
+    """`check` refuses a policy folder whose files changed since its replay report, and accepts it once the
+    report is written.
+    """
     from agent.energy_policy.__main__ import check
     from agent.energy_policy.shadow import check_report, report, to_markdown, write
     assert check(None) == []                                             # the shipped folder has its report
@@ -209,6 +239,7 @@ def test_a_policy_change_ships_with_its_replay_report(tmp_path):
 
 
 def test_learn_reads_precheck_refusals_logged_as_cell_ids(tmp_path):
+    """`learn` reads precheck refusals logged as cell ids and names their sectors."""
     from agent.energy_policy.__main__ import learn
     d = _day(tmp_path / "d", precheck=[(2, 3), (5, 3)])
     assert learn([str(d)])["sectors"] == ["S2/C2"]
@@ -216,6 +247,7 @@ def test_learn_reads_precheck_refusals_logged_as_cell_ids(tmp_path):
 
 @pytest.mark.parametrize("hours,steps,want", [([13.0], 28, False), ([6.0], 4, False), ([6.0], 20, True)])
 def test_late_ahead_spans_the_expected_sleep(hours, steps, want):
+    """A late hour counts only if the expected sleep reaches it."""
     from agent.ops import OpsConfig, OpsLayer
     ops = OpsLayer(OpsConfig(), intent_mbps=5.0)
     ops.timestamp, ops.late_hours = pd.Timestamp("2026-01-01 01:00"), {0: hours}

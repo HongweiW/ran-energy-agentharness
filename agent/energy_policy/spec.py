@@ -77,6 +77,9 @@ class PolicyError(ValueError):
 
 @dataclass(frozen=True)
 class Param:
+    """One parameter of parameters.yaml: its default value, [lo, hi] bounds, unit, whether the offline tuner
+    may move it (tune) and its doc. Policy files, ops files and overrides are checked against it.
+    """
     name: str
     value: Any
     bounds: tuple
@@ -96,6 +99,10 @@ class Param:
 
 @dataclass(frozen=True)
 class Rule:
+    """One carrier_sleep, capacity-lever or exception rule of rules.yaml, compiled: its id (logged as the
+    reason of every decision it makes), its section, the condition, the say rendered for people and models,
+    and the switch ($group) it belongs to.
+    """
     id: str
     section: str                 # enter | block | guards | exit
     expr: Expr
@@ -110,6 +117,9 @@ class Rule:
 
 @dataclass(frozen=True)
 class Together:
+    """A check on the sleep candidates as a set (rules.yaml `together`), e.g. load_shift: the neighbours must
+    absorb the combined load of every cell put to sleep at once.
+    """
     id: str
     check: str
     label: str = ""
@@ -118,6 +128,9 @@ class Together:
 
 @dataclass(frozen=True)
 class Stage:
+    """One ops stage of rules.yaml (change control, depth, verification ...), with whether it is switched on
+    and the ids and docs of the rules it logs; agent/ops.py implements it.
+    """
     id: str
     enabled: bool
     rules: tuple                 # ((id, doc), ...)
@@ -184,6 +197,7 @@ class Spec:
             return self
 
         def on(rules: list[Rule]) -> list[Rule]:
+            """The rules whose group switch is on (or that have none)."""
             return [r for r in rules if r.group is None or values.get(r.group, self.params[r.group].value)]
         return replace(self, enter=on(self.enter), block=on(self.block), guards=on(self.guards),
                        exits=on(self.exits), cl_allow=on(self.cl_allow), cl_block=on(self.cl_block),
@@ -216,9 +230,11 @@ class Spec:
         return out
 
     def stage_enabled(self, stage_id: str) -> bool:
+        """Whether the ops stage with this id is switched on in the policy."""
         return next(s.enabled for s in self.stages if s.id == stage_id)
 
     def rule_doc(self, rule_id: str) -> str:
+        """The doc of a rule id, for the explanations and the show page ("" when unknown)."""
         return self._ids.get(rule_id, ("", ""))[1]
 
     def rule_ids(self) -> dict[str, str]:
@@ -257,14 +273,19 @@ class Spec:
 
 
 def _param_env(values: dict):
+    """An Env for the constraints of parameters.yaml: they may read parameters only."""
     from agent.energy_policy.expr import Env
 
     def no_input(name):
+        """Refuse an input or derived name in a constraint."""
         raise ExprError(f"a constraint can read only parameters, not {name}")
     return Env(input=no_input, param=lambda n: values[n], derived=no_input)
 
 
 def _bound_errors(p: Param, v: Any, where: str) -> list[str]:
+    """The problems with one parameter value: wrong type for its kind, outside its bounds, or a window that is
+    not two hours within its bounds. [] when it is fine.
+    """
     if p.kind == "bool":
         return [] if isinstance(v, bool) else [f"{where}: {p.name}={v!r} must be true or false"]
     lo, hi = p.bounds
@@ -326,6 +347,9 @@ def _capacity_lever_errors(levers: dict) -> list[str]:
 
 # ── loading ─────────────────────────────────────────────────────────────────
 def _read(folder: Path, name: str, errors: list[str]) -> dict:
+    """One policy file (name.yaml) as parsed YAML, or {} with the problem added to errors when it is missing,
+    not YAML or not version 1.
+    """
     path = folder / f"{name}.yaml"
     try:
         data = yaml.safe_load(path.read_text()) or {}
@@ -360,6 +384,7 @@ def load_spec(folder: str | Path | None = None) -> Spec:
     ids: dict[str, tuple[str, str]] = {}
 
     def claim(rule_id: str, kind: str, doc: str, where: str) -> None:
+        """Register a rule id with its kind and doc; a missing or duplicate id is an error."""
         if not isinstance(rule_id, str) or not rule_id:
             errors.append(f"{where}: a rule needs an id")
         elif rule_id in ids:
@@ -424,6 +449,9 @@ def load_spec(folder: str | Path | None = None) -> Spec:
     rules_raw = raw["rules"]
 
     def refs_ok(e: Expr, where: str, derived_names: set, net_only: bool = False) -> None:
+        """Add an error for every input, parameter or derived name the expression reads that the policy does
+        not define (and, with net_only, for any input other than net.*).
+        """
         for i in sorted(e.inputs - set(inputs)):
             errors.append(f"{where}: unknown input {i}")
         if net_only:

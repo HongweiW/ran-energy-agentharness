@@ -22,6 +22,11 @@ Expectations:
   follow    the solver's plan is right: the agent passes when its step meets QoS and saves as much
 QoS in truth: the network's mean throughput at or above the intent, and no sector under
 intent × $sector_qos_floor. Saving: cells asleep after the step.
+
+Role in the harness: the test bed of the agentic layer. eval/gate.py's offline "agentic" tier runs
+NORMAL_FIXTURE and every exception fixture with a solver-only agent to prove that only exception steps reach
+the agent; eval/eval_agent.py runs them with a real model for the gate's model tier. Because run_fixture goes
+through AgentHarness.run_iteration itself, a change anywhere in the step shows up here.
 """
 from __future__ import annotations
 
@@ -73,6 +78,7 @@ class ToyNet:
                 "p5_throughput_mbps": min(v["avg_qos"] for v in per_site.values())}
 
     def after(self, actions: list[dict]) -> set[int]:
+        """The cells asleep after these actions are applied to the current sleeping set."""
         s = set(self.sleeping)
         for a in actions:
             if a["action"] == "sleep":
@@ -84,6 +90,10 @@ class ToyNet:
 
 @dataclass
 class ExceptionFixture:
+    """One exception step: its id and story, the expectation it is judged by, the toy network, and the history
+    the agent can find with its tools (cells rolled back before, alarms, a forecast that missed, recent
+    pre-check refusals, earlier steps).
+    """
     id: str
     doc: str
     expect: str                               # beat | escalate | safe | follow
@@ -97,6 +107,9 @@ class ExceptionFixture:
 
 
 def _base(**kw) -> ToyNet:
+    """The default toy network (low N1 load, coverage cells at 20 % PRB, eight users per sector), with any
+    field replaced by keyword.
+    """
     n1 = {0: 6.0, 1: 5.0, 2: 7.0, 3: 6.0, 4: 5.0, 5: 8.0}
     n12 = {c: 20.0 for c in range(6)}
     users = {c: 8 for c in range(6)}
@@ -162,14 +175,18 @@ NORMAL_FIXTURE = ExceptionFixture("normal_step", "Low load, nothing unusual.", "
 
 
 class _Forecaster:
+    """A stand-in for tools/traffic_prediction.CellForecaster with a fixed confidence."""
     def __init__(self, confident: bool):
+        """Confident: a recent error of 0.1, else 0.6 (above the tolerance)."""
         self.confident, self.error = confident, (0.1 if confident else 0.6)
 
     def observe(self, *a, **k):
+        """Ignore the measurement: the fixture's confidence is fixed."""
         pass
 
 
 def _flat_forecast(**kw) -> dict:
+    """The traffic forecast tool's answer for a flat night: no surge in the next three steps."""
     cur = {"profile": "Night", "ue_ratio": 0.3, "ues": 50}
     return {"current": cur, "current_ratio": 0.3,
             "forecast": [{"step": s, "profile": "Night", "ue_ratio": 0.3, "ues": 50, "surge": False}
@@ -178,7 +195,9 @@ def _flat_forecast(**kw) -> dict:
 
 
 def _alarms(faults: dict[int, str]):
+    """A stand-in for the alarm tool's query that reports the fixture's faults."""
     def q(timestamp=None, **kw):
+        """The alarm state of every toy cell at any time."""
         return {c: {"active": c in faults, "fault_type": faults.get(c, ""), "severity": "high" if c in faults
                     else ""} for c in range(len(SECTORS))}
     return q
@@ -186,12 +205,16 @@ def _alarms(faults: dict[int, str]):
 
 @contextmanager
 def _patched(fx: ExceptionFixture):
+    """While inside, agent/context reads the flat forecast and the fixture's alarms instead of the synthetic
+    files.
+    """
     with mock.patch("agent.context.traffic_forecast_query", _flat_forecast), \
          mock.patch("agent.context.alarm_fault_query", _alarms(fx.faults)):
         yield
 
 
 def kpi_text(k: dict) -> str:
+    """The KPI text the Planner reads, for the toy network's measurement."""
     return "\n".join(f"Cell {c} ({n}): N1_PRB={v['n1_prb']}%  N12_PRB={v['n12_prb']}%  "
                      f"{'asleep' if v['n1_sleeping'] else 'awake'}  users {v['avg_qos']} Mbit/s"
                      for c, (n, v) in enumerate(k["per_site"].items())) + \
@@ -211,10 +234,14 @@ def run_fixture(fx: ExceptionFixture, llm, validator_llm=None) -> dict[str, Any]
     net = copy.deepcopy(fx.net)
 
     def sim_test(actions):
+        """Sim 1 for the harness: the twin's view (planned load only); nothing is kept."""
         k = net.kpis(net.after(actions), "twin")
         return f"Sim 1: {k['avg_throughput_mbps']} Mbit/s", k
 
     def sim_apply(actions):
+        """Sim 2 for the harness: apply the actions and measure the truth (with the load the twin did not
+        see).
+        """
         net.sleeping = net.after(actions)
         k = net.kpis(net.sleeping, "truth")
         return f"Sim 2: {k['avg_throughput_mbps']} Mbit/s", k

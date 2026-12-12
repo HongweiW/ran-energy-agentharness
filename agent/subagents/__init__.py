@@ -13,4 +13,8 @@ code-only baseline:
 The harness runs the explainer and the investigator when AgentHarness(agents={...}) names them
 (--agents explainer,investigator on the runners). The author runs from
 `python -m agent.energy_policy author`.
+
+Role in the harness: the optional helpers around the decision, not in it. None of them can add a sleep: the
+explainer only words the step, the investigator can only lengthen a quarantine (keep a cell awake), and the
+author's overrides go through `check`, a replay and a person before they apply.
 """

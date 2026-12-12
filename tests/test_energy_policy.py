@@ -3,6 +3,10 @@ Tests for the policy folder (policies/energy) and its engine (agent/energy_polic
 and for the prompts as files (agent/prompts).
 
     python -m pytest tests/test_energy_policy.py
+
+Role in the harness: the regression tests of plan step 2 (the policy in one place). They prove that the folder
+is the single source of every default, that a broken or unsafe policy is refused with its reason, that
+conditions are never executed as code, and that the prompts send exactly the text they did before.
 """
 import json
 import os
@@ -42,6 +46,7 @@ def folder(tmp_path):
 
 
 def _edit(folder: Path, name: str, fn) -> None:
+    """Load one YAML file of a policy folder, change it with fn, write it back."""
     path = folder / f"{name}.yaml"
     data = yaml.safe_load(path.read_text())
     fn(data)
@@ -51,6 +56,7 @@ def _edit(folder: Path, name: str, fn) -> None:
 # ── the folder ───────────────────────────────────────────────────────────────
 
 def test_the_policy_folder_and_policy_files_are_valid():
+    """The shipped policy folder and every policy file pass `check`, and `show` renders the parameters."""
     assert check(None) == []
     assert "| `prb_sleep_threshold` | 12.0 |" in show(SPEC)
 
@@ -101,12 +107,17 @@ def test_editing_parameters_yaml_changes_the_runs(folder):
     (("inputs", lambda d: d["inputs"]["net.peak_pricing"].update(source="tool:weather")), "source"),
 ])
 def test_a_broken_policy_is_refused_with_the_reason(folder, edit, message):
+    """Each kind of broken policy (a fixed safety rule removed or weakened, stages reordered, unknown names,
+    code in a condition, duplicate ids, values out of bounds, a broken constraint, an unknown source) is
+    refused with a reason that names it.
+    """
     _edit(folder, *edit)
     with pytest.raises(PolicyError, match=message.replace("$", r"\$").replace("(", r"\(")):
         load_spec(folder)
 
 
 def test_inputs_yaml_matches_the_state_builder(folder):
+    """An input the state builder computes but inputs.yaml does not declare is reported by `check`."""
     _edit(folder, "inputs", lambda d: d["inputs"].pop("net.pricing_tier"))     # no rule reads it
     assert any("does not declare" in p for p in check(str(folder)))
 
@@ -114,7 +125,9 @@ def test_inputs_yaml_matches_the_state_builder(folder):
 # ── the condition language ───────────────────────────────────────────────────
 
 def _env(inputs, params=None, derived=None):
+    """An Env over plain dicts; an input not given is unavailable."""
     def inp(n):
+        """The input's value, or Unavailable."""
         if n not in inputs:
             raise Unavailable(n)
         return inputs[n]
@@ -122,6 +135,9 @@ def _env(inputs, params=None, derived=None):
 
 
 def test_conditions_are_parsed_and_walked_never_executed():
+    """A condition reads the right names and evaluates; calls, attributes beyond scope.name, comprehensions,
+    lambdas, powers and subscripts are refused.
+    """
     e = compile_expr("n1.prb < ($hi if net.peak else $lo) and not cell.asleep")
     assert e.inputs == {"n1.prb", "net.peak", "cell.asleep"} and e.params == {"hi", "lo"}
     env = _env({"n1.prb": 20, "net.peak": True, "cell.asleep": False}, {"hi": 25, "lo": 12})
@@ -132,6 +148,9 @@ def test_conditions_are_parsed_and_walked_never_executed():
 
 
 def test_unavailable_inputs_and_lazy_evaluation():
+    """`and` does not read its right side when the left is false; an unavailable input raises instead of
+    reading as 0; says render their fields.
+    """
     e = compile_expr("cell.asleep and net.surge")
     assert e.eval(_env({"cell.asleep": False})) is False          # surge never read
     with pytest.raises(Unavailable):
@@ -143,6 +162,9 @@ def test_unavailable_inputs_and_lazy_evaluation():
 # ── the engine in the loop ───────────────────────────────────────────────────
 
 def test_rule_hits_name_the_rules_behind_the_guidance():
+    """The log names the rules behind the guidance (the awake and PRB-gate rules per cell, the throughput
+    guard emptying the candidates).
+    """
     ctx, text = assemble(TS, list(range(21)), UTIL, ALL_TOOLS, sleeping_cell_ids=[3],
                          current_throughput_mbps=10.0, intent_mbps=5.0)
     hits = ctx["tool_blocks"]["rule_hits"]
@@ -154,6 +176,9 @@ def test_rule_hits_name_the_rules_behind_the_guidance():
 
 
 def test_ops_holds_carry_their_stage_rule_ids():
+    """The ops layer's holds are logged under their stage rule ids (on the first step every candidate waits
+    for hysteresis).
+    """
     ops = OpsLayer(OpsConfig(), 5.0)
     ops.begin_step(1, TS, None, [])
     ctx, _ = assemble(TS, list(range(21)), UTIL, ALL_TOOLS, sleeping_cell_ids=[],
@@ -163,6 +188,7 @@ def test_ops_holds_carry_their_stage_rule_ids():
 
 
 def test_params_for_reads_the_runs_policy_and_ops():
+    """A run's own policy and ops values override the folder's defaults in the parameters the rules read."""
     p = params_for(replace(DEFAULT_POLICY, prb_sleep_threshold=15.0), replace(OpsConfig(), min_dwell_steps=8))
     assert p["prb_sleep_threshold"] == 15.0 and p["min_dwell_steps"] == 8 and p["surge_ratio"] == 1.5
 
@@ -180,10 +206,14 @@ PROMPT_HASHES = {   # the text each id sends with the default parameters; a new 
 
 
 def test_prompt_files_send_the_same_text_as_before():
+    """Every prompt id renders to the same text as when it was recorded: a changed wording must get a new id,
+    or old results would be explained by the wrong prompt.
+    """
     assert {i: prompt_hash(render(i)) for i in prompt_ids()} == PROMPT_HASHES
 
 
 def test_prompts_take_the_runs_parameters():
+    """A prompt fills in the run's parameter values, formatted as the Validator reads them."""
     assert prompt_fields("validator.v1") == {"overload_threshold_pct"}
     assert prompt_fields("planner.v1") == set()
     v = render("validator.v1", {**SPEC.defaults(), "overload_threshold_pct": 89.59})

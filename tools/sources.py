@@ -30,6 +30,12 @@ A sources file (--sources FILE; policies/sources/*.yaml):
 
 Every tool not named stays csv. A run with a live source logs what each live source returned at each step
 (`sources` in iterations.jsonl), and replay reads that back (Recorded) instead of asking the source again.
+
+Role in the harness: the "observe" step's contract with the outside world. experiments/ full_harness_vtzcycle
+checks the sources file with load_sources() and builds the live adapters with build(); agent/context.assemble
+fetches each live source once per step and logs its Observation under `sources`, so the policy can hold sleeps
+on stale data (guard.alarm_feed, blk.pm_stale) and the replay can read the same answers back through Recorded
+instead of asking the feed again.
 """
 from __future__ import annotations
 
@@ -47,6 +53,9 @@ TOOLS_WITH_SOURCES = ("alarm_fault",)       # the tools a live adapter exists fo
 
 @dataclass
 class Observation:
+    """One answer of a data source: the value in the tool's shape, when the source last confirmed it, which
+    source it was, its age in seconds, whether the fetch worked (and why not), and adapter extras.
+    """
     value: Any
     observed_at: str | None
     source: str
@@ -61,10 +70,14 @@ class Observation:
         return math.inf if self.age_s is None else float(self.age_s)
 
     def meta(self) -> dict:
+        """The observation without its value, as logged: source, observed_at, age_s, ok, and error or extras
+        when there are any.
+        """
         return {k: v for k, v in asdict(self).items() if k != "value" and (v or k in ("age_s", "ok"))}
 
 
 class DataSource(Protocol):
+    """What agent/context.py needs from a source: a name, whether it is live, and fetch(t, **kw)."""
     name: str
     live: bool
 
@@ -76,9 +89,11 @@ class CsvSource:
     live = False
 
     def __init__(self, name: str, query: Callable[..., Any], path: str = ""):
+        """Wrap a tool's query function (and the file it reads, for the log) as a source."""
         self.name, self.query, self.path = name, query, path
 
     def fetch(self, t, **kw) -> Observation:
+        """The tool's file read at the step's time; always fresh (age 0)."""
         return Observation(self.query(timestamp=t, **kw), str(t), f"csv:{self.path or self.name}", 0.0)
 
 
@@ -87,9 +102,11 @@ class Recorded:
     live = True
 
     def __init__(self, name: str, entry: dict):
+        """Hold what the live source returned at one logged step."""
         self.name, self.entry = name, entry
 
     def fetch(self, t, **kw) -> Observation:
+        """The logged answer as an Observation again (alarm cell keys back to ints)."""
         e = self.entry
         value = e.get("value") or {}
         if self.name == "alarm_fault":               # JSON keys are strings; cells are ints
@@ -99,6 +116,7 @@ class Recorded:
 
 
 class SourcesError(ValueError):
+    """A sources file is not valid; the message lists the problems."""
     pass
 
 

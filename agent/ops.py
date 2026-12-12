@@ -100,6 +100,9 @@ class OpsConfig:
     quarantine_steps: int = _P["quarantine_steps"]
 
     def power_model(self) -> PowerModel:
+        """The energy model (agent/energy_model.PowerModel) these figures describe; with deep sleep switched
+        off, a deep sleep is priced as light.
+        """
         return PowerModel(p_idle_w=self.p_idle_w, load_slope_w=self.load_slope_w,
                           p_light_w=self.p_light_w,
                           p_deep_w=self.p_deep_w if self.deep_sleep else self.p_light_w,
@@ -167,6 +170,9 @@ class Shaped:
         return out
 
     def to_dict(self) -> dict:
+        """The shaped step as logged under ops.guidance: the SLEEP and WAKE lists, forced wakes, held cells
+        with their reasons, deferred wakes, depths and the expected sleep length.
+        """
         return {"sleep": self.sleep, "wake": self.wake,
                 "forced_wake": {str(k): v for k, v in self.forced_wake.items()},
                 "held": {str(k): v for k, v in self.held.items()},
@@ -219,10 +225,12 @@ class OpsLayer:
     step_budget: int | None = None
 
     def __post_init__(self) -> None:
+        """Build the energy model from the config once per run."""
         self.model = self.cfg.power_model()
 
     # ── helpers ──────────────────────────────────────────────────────────────
     def _site(self, cid: int) -> str:
+        """The site name of a cell ("gNB02"), from its sector key; the cell id when unknown."""
         return self.site_keys[cid].split("/")[0] if cid < len(self.site_keys) else str(cid)
 
     def _late_ahead(self, c: int, steps: int | None) -> bool:
@@ -236,6 +244,7 @@ class OpsLayer:
         return any((t - now) % 24 <= span for t in hours)
 
     def _sector(self, cid: int) -> str:
+        """The sector key of a cell ("gNB02/C1"); the cell id when unknown."""
         return self.site_keys[cid] if cid < len(self.site_keys) else str(cid)
 
     def _floor(self, sector: str | None) -> tuple[float, str]:
@@ -350,11 +359,13 @@ class OpsLayer:
         return max(1, math.ceil(self.cfg.max_sleep_share_per_step * n_cells))
 
     def _in_deep_window(self, ts: pd.Timestamp) -> bool:
+        """Whether the time falls in the deep-sleep window (it may wrap midnight)."""
         start, end = self.cfg.deep_sleep_window
         h = ts.hour + ts.minute / 60
         return start <= h < end if start <= end else (h >= start or h < end)
 
     def _lead(self, c: int) -> int:
+        """The steps a cell needs to come back on air: the deep warm-up for a deep sleeper, else 0."""
         return self.model.deep_wake_lead_steps if self.depth.get(c) == "deep" else 0
 
     def shape(self, cell_ids: list[int], raw_sleep: list[int], raw_wake: list[int],
@@ -375,6 +386,9 @@ class OpsLayer:
         held_rule: dict[int, str] = {}
 
         def hold(c: int, rule_id: str, why: str) -> None:
+            """Hold a sleep candidate back this step, with the rule id and the reason that are logged and
+            shown to the Planner.
+            """
             held[c], held_rule[c] = why, rule_id
 
         ok: list[int] = []
@@ -395,12 +409,16 @@ class OpsLayer:
         fc = self.forecast_cells
 
         def path(c: int) -> tuple[float, list[float]]:
+            """A cell's forecast: (ratio now, the next ratios), its own with $per_cell, else the network's."""
             return (fc[c][0], fc[c][1]) if fc and c in fc else (now_ratio, ratios)
 
         def sr(c: int) -> float:
+            """The surge ratio that ends a sleep of this cell: its own with $per_cell, else the network's."""
             return fc[c][4] if fc and c in fc else surge_ratio
 
         def end_of(c: int) -> int:
+            """The step at which a sleep of this cell started now is expected to end (the forecast's surge).
+            """
             return self._sleep_end(path(c)[1], path(c)[0], sr(c))
         self._ratio_cell = {c: path(c)[0] for c in cell_ids} if fc else {}
 

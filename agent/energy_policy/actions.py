@@ -26,6 +26,12 @@ sleeping cell); a second action for the same cell and lever; and a sleep outside
 has "levers"), a cell's lever actions are checked together: the option they leave it in must be one
 the capacity_levers rules allow (gr.lever_allowed), unless it only adds capacity; a cell asleep, or
 put to sleep or woken in the same reply, takes no lever action.
+
+Role in the harness: the guardrail between what an LLM says and what reaches the network (plan step 3).
+agent/replies.read_planner normalizes every Planner item into this form; AgentHarness builds the step's Menu
+from the context and screens the Planner's (or the Planner agent's) actions with it before Sim 1, so an action
+the policy does not allow is rejected in code with a rule id, whatever the model wrote. The same dicts then
+flow through the Validator, governance, the network apply, the log and the replay.
 """
 from __future__ import annotations
 

@@ -47,6 +47,13 @@ Files in RUN/governance/:
                   point; entries cut off the end are caught against iterations.jsonl, or against the last
                   hash kept elsewhere (verify prints it). Entries: config, operator events, approval requests
                   and decisions, one per step (applied, recommended, refused, hashes, trace id).
+
+Role in the harness: the last gate before the network, after the rules, the Validator and the ops layer have
+approved a step's actions. AgentHarness calls Governance.begin_step() (read the operator's new events), gate()
+(split the approved actions into applied, recommended and refused) and end_step() (the audit entry) once per
+step when a run has --governance; experiments/full_harness_vtzcycle builds it from the config. The dashboard
+writes operator events with operator_event() and reads state_of() for its approval panel. Without it every
+approved action is applied, as before plan step 9.
 """
 from __future__ import annotations
 
@@ -67,11 +74,15 @@ OPERATOR_KINDS = ("decision", "pin", "unpin", "pause", "resume", "safe_mode", "n
 
 
 class GovernanceError(ValueError):
+    """A governance config or operator event is not valid; the message lists the problems."""
     pass
 
 
 @dataclass(frozen=True)
 class GovernanceConfig:
+    """A checked governance config: the default autonomy level, the per-scope levels (first match wins), how
+    long a step waits for approval, the simulated operator (auto) and the blast-radius triggers.
+    """
     name: str = "autonomous"
     default: str = "autonomous"
     scopes: tuple = ()                       # ((scope, level), ...)
@@ -82,6 +93,7 @@ class GovernanceConfig:
     after_quarantine: bool = False
 
     def to_dict(self) -> dict:
+        """The config as logged in run_config.json and the audit log's first entry."""
         d = asdict(self)
         d["scopes"] = [{"scope": sc, "level": lv} for sc, lv in self.scopes]
         return d
@@ -134,6 +146,9 @@ def load_governance(path_or_dict) -> GovernanceConfig:
 # ── the audit log ────────────────────────────────────────────────────────────
 
 def _digest(entry: dict) -> str:
+    """The SHA-256 of an audit entry's canonical JSON (its fields without the hash itself): what the next
+    entry's prev must equal.
+    """
     body = {k: entry[k] for k in ("seq", "time", "kind", "actor", "data", "prev")}
     return hashlib.sha256(json.dumps(body, sort_keys=True, default=str, ensure_ascii=False).encode()).hexdigest()
 
@@ -142,12 +157,14 @@ class AuditLog:
     """Append-only, hash-chained JSONL (in memory when path is None)."""
 
     def __init__(self, path: Path | None):
+        """Open the chain; a resumed run reads the entries already on disk and continues after them."""
         self.path = path
         self.entries: list[dict] = []
         if path is not None and path.exists():        # a resumed run continues its chain
             self.entries = [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
 
     def append(self, kind: str, actor: str, data: dict) -> dict:
+        """Add one entry chained to the last one (prev = its hash), append it to audit.jsonl and return it."""
         prev = self.entries[-1]["hash"] if self.entries else "0" * 64
         e = {"seq": len(self.entries), "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
              "kind": kind, "actor": actor, "data": data, "prev": prev}
@@ -230,6 +247,7 @@ def state_of(run_dir: str | Path) -> dict:
 
 
 def _fold(st: dict, e: dict) -> None:
+    """Apply one operator event to the overrides in force (paused, safe mode, pinned sectors)."""
     k = e.get("kind")
     if k == "pause":
         st["paused"] = True
@@ -249,6 +267,9 @@ def _fold(st: dict, e: dict) -> None:
 
 @dataclass
 class GateResult:
+    """What gate() decided for one step: the actions to apply, the ones only recommended (not applied), the
+    ones refused with their rule id and reason, and info for the log (levels, approval outcome).
+    """
     apply: list[dict]
     recommended: list[dict] = field(default_factory=list)
     refused: list[tuple[dict, str, str]] = field(default_factory=list)    # (action, rule id, reason)
@@ -256,6 +277,9 @@ class GateResult:
 
 
 def _risky(a: dict) -> bool:
+    """True for an action that removes capacity (a sleep or a capacity cut): only these need approval or are
+    stopped by safe mode and pins.
+    """
     return a["action"] == "sleep" or (a["action"] == "set" and bool(a.get("reduce")))
 
 
@@ -263,6 +287,9 @@ class Governance:
     """One run's governance: the config, the operator's events, approvals and the audit log."""
 
     def __init__(self, cfg: GovernanceConfig, run_dir: str | Path | None = None, poll_s: float = 0.2):
+        """Set up one run's governance: open the audit log under RUN/governance/, clear a stale pending
+        request, and log the config as the chain's first entry.
+        """
         self.cfg = cfg
         self.dir = Path(run_dir) / "governance" if run_dir is not None else None
         self.audit = AuditLog(self.dir / "audit.jsonl" if self.dir else None)
@@ -279,6 +306,7 @@ class Governance:
 
     # levels
     def level(self, sector: str | None) -> str:
+        """The autonomy level of a sector: the first scope that names it, else the default."""
         from agent.intent import sectors_of
         for sc, lv in self.cfg.scopes:
             if sc == "all" or (sector is not None and sector in sectors_of(sc, [sector])):
@@ -287,6 +315,9 @@ class Governance:
 
     # the operator's events
     def _read_operator(self) -> list[dict]:
+        """Read the operator events appended since the last read: decisions are kept by request id, the rest
+        change the overrides; each is copied into the audit log.
+        """
         if self.dir is None:
             return []
         p = self.dir / "operator.jsonl"
@@ -305,12 +336,18 @@ class Governance:
         return new
 
     def begin_step(self, step: int, ops=None) -> None:
+        """Start of a step: take in the operator's new events and remember the cells the ops layer has
+        quarantined (for the after_quarantine trigger).
+        """
         self._read_operator()
         if ops is not None:
             self._quarantined |= set(getattr(ops, "quarantine", {}) or {})
 
     # approvals
     def _await(self, req: dict) -> dict | None:
+        """Wait for the operator's decision on a request: at once from approval.auto, else by writing
+        pending.json and polling operator.jsonl until wait_s runs out. None means no decision.
+        """
         if self.cfg.auto:
             e = {"kind": "decision", "request": req["id"], "decision": self.cfg.auto, "user": "auto",
                  "role": "simulated", "reason": "approval.auto in the governance config"}
@@ -421,6 +458,7 @@ class Governance:
     def end_step(self, row: dict) -> None:
         """The step's audit entry: what was applied, recommended and refused, and the hashes it ran under."""
         def brief(acts):
+            """Actions reduced to action, cell and lever state for the audit entry."""
             return [{k: a.get(k) for k in ("action", "cell_id", "lever", "state") if a.get(k) is not None}
                     for a in acts]
         self.audit.append("step", "harness", {
@@ -435,6 +473,7 @@ class Governance:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI: check a config, verify a run's audit chain (exit 1 when broken), or show its last entries."""
     ap = argparse.ArgumentParser(prog="python -m agent.governance", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check").add_argument("file")

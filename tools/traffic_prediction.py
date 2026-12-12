@@ -137,6 +137,10 @@ class CellForecaster:
 
     def __init__(self, band: float = 0.2, tol: float = 0.25, window: int = 8,
                  profile: dict | None = None) -> None:
+        """Load the forecast profile (FORECAST_PROFILE, else the active traffic profile) and start with no
+        tracking history. band: the p10-p90 spread; tol: the error above which it is not confident; window:
+        the steps the error is judged over.
+        """
         from tools.traffic_profile import active_name, load
         name = os.getenv("FORECAST_PROFILE", "").strip() or active_name()
         self.profile = profile or load(name)
@@ -145,6 +149,9 @@ class CellForecaster:
         self.errors: list[float] = []                 # |log measured change - log forecast change|
 
     def _ratio(self, ts: pd.Timestamp, cell: int | None = None) -> tuple[str, float]:
+        """The phase name and user ratio the profile gives at this time, for the network or, with a cell, for
+        that cell's own (local) schedule.
+        """
         from tools.traffic_profile import cell_phases
         phases = self.profile["phases"] if cell is None else cell_phases(self.profile, cell)
         hour = ts.hour
@@ -173,6 +180,9 @@ class CellForecaster:
 
     @property
     def confident(self) -> bool:
+        """True while the recent tracking error is within tol; the ops layer trusts only a confident forecast
+        with a deep sleep.
+        """
         return self.error <= self.tol
 
     def query(self, timestamp, cells: list[int], horizon: int = 3, step_minutes: int = 15,

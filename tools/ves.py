@@ -26,6 +26,11 @@ The FM stand-in (tests, the live oCUDU run):
     python -m tools.ves raise --spool F --cell S1/N1/C2 --condition "RU temperature high" --severity MAJOR
     python -m tools.ves clear --spool F --cell S1/N1/C2 --condition "RU temperature high"
     python -m tools.ves show --spool F
+
+Role in the harness: the first live data source (plan step 10). tools/sources.build() makes a VesAlarms for
+alarm_fault when the sources file says adapter: ves; agent/context.assemble fetches it each step in place of
+faults.csv. The CLI is the fault-management stand-in used by the tests and the live oCUDU day to raise, clear
+and heartbeat alarms.
 """
 from __future__ import annotations
 
@@ -45,6 +50,7 @@ LISTENER = "7.2.1"
 
 
 def _iso(epoch_s: float) -> str:
+    """Epoch seconds as an ISO time in UTC, to the second."""
     return datetime.fromtimestamp(epoch_s, timezone.utc).isoformat(timespec="seconds")
 
 
@@ -68,6 +74,7 @@ def event(domain: str, source: str = "fm-standin", *, condition: str = "", sever
 
 
 def append(spool: str | Path, ev: dict) -> None:
+    """Append one event to the spool file, as a VES collector would forward it."""
     p = Path(spool)
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("a") as f:
@@ -75,6 +82,9 @@ def append(spool: str | Path, ev: dict) -> None:
 
 
 def sector_of(name: str) -> str:
+    """The sector an alarm target names: "S1/N1/C2" and "S1/C2" are both "S1/C2"; a bare site name is returned
+    as it is.
+    """
     parts = [x for x in str(name).split("/") if x]
     return f"{parts[0]}/{parts[2]}" if len(parts) == 3 else "/".join(parts)
 
@@ -84,6 +94,8 @@ class VesAlarms:
     name, live = "alarm_fault", True
 
     def __init__(self, spool: str | Path, clock=time.time):
+        """Start reading the spool from its beginning; clock gives "now" for the age (a test passes its own).
+        """
         self.spool, self.clock = Path(spool), clock
         self.offset = 0
         self.alarms: dict[tuple, dict] = {}        # (source, condition, interface) -> the raising event's fields
@@ -91,6 +103,10 @@ class VesAlarms:
         self.bad_lines = 0
 
     def _read(self) -> None:
+        """Read the complete lines added since the last fetch: update the newest event time, raise or clear
+        (severity NORMAL) alarms, count lines that are not VES events. A shorter file means it was rotated:
+        read it again from the start.
+        """
         size = self.spool.stat().st_size
         if size < self.offset:                     # the collector rotated the file: read it again
             self.offset, self.alarms = 0, {}
@@ -123,6 +139,9 @@ class VesAlarms:
                                     "since": _iso(t)}
 
     def fetch(self, t=None, names: dict[int, str] | None = None, **kw) -> Observation:
+        """The active alarms per cell for the harness (the most severe per cell, a site alarm on all its
+        sectors), with the feed's age; ok False when the spool is missing or unreadable.
+        """
         src = f"ves:{self.spool}"
         if not self.spool.exists():
             return Observation({}, None, src, None, False, f"no spool file {self.spool}")
@@ -149,6 +168,7 @@ class VesAlarms:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI of the FM stand-in: raise or clear an alarm, write heartbeats, or show what the adapter reads."""
     ap = argparse.ArgumentParser(prog="python -m tools.ves", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("raise", "clear"):

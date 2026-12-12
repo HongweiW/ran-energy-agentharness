@@ -17,6 +17,12 @@ the quantities its changes move. Two functions conflict on a sector when they ch
 (direct) or move the same quantity (indirect, e.g. load-balancing's cell offsets and energy saving's sleeps both
 move the sector's load). A function takes a lock before a change and does not change a sector another
 conflicting function holds.
+
+Role in the harness: the layer above the per-cluster loops when the network is too big for one loop.
+experiments/scale_day.py builds a LockTable and calls budgets() before every step; each cluster's DayLoop then
+reads its budget through OpsLayer.step_budget (held sleeps logged as coord.budget) and its locks through
+AgentHarness.coord_locks (refused sleeps and cuts logged as coord.locked). Without it, clusters would each
+spend the whole network cap and the energy loop would fight load-balancing over the same sectors.
 """
 from __future__ import annotations
 
@@ -25,11 +31,17 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class RApp:
+    """An automation function as the coordinator sees it: its name, the parameters it changes and the
+    quantities those changes move (the O-RAN conflict-mitigation declaration).
+    """
     name: str
     changes: frozenset[str]          # the parameters it changes
     moves: frozenset[str]            # the quantities its changes move
 
     def conflicts(self, other: "RApp") -> bool:
+        """True when the two functions change a common parameter (direct conflict) or move a common quantity
+        (indirect conflict); a function never conflicts with itself.
+        """
         return self.name != other.name and bool(self.changes & other.changes or self.moves & other.moves)
 
 
@@ -42,6 +54,9 @@ MRO = RApp("mobility-robustness", frozenset({"handover_offset", "time_to_trigger
 
 @dataclass
 class Lock:
+    """One function's hold on one sector, from step `since` to step `until` (None: until released). The reason
+    is shown in the coordination log record.
+    """
     sector: str
     owner: RApp
     since: int
@@ -74,6 +89,9 @@ class LockTable:
         return True
 
     def release(self, sector: str, rapp: RApp) -> None:
+        """Drop rapp's lock on the sector (the energy loop calls it when it wakes the sector's cell). No-op
+        when there is none.
+        """
         self.locks.pop((sector, rapp.name), None)
 
     def expire(self, step: int) -> None:

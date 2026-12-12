@@ -11,6 +11,10 @@ The file keeps each token's SHA-256, never the token. Roles:
 
 Without --auth, a server on a loopback address treats every caller as the local operator (the demo laptop,
 as before), and a server on any other address is read-only: its POSTs are refused.
+
+Role in the harness: the people side of governance on the dashboard. dashboard/server.py builds one Auth at
+start and asks who() on every /api/ request; the user and role it returns are what agent/governance.py writes
+into the operator log and the audit chain with each approval or override.
 """
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ ROLES = ("viewer", "operator")
 
 
 def _sha(token: str) -> str:
+    """The SHA-256 hex of a token: what the token file keeps instead of the token."""
     return hashlib.sha256(token.encode()).hexdigest()
 
 
@@ -35,6 +40,9 @@ class Auth:
     """Who a request is: (user, role), or None."""
 
     def __init__(self, path: str | Path | None, host: str = "127.0.0.1"):
+        """Load the token file (None: no sign-in) and check every user's role and hash; note whether the
+        server listens on a loopback address, which decides who an unsigned caller is.
+        """
         self.path = Path(path) if path else None
         self.users: list[dict] = []
         if self.path is not None:
@@ -49,9 +57,15 @@ class Auth:
 
     @property
     def mode(self) -> str:
+        """How callers are identified: tokens, local (loopback without a file: every caller is the operator)
+        or read-only (no file on another address).
+        """
         return "tokens" if self.path is not None else ("local" if self.loopback else "read-only")
 
     def who(self, header: str | None) -> tuple[str, str] | None:
+        """(user, role) for a request's Authorization header, or None when a token is needed and missing or
+        unknown. Hashes are compared in constant time.
+        """
         if self.path is None:
             return ("local", "operator") if self.loopback else ("anonymous", "viewer")
         token = (header or "").removeprefix("Bearer ").strip()
@@ -79,6 +93,7 @@ def add(path: str | Path, name: str, role: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI: add a user (prints the new token once) or list the users and roles of a token file."""
     ap = argparse.ArgumentParser(prog="python -m dashboard.auth")
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("add")

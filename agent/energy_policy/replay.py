@@ -30,6 +30,12 @@ started is in run_config.json (`memory`).
 Must run with the run's environment (data folder, traffic profile, backend)
 set before the tools are imported; __main__ does that by starting this in a
 child process (env_for_run).
+
+Role in the harness: the proof that a policy change, or a refactor, does what it claims before it runs on a
+network. __main__.py's `replay` prints format_report() for a run; shadow.py turns the per-step capture into
+the replay report that `check` and eval/gate.py require; the A/B matrix of experiments/ops_ab.py is the
+closed- loop check that comes after it. It rebuilds each step through the same agent/context.assemble the live
+loop uses, so it cannot drift from the code.
 """
 from __future__ import annotations
 
@@ -70,6 +76,9 @@ def recorded_policy(cfg: dict, project_root: Path):
 
 
 def recorded_ops(cfg: dict):
+    """The OpsConfig a run used, from its run_config.json (None when it ran without the ops layer). Unknown
+    fields are dropped and the deep-sleep window becomes a tuple again, as OpsConfig expects.
+    """
     from agent.ops import OpsConfig
     d = cfg.get("ops")
     if not d:
@@ -82,6 +91,9 @@ def recorded_ops(cfg: dict):
 
 
 def _logged(tb: dict, key: str) -> Any:
+    """One logged guidance field in the form the replay compares: cell ids sorted, or (cell, option) pairs for
+    the lever plan; other values as logged.
+    """
     v = tb.get(key)
     if key in ("lever_plan", "lever_reduced") and isinstance(v, dict):
         return sorted((int(k), o) for k, o in v.items())      # cell and option
@@ -233,6 +245,9 @@ def replay(run_dir: str | Path, policy=None, ops: Any = "recorded", spec=None, v
 
 
 def format_report(rep: dict) -> str:
+    """The replay of one run as the CLI prints it: what was compared, whether every step matches, the
+    cell-steps per field logged against replayed, and the first differing steps as examples.
+    """
     lines = [f"{rep['run']}: {rep['compared']} of {rep['steps']} steps compared"
              + (f" ({rep['not_comparable']} not comparable: certified datasets or no measurement)"
                 if rep["not_comparable"] else ""),

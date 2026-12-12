@@ -26,6 +26,12 @@ text where the endpoint refuses. Either way the answer is then read from the tex
 without it the reader is the tolerant one it always was.
 
 Both Planner forms are read by read_planner(), into the action form of agent/energy_policy/actions.py.
+
+Role in the harness: the contract between the prompts and the code (plan step 3). agent/llm_call.call looks up
+REPLIES[id] to ask the endpoint for that shape; agent/planner.py, agent/validator.py, the Planner agent,
+discovery and the sub-agents read their answers with the readers here; eval/gate.py checks that every prompt
+names a reply that exists. A reply that does not parse is "unreadable" and the step fails closed
+(agent/safety.py).
 """
 from __future__ import annotations
 
@@ -41,6 +47,9 @@ from agent.planner_agent import TOOLS as AGENT_TOOLS, is_agent_reply
 
 @dataclass(frozen=True)
 class Reply:
+    """One kind of LLM answer: its id (named in the prompt's header), the JSON Schema an endpoint is asked to
+    enforce, and the find_json filter that recognises it in free text.
+    """
     id: str
     schema: dict
     accept: Callable[[Any], bool]       # find_json filter: is this value an answer of this kind?
@@ -54,6 +63,8 @@ class Reply:
 
 
 def _obj(props: dict, required: list[str] | None = None) -> dict:
+    """A JSON Schema object with these properties, all required by default and no others (OpenAI strict mode).
+    """
     return {"type": "object", "properties": props, "required": required or list(props),
             "additionalProperties": False}
 
@@ -66,6 +77,7 @@ _SET = {"type": "string", "enum": ["sleep", "wake", "set"]}
 
 
 def _is_lever_reply(v: Any) -> bool:
+    """A lever-form Planner answer: {"actions": [objects]}."""
     return isinstance(v, dict) and isinstance(v.get("actions"), list) and all(isinstance(a, dict) for a in v["actions"])
 
 
@@ -82,6 +94,7 @@ def is_selection(v: Any) -> bool:
 
 
 def is_draft(v: Any) -> bool:
+    """A catalog-draft answer: an object with a description or column meanings."""
     return isinstance(v, dict) and ("description" in v or "columns" in v)
 
 

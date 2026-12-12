@@ -245,6 +245,7 @@ class MockSimulation:
         )
 
     def finish(self) -> None:
+        """No-op apart from the SDK-style log line."""
         log.info("Simulation %s finished.", self._id)
 
     # ── Control ───────────────────────────────────────────────────────────────
@@ -372,6 +373,7 @@ class MockSimulation:
         local = {_N1_NAMES[i]: m for i, m in self._mult.items()}
 
         def row(cell: str, mean: float) -> dict:
+            """One UE report row for a cell around its mean throughput, with the calibrated noise."""
             noise = self._rng.gauss(0, mean * noise_frac) if noise_frac else 0.0
             return {"DRB.UEThpDl": max(0.1, mean + noise), "Viavi.Cell.Name": cell}
 

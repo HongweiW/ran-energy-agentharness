@@ -5,6 +5,10 @@ directly, and the full loop runs on the mock RSG with the tuner's stand-ins.
 
 Run from the project root:
     python -m pytest tests/test_ops.py
+
+Role in the harness: the regression tests of plan step 1 (the ops layer between the rules and the network).
+Each holds one operating rule a commercial network needs: no ping-pong, wakes before the surge, rollback of a
+sleep that breaches, and a log that is unchanged when the layer is off.
 """
 from __future__ import annotations
 
@@ -34,10 +38,12 @@ def _kpis(n_sites=4, asleep=(), n12=None, qos=None):
 
 
 def _layer(**cfg):
+    """An OpsLayer with the default config, fields replaced by keyword, at a 5 Mbit/s intent."""
     return OpsLayer(replace(OpsConfig(), **cfg), intent_mbps=5.0)
 
 
 def _shape(ops, step, ts, raw_sleep, sleeping=(), raw_wake=(), surge_step=None, kpis=None):
+    """Run one step of the layer: begin_step with these KPIs, then shape the raw sleeps and wakes."""
     kpis = kpis or _kpis(asleep=sleeping)
     ops.begin_step(step, ts, kpis, list(sleeping))
     cells = list(range(len(kpis["per_site"])))
@@ -48,6 +54,7 @@ def _shape(ops, step, ts, raw_sleep, sleeping=(), raw_wake=(), surge_step=None, 
 # ── energy model ──────────────────────────────────────────────────────────────
 
 def test_depth_follows_the_expected_sleep():
+    """Deep sleep only when the expected sleep pays back its warm-up; the saving counts the warm-up cost."""
     m = PowerModel()
     assert choose_depth(m, 1)[0] == "light"       # no room for the deep warm-up
     assert choose_depth(m, 32)[0] == "deep"       # a night asleep
@@ -57,6 +64,7 @@ def test_depth_follows_the_expected_sleep():
 
 
 def test_episode_energy_scores_old_runs_as_light_sleep():
+    """A run logged before sleep depths existed is scored as light sleep, minus the switching cost."""
     rows = [{"timestamp": "2026-01-01 01:00", "post_kpis": {"sleeping_cells": 4},
              "approved_actions": [{"action": "sleep", "cell_id": c} for c in range(4)]}]
     e = episode_energy(rows)
@@ -67,6 +75,9 @@ def test_episode_energy_scores_old_runs_as_light_sleep():
 # ── 1. change control ─────────────────────────────────────────────────────────
 
 def test_hysteresis_rate_limit_and_one_change_per_site():
+    """A candidate waits one step (hysteresis); then the rate limit and one change per site pick the coldest,
+    and the held cells say why.
+    """
     ops = _layer()
     first = _shape(ops, 1, NIGHT, range(8))
     assert first.sleep == [] and all("hysteresis" in r for r in first.held.values())
@@ -77,6 +88,7 @@ def test_hysteresis_rate_limit_and_one_change_per_site():
 
 
 def test_dwell_holds_a_sleep_right_after_a_wake():
+    """A cell woken is not put back to sleep until its dwell is over."""
     ops = _layer(sleep_entry_steps=1)
     _shape(ops, 1, NIGHT, [])
     ops.end_step([{"action": "wake", "cell_id": 3}], _kpis(), 0.1)
@@ -100,6 +112,7 @@ def test_wake_ramp_before_a_surge_respects_the_cap_and_warm_up():
 
 
 def test_sleeps_are_held_during_the_ramp_and_before_a_near_surge():
+    """No new sleep when the surge comes before the dwell would end."""
     ops = _layer(sleep_entry_steps=1)
     s = _shape(ops, 1, pd.Timestamp("2026-01-01 07:15"), [5])   # surge in 3 steps < 4-step dwell
     assert s.sleep == [] and "dwell" in s.held[5]
@@ -108,6 +121,9 @@ def test_sleeps_are_held_during_the_ramp_and_before_a_near_surge():
 # ── 2. sleep depth and the deep warm-up ───────────────────────────────────────
 
 def test_deep_wake_takes_its_warm_up():
+    """A deep sleeper's wake starts a warm-up and is counted late if not ready; on the next step the harness
+    forces the wake through.
+    """
     ops = _layer(sleep_entry_steps=1)
     s = _shape(ops, 1, NIGHT, [0])
     assert s.depth == {0: "deep"}
@@ -124,6 +140,7 @@ def test_deep_wake_takes_its_warm_up():
 
 
 def test_planner_wake_is_held_in_the_dwell_but_harness_wakes_are_not():
+    """The Planner's own wake waits out the dwell (no ping-pong); a wake the harness needs is never held."""
     ops = _layer(sleep_entry_steps=1, deep_sleep=False)
     _shape(ops, 1, NIGHT, [2])
     ops.end_step([{"action": "sleep", "cell_id": 2}], _kpis(asleep=[2]), 0.1)
@@ -136,6 +153,9 @@ def test_planner_wake_is_held_in_the_dwell_but_harness_wakes_are_not():
 # ── 3. verification and rollback ──────────────────────────────────────────────
 
 def test_breaching_sector_is_rolled_back_and_quarantined():
+    """A sleep that overloads the coverage cell is rolled back, and the cell is quarantined from sleeping
+    again.
+    """
     ops = _layer(sleep_entry_steps=1)
     ops.depth = {1: "light"}
     s = _shape(ops, 1, NIGHT, [1, 3], sleeping=[1], kpis=_kpis(asleep=[1], n12={1: 93.0}))
@@ -145,12 +165,16 @@ def test_breaching_sector_is_rolled_back_and_quarantined():
 
 
 def test_low_sector_throughput_is_a_breach_too():
+    """A sector's users below intent count as a breach and wake its sleeping cell."""
     ops = _layer()
     s = _shape(ops, 1, NIGHT, [], sleeping=[4], kpis=_kpis(asleep=[4], qos={4: 3.1}))
     assert "3.10 Mbps < 5.00" in s.forced_wake[4]
 
 
 def test_precheck_rejects_a_sleep_the_twin_predicts_breaches():
+    """Sim 1's prediction is checked per sector before Sim 2: a sleep predicted to breach is refused, the
+    others and wakes go.
+    """
     ops = _layer()
     _shape(ops, 1, NIGHT, [])
     proposed = [{"action": "sleep", "cell_id": 0}, {"action": "sleep", "cell_id": 5},
@@ -161,6 +185,7 @@ def test_precheck_rejects_a_sleep_the_twin_predicts_breaches():
 
 
 def test_load_ops_rejects_unknown_fields(tmp_path):
+    """An ops file with an unknown field is refused; the commercial file is the default config."""
     p = tmp_path / "x.yaml"
     p.write_text("max_sleeps_per_step: 3\n")
     with pytest.raises(ValueError):
@@ -173,12 +198,16 @@ def test_load_ops_rejects_unknown_fields(tmp_path):
 
 @pytest.fixture
 def mock_scenario(monkeypatch):
+    """The mock scenario, as a run with USE_MOCK_RSG=1 connects it."""
     monkeypatch.setenv("USE_MOCK_RSG", "1")
     from experiments.common import connect_scenario
     return connect_scenario("")
 
 
 def test_day_on_the_mock_keeps_the_change_rules(mock_scenario):
+    """A full mock day keeps the rate limit, has no ping-pong, wakes every deep cell before the surges and
+    saves energy.
+    """
     from experiments.full_harness_vtzcycle import run
     from experiments.ops_report import score
     from experiments.tune_policy import FallbackPlanner, RuleValidator
@@ -194,6 +223,7 @@ def test_day_on_the_mock_keeps_the_change_rules(mock_scenario):
 
 
 def test_without_ops_the_log_is_unchanged(mock_scenario):
+    """Without --ops the log carries no ops record, as before the layer."""
     from experiments.full_harness_vtzcycle import run
     from experiments.tune_policy import FallbackPlanner, RuleValidator
 
@@ -204,6 +234,7 @@ def test_without_ops_the_log_is_unchanged(mock_scenario):
 # ── regressions found in the A/B study ────────────────────────────────────────
 
 def test_deep_sleep_only_in_its_window():
+    """Deep sleep only in its night window; a deep sleeper still asleep after it drops back to light."""
     ops = _layer(sleep_entry_steps=1)
     noon = pd.Timestamp("2026-01-01 13:00")      # Afternoon, 5 h to the evening surge
     assert _shape(ops, 1, noon, [0]).depth == {0: "light"}
@@ -229,6 +260,7 @@ def test_slow_rise_wakes_against_the_load_at_sleep(monkeypatch):
 
 
 def test_ramp_with_every_sleeper_forced_does_not_fail():
+    """A wake ramp where every sleeper is already forced awake plans no extra wakes and does not fail."""
     ops = _layer()
     ops.depth = {0: "light", 1: "light"}
     s = _shape(ops, 1, pd.Timestamp("2026-01-01 07:30"), [], sleeping=[0, 1], raw_wake=[0, 1],

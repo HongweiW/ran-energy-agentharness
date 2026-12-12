@@ -21,6 +21,11 @@ fire (agent/energy_policy/rules.py).
 
 A say is text with {expr} or {expr:format} fields (Python format specs),
 rendered with the same names: "N1_PRB < {prb_gate:.0f}%".
+
+Role in the harness: the reason the policy can live in YAML without becoming code. spec.py compiles every
+condition and say of rules.yaml here when the policy loads, so a bad rule is refused before a run starts;
+rules.py evaluates them each step against the step's State (state.py), and the rendered says become the
+reasons the Planner, the Validator and the NOC read.
 """
 from __future__ import annotations
 
@@ -59,6 +64,7 @@ class Expr:
     derived: frozenset[str]
 
     def eval(self, env: "Env") -> Any:
+        """The condition's value with the names resolved through env (may raise Unavailable)."""
         return _eval(self.tree, env)
 
 
@@ -85,7 +91,11 @@ def compile_expr(text: str) -> Expr:
 
 
 def _check(node: ast.AST, text: str, inputs: set, params: set, derived: set) -> None:
+    """Walk a parsed condition and refuse any node outside the whitelist (ExprError), collecting the inputs,
+    parameters and derived names it reads into the three sets.
+    """
     def bad(what: str):
+        """Refuse the condition, naming what is not allowed."""
         raise ExprError(f"{text!r}: {what} is not allowed")
 
     if isinstance(node, ast.BoolOp):
@@ -129,6 +139,9 @@ def _check(node: ast.AST, text: str, inputs: set, params: set, derived: set) -> 
 
 
 def _eval(node: ast.AST, env: Env) -> Any:
+    """Evaluate a whitelisted node against env, with Python's semantics: and/or short-circuit and return the
+    deciding operand, chained comparisons stop at the first false one.
+    """
     if isinstance(node, ast.BoolOp):
         if isinstance(node.op, ast.And):
             out: Any = True
@@ -185,6 +198,7 @@ class Say:
     exprs: tuple
 
     def render(self, env: Env) -> str:
+        """The say's text with each field evaluated and formatted (may raise Unavailable)."""
         out = []
         for p in self.parts:
             if isinstance(p, str):

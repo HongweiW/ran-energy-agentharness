@@ -140,6 +140,12 @@ class DayLoop:
                  ops=None, safety: SafetyConfig | None = None, planner_prompt: str | None = None,
                  agents: frozenset[str] | set[str] = frozenset(), intents=None, governance=None, sources=None,
                  memory=None) -> None:
+        """Build the loop for one network: the simulator functions over the scenario (replaying a resumed
+        run's actions), the AgentHarness with the run's policy, ops, safety, agents, intents, governance, live
+        sources and memory record, the oCUDU twin's calibration from memory, the day's virtual midnight, and
+        the trace attributes every exported step carries. An intent file's network floor replaces
+        operator_intent.
+        """
         if intents is not None and intents.network_mbps() is not None:
             operator_intent = f"{intents.network_mbps():g} Mbps"
         # llm / validator_llm let the policy tuner pass stand-ins instead of endpoints
@@ -301,6 +307,7 @@ SUBAGENTS = frozenset({"explainer", "investigator"})
 
 
 def _sources(cfg):
+    """The live data-source adapters for a checked sources config (None without one)."""
     if not cfg:
         return None
     from tools.sources import build
@@ -319,6 +326,7 @@ def load_sources_file(path: str | None):
 
 
 def _governance(cfg, run_dir):
+    """The run's Governance from a checked config, writing under run_dir (None without one)."""
     if cfg is None:
         return None
     from agent.governance import Governance

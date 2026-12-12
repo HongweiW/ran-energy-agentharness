@@ -2,6 +2,10 @@
 Plan step 4: users, uplink, services and terminals as decision inputs, the
 user-aware rule group (off by default), the explicit peak-price gate, and the
 backends that report the new KPIs.
+
+Role in the harness: the regression tests of plan step 4. They hold that the user-aware rules change nothing
+unless switched on, that a missing measurement is said, not read as zero, and that a sleep never moves calls,
+priority or URLLC users when the group is on.
 """
 from __future__ import annotations
 
@@ -52,6 +56,7 @@ QUIET = {"voice_ues": 0, "priority_ues": 0, "urllc_ues": 0, "n1_only_share": 0.0
 # ── the switch and the group ─────────────────────────────────────────────────
 
 def test_the_group_is_off_by_default_and_its_rules_are_then_not_evaluated():
+    """Off by default, the group's rules are not even evaluated: the candidates are as before."""
     assert not OFF["user_aware"] and ON["user_aware"]
     assert set(GROUP) >= {"cs.ues", "cs.ul_prb", "cs.pair_dl", "blk.voice", "blk.urllc", "wake.pair_ues"}
     assert not {r.id for r in SPEC.active(OFF).enter} & set(GROUP)
@@ -61,6 +66,9 @@ def test_the_group_is_off_by_default_and_its_rules_are_then_not_evaluated():
 
 
 def test_switched_on_the_rules_hold_cells_out_block_and_wake():
+    """Switched on, too many users or uplink hold a cell out, a call or a URLLC slice blocks it, and a
+    sleeping cell wakes when its coverage cell's users pass the exit limit (with hysteresis).
+    """
     svc = {c: dict(QUIET) for c in range(4)}
     svc[1]["voice_ues"] = 1
     svc[2]["urllc_ues"] = 3
@@ -79,6 +87,7 @@ def test_switched_on_the_rules_hold_cells_out_block_and_wake():
 
 
 def test_service_counts_are_capped_at_the_cells_users():
+    """A cell cannot have more calls than users: service counts are capped by the users measured."""
     svc = {c: dict(QUIET) for c in range(4)}
     svc[0]["voice_ues"] = 3
     st = _state({0: {"n1_ues": 1.2}}, svc)
@@ -88,6 +97,9 @@ def test_service_counts_are_capped_at_the_cells_users():
 
 
 def test_an_input_the_backend_does_not_measure_is_skipped_logged_and_said():
+    """A rule whose input the backend does not measure is skipped, logged and named in the guidance; it does
+    not hold the cell out. A tool switched off is not "skipped".
+    """
     st = build_state(SPEC, cell_ids=[0, 1], utilization={0: 5.0, 1: 5.0}, sleeping=[], n12_prb={0: 5.0, 1: 5.0},
                      enabled_tools=frozenset({"energy_pricing"}), tool_data={}, role_blocked=None,
                      throughput_mbps=8.0, intent_mbps=5.0, kpi_cells={0: {}, 1: {}},
@@ -102,6 +114,7 @@ def test_an_input_the_backend_does_not_measure_is_skipped_logged_and_said():
 
 
 def test_the_peak_price_gate_is_an_explicit_switch_off_by_default():
+    """The PRB gate widens at peak prices only with $widen_gate_at_peak, which is off by default."""
     st = _state({c: {"n1_prb": 18.0} for c in range(4)}, peak=True)
     assert evaluate(SPEC, st, OFF).values["prb_gate"] == 12.0
     assert evaluate(SPEC, st, OFF).candidates == []
@@ -111,6 +124,7 @@ def test_the_peak_price_gate_is_an_explicit_switch_off_by_default():
 
 
 def test_a_group_must_name_a_switch_and_cannot_hold_a_safety_rule(tmp_path):
+    """A fixed safety rule cannot be put in a group, and a group must name a true/false parameter."""
     import shutil
     folder = tmp_path / "energy"
     shutil.copytree(ROOT / "policies" / "energy", folder)
@@ -126,11 +140,13 @@ def test_a_group_must_name_a_switch_and_cannot_hold_a_safety_rule(tmp_path):
 
 
 def test_the_policy_file_switches_the_group_on():
+    """policies/user_aware.yaml turns the group on and leaves the peak gate off."""
     p = load_policy(ROOT / "policies" / "user_aware.yaml")
     assert p.user_aware and not p.widen_gate_at_peak and p.ue_sleep_max == 6.0
 
 
 def test_default_runs_read_no_service_mix_and_show_no_new_rule():
+    """A default run reads no service mix and its guidance shows no new rule; switched on, both appear."""
     kw = dict(timestamp=pd.Timestamp("2024-01-01 03:00"), cell_ids=list(range(4)),
               current_utilization={c: 5.0 for c in range(4)}, enabled_tools=ALL_TOOLS, sleeping_cell_ids=[],
               current_throughput_mbps=8.0, intent_mbps=5.0,
@@ -144,6 +160,9 @@ def test_default_runs_read_no_service_mix_and_show_no_new_rule():
 # ── the service mix ──────────────────────────────────────────────────────────
 
 def test_the_service_mix_is_reproducible_and_carries_one_feature_per_low_cell():
+    """The generated service mix is reproducible and puts one feature on each of cells 0-5 (so the 6-cell
+    oCUDU copy has them).
+    """
     a, b = generate(21, 42), generate(21, 42)
     assert a.equals(b) and len(a) == 21 * 96
     at = lambda h, c: a[(a.timestamp == pd.Timestamp("2024-01-01") + pd.Timedelta(hours=h)) & (a.cell_id == c)].iloc[0]  # noqa: E731
@@ -153,6 +172,7 @@ def test_the_service_mix_is_reproducible_and_carries_one_feature_per_low_cell():
 
 
 def test_the_tool_reads_the_row_at_the_time_of_day(tmp_path):
+    """The tool reads the row for the time of day, whatever the date; a missing file gives nothing."""
     from tools.service_mix import query
     path = tmp_path / "service_mix.csv"
     generate(6, 42).to_csv(path, index=False)
@@ -164,6 +184,7 @@ def test_the_tool_reads_the_row_at_the_time_of_day(tmp_path):
 # ── the backends ─────────────────────────────────────────────────────────────
 
 def test_the_mock_reports_users_and_uplink_and_moves_a_sleeping_cells_users():
+    """The mock reports users and uplink per cell and moves a sleeping cell's users to its coverage cell."""
     logging.disable(logging.INFO)
     from mock_rsg.scenario import Scenario
     scn = Scenario("t")
@@ -180,6 +201,9 @@ def test_the_mock_reports_users_and_uplink_and_moves_a_sleeping_cells_users():
 
 
 def test_the_ocudu_twin_reports_the_users_the_traffic_model_moves():
+    """The oCUDU twin moves a sleeping cell's users to the coverage cell without losing any, and shows the
+    uplink-heavy sector.
+    """
     logging.disable(logging.INFO)
     from ocudu_rsg.scenario import TwinScenario, Scenario
     from ocudu_rsg.transport import FakeTransport
@@ -204,6 +228,7 @@ def test_the_ocudu_twin_reports_the_users_the_traffic_model_moves():
 
 
 def test_a_backend_without_the_columns_gives_no_new_kpis():
+    """A backend without user or uplink columns (VIAVI) gives the old KPIs only, not zeros."""
     ue = pd.DataFrame([{"DRB.UEThpDl": 6.0, "Viavi.Cell.Name": "A/N1/C1"}])
     cell = pd.DataFrame([{"Viavi.Cell.Name": "A/N1/C1", "RRU.PrbTotDl": 5.0, "Viavi.isEnergySaving": 0},
                          {"Viavi.Cell.Name": "A/N12/C1", "RRU.PrbTotDl": 9.0, "Viavi.isEnergySaving": 0}])
@@ -216,6 +241,9 @@ def test_a_backend_without_the_columns_gives_no_new_kpis():
 # ── scoring ──────────────────────────────────────────────────────────────────
 
 def test_user_metrics_count_the_users_and_the_protected_users_a_sleep_moves(tmp_path):
+    """The user metrics count the users each sleep moved, the sleeps that moved protected users, and the
+    5th-percentile throughput.
+    """
     path = tmp_path / "service_mix.csv"
     generate(6, 42).to_csv(path, index=False)
     per = lambda ues: {f"S{i}": {"n1_ues": u, "n1_sleeping": False} for i, u in enumerate(ues)}  # noqa: E731

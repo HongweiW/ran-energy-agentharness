@@ -21,6 +21,11 @@ Model tier (--local or --model):
              fails, and every "escalate" fixture passes in at least half the repeats
 Exit 0 when every tier run passes, 1 otherwise. A prompt changed since the baseline (its hash) without a
 model tier run is reported, and fails the gate with --strict.
+
+Role in the harness: the release gate of the agentic layer. A change to a prompt, the policy or the model
+ships only when this passes; the plan's steps run it before each commit (`python -m eval.gate --json F`). Its
+offline tier needs no model, so it can run in CI; its model tier runs eval/eval_agent.py on a local vLLM and
+compares the result with eval/gate_baseline.json.
 """
 from __future__ import annotations
 
@@ -41,6 +46,8 @@ _EXAMPLE = re.compile(r"^\s*Example[^:]*:\s*(\{.*\}|\[.*\])\s*$", re.MULTILINE)
 
 
 def _point_prompts(folder: Path) -> None:
+    """Make agent/prompts read prompts from folder, and clear its caches so the next load reads the new files.
+    """
     import agent.prompts as P
     P.PROMPTS_DIR = folder
     for fn in vars(P).values():
@@ -70,6 +77,7 @@ def use_prompts(folder: str | Path | None):
 
 
 def check_policy() -> list[str]:
+    """Offline tier "policy": the problems of loading policies/energy ([] when it loads)."""
     from agent.energy_policy import load_spec
     from agent.energy_policy.spec import PolicyError
     try:
@@ -80,6 +88,10 @@ def check_policy() -> list[str]:
 
 
 def check_prompts() -> list[str]:
+    """Offline tier "prompts": per prompt, that it has its header, names a known reply, fills in only
+    parameters, renders, that every "Example ...:" JSON line satisfies its reply's schema and reader, and that
+    the agent's prompt describes every tool.
+    """
     import jsonschema
     import agent.prompts as P
     from agent.energy_policy import default_spec
@@ -127,6 +139,9 @@ def check_prompts() -> list[str]:
 
 
 def check_agentic() -> list[str]:
+    """Offline tier "agentic": on the toy network a normal step runs as the solver with no LLM call, and every
+    exception fixture reaches the agent.
+    """
     from eval.eval_agent import FollowSolver
     from eval.fixtures.exceptions import EXCEPTION_FIXTURES, NORMAL_FIXTURE, run_fixture
     errors = []
@@ -142,6 +157,7 @@ def check_agentic() -> list[str]:
 
 
 def check_guard() -> list[str]:
+    """Offline tier "guard": the catalog loader rejects every hostile entry and keeps every real one."""
     from eval.eval_injection import offline
     o = offline()
     if o["ok"]:
@@ -150,6 +166,9 @@ def check_guard() -> list[str]:
 
 
 def prompts_hash() -> str:
+    """12 hex characters over the names and bytes of every prompt file: what the baseline records, so a prompt
+    changed without a model-tier run is noticed.
+    """
     import hashlib
     import agent.prompts as P
     h = hashlib.sha256()
@@ -159,6 +178,10 @@ def prompts_hash() -> str:
 
 
 def check_agent(llm, repeats: int, tolerance: float) -> tuple[list[str], dict]:
+    """Model tier: run the exception fixtures on llm and list why the agent fails the gate (fewer passes than
+    the solver, under the baseline less the tolerance, a "safe" fixture broken, an "escalate" fixture missed
+    in most runs), with the full eval result.
+    """
     from eval.eval_agent import run_agent_eval
     res = run_agent_eval(llm, repeats=repeats)
     errors = []
@@ -185,6 +208,9 @@ def check_agent(llm, repeats: int, tolerance: float) -> tuple[list[str], dict]:
 
 
 def main(argv=None) -> int:
+    """CLI: run the offline tiers in order (a failed tier skips the rest), then the model tier when asked,
+    record a new baseline with --record, note changed prompts, print GATE PASSED or FAILED and return 0 or 1.
+    """
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--prompts", default=None, help="a candidate prompt folder; its files replace ours")
     ap.add_argument("--local", action="store_true", help="model tier on a local vLLM server")

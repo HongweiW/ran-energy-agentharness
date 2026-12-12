@@ -203,6 +203,9 @@ def score(rows: list[dict], intent: float, service_path: str | Path | None = Non
 
 
 def main() -> None:
+    """CLI: score each run (intent from --intent or its run_config.json), print the table and, with --json,
+    keep it.
+    """
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     p.add_argument("runs", nargs="+")
     p.add_argument("--intent", type=float, default=None, help="Mbps; default: each run's run_config.json")

@@ -7,6 +7,10 @@ A phrasing with nothing the system can express passes when the drafter says so i
     python -m eval.eval_intents [--local] [--model nemotron] [--repeats 3] [--json OUT]
 
 --local reaches the local vLLM server without a key (experiments/common.get_local_llm).
+
+Role in the harness: the evidence for the intent front end of plan step 8. It decides whether an operator's
+words may be drafted by the grammar alone or need the LLM (`python -m agent.intent draft --llm`); whichever
+drafts, agent/intent.load checks the result before a run can use it.
 """
 from __future__ import annotations
 
@@ -33,6 +37,9 @@ CASES = [
 
 
 def normal(intents: list[dict]) -> set:
+    """Intents reduced to comparable keys: (scope as all / place / sectors, kind, target, window), ids and
+    priorities left out.
+    """
     out = set()
     for d in intents:
         sc = d.get("scope")
@@ -44,6 +51,9 @@ def normal(intents: list[dict]) -> set:
 
 
 def judge(res: dict, expect: set | None) -> tuple[bool, str]:
+    """(passed, why) for one draft: for an inexpressible phrasing it must say unclear; otherwise the draft
+    must load (schema, conflicts) and state exactly the expected intents.
+    """
     if expect is None:
         return "intents" not in res, "said unclear" if "intents" not in res else f"invented {normal(res['intents'])}"
     if "intents" not in res:
@@ -57,6 +67,9 @@ def judge(res: dict, expect: set | None) -> tuple[bool, str]:
 
 
 def run(llm=None, repeats: int = 1) -> dict:
+    """Score the grammar once and the LLM `repeats` times on every phrasing; the per-case results and the pass
+    counts.
+    """
     rows = []
     for words, expect in CASES:
         ok, why = judge(draft(words), expect)
@@ -71,6 +84,9 @@ def run(llm=None, repeats: int = 1) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI: run the eval (the grammar only with --no-llm), print a line per case and drafter and the totals,
+    and write --json.
+    """
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--local", action="store_true")
     ap.add_argument("--model", default=None)

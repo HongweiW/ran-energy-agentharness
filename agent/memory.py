@@ -29,6 +29,11 @@ A run reads its record once, when it starts (record(): the last $memory_days day
 it in run_config.json (`memory`); replay reads it from there, so a decision never depends on a day ingested
 later. The runner ingests the run when it ends. The policy reads the record through the inputs
 cell.past_rollbacks, cell.past_late_wakes and cell.past_twin_err (source memory; agent/energy_policy/state.py).
+
+Role in the harness: the agent's long-term memory. experiments/full_harness_vtzcycle reads the record when a
+run starts (logged in run_config.json, passed to agent/context.assemble, where state.py turns it into the
+cell.past_* inputs of the memory rules and the Planner agent's get_history tool shows it) and ingests the run
+when it ends. The shadow replay (`python -m agent.energy_policy shadow --memory DB`) takes its days from here.
 """
 from __future__ import annotations
 
@@ -71,6 +76,7 @@ def summarize(run_dir: str | Path) -> dict:
     network_events = 0
 
     def sec(name: str) -> dict:
+        """The day's counters of one sector, made on first use."""
         return sectors.setdefault(name, {"sleeps": 0, "asleep_steps": 0, "rollbacks": [], "late_wakes": [],
                                          "precheck": 0, "breach_steps": 0, "twin_err": None})
     for r in rows:
@@ -120,13 +126,16 @@ def summarize(run_dir: str | Path) -> dict:
 
 
 class Memory:
+    """The SQLite store: one row per ingested run (a day of one network) and one per sector and day."""
     def __init__(self, path: str | Path) -> None:
+        """Open (or create) the store at path and make sure its tables exist."""
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
         self.db.executescript(SCHEMA)
 
     def close(self) -> None:
+        """Close the database connection."""
         self.db.close()
 
     def ingest(self, run_dir: str | Path) -> dict:
@@ -149,6 +158,7 @@ class Memory:
         return day
 
     def _forget(self, key: str) -> bool:
+        """Delete one run and its sector rows (inside the caller's transaction); True when it was there."""
         row = self.db.execute("SELECT seq FROM runs WHERE run = ?", (key,)).fetchone()
         if row:
             self.db.execute("DELETE FROM sector_day WHERE seq = ?", (row[0],))
@@ -156,10 +166,12 @@ class Memory:
         return bool(row)
 
     def forget(self, run_dir: str | Path) -> bool:
+        """Remove a run from the store, e.g. a day recorded with a bug; True when it was there."""
         with self.db:
             return self._forget(str(Path(run_dir).resolve()))
 
     def networks(self) -> list[str]:
+        """The networks with at least one day in the store."""
         return [r[0] for r in self.db.execute("SELECT DISTINCT network FROM runs ORDER BY network")]
 
     def record(self, network: str, days: int) -> dict:
@@ -199,12 +211,16 @@ class Memory:
 def near(times: list[float], hour: float, window_h: float) -> int:
     """How many of the times of day (hours) lie within window_h of hour, across midnight."""
     def dist(t: float) -> float:
+        """Hours between t and hour on a 24-hour clock."""
         d = abs(hour - t) % 24
         return min(d, 24 - d)
     return sum(1 for t in times if dist(t) <= window_h + 1e-9)
 
 
 def format_record(rec: dict) -> str:
+    """A record as the `show` command prints it: one header line, then one line per sector with its days,
+    sleeps, asleep hours, late wakes, pre-check refusals, breaches, twin error and rollback times.
+    """
     lines = [f"{rec['network']}: {rec['days']} day(s) of at most {rec['max_days']}"
              + (f", {rec['network_events']} network-wide event step(s) not counted against a sector"
                 if rec.get("network_events") else "")]
@@ -224,6 +240,7 @@ def format_record(rec: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI: ingest runs, show what a run of each network would read, or forget a run."""
     ap = argparse.ArgumentParser(prog="python -m agent.memory", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("ingest", help="add finished runs as days")

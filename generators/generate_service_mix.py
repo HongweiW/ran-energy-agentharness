@@ -21,6 +21,10 @@ the oCUDU topology's cells. Role: the data behind tools/service_mix.py, read
 only while the user-aware rules are on ($user_aware, policies/energy).
 
     python generators/generate_service_mix.py [--n-cells 21] [--seed 42]
+
+Role in the harness: one of the generators generators/generate_all.py runs to build data/synthetic/. Its file
+feeds the user- and service-aware rules of plan step 4 (cell.voice_ues, cell.priority_ues, ...), which keep
+cells with calls, priority users or a URLLC slice awake.
 """
 import argparse
 import sys
@@ -51,6 +55,10 @@ def level(hour: float) -> float:
 
 
 def generate(n_cells: int, seed: int) -> pd.DataFrame:
+    """The service mix of one reference day: per 15-minute step and N1 cell, voice users (Poisson, following
+    the weekday level and a per-cell weight), priority and URLLC users from the fixed incidents, and the
+    N1-only and co-coverage shares.
+    """
     rng = np.random.default_rng(seed)
     weight = rng.uniform(0.5, 1.5, n_cells)
     n1_only = rng.uniform(0.01, 0.03, n_cells)
@@ -73,6 +81,7 @@ def generate(n_cells: int, seed: int) -> pd.DataFrame:
 
 
 def main() -> None:
+    """CLI: generate the table and write it as CSV."""
     p = argparse.ArgumentParser(description="Generate the synthetic service mix per N1 cell")
     p.add_argument("--n-cells", type=int, default=21)
     p.add_argument("--seed", type=int, default=42)

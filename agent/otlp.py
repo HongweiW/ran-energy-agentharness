@@ -13,6 +13,11 @@ finds the trace in the collector's UI.
 
 Sending is in a background thread with a bounded queue, so a slow or absent collector never holds a step; a send
 that fails is counted (stats) and warned about once. flush() waits for the queue at the end of a run.
+
+Role in the harness: the bridge from the step trace to an operator's monitoring stack.
+AgentHarness.run_iteration calls export() after every step with the step's outcome as attributes;
+experiments/full_harness_vtzcycle.DayLoop.finish() calls flush() so the last steps are sent before the process
+ends. With no endpoint set, export() returns at once and the harness behaves as without this module.
 """
 from __future__ import annotations
 
@@ -40,6 +45,9 @@ def endpoint() -> str | None:
 
 
 def _value(v: Any) -> dict:
+    """One attribute value in OTLP/JSON form: bool, int (as a string, as OTLP requires), double, or a string;
+    anything else is sent as its JSON text.
+    """
     if isinstance(v, bool):
         return {"boolValue": v}
     if isinstance(v, int):
@@ -50,14 +58,21 @@ def _value(v: Any) -> dict:
 
 
 def _attrs(d: dict) -> list[dict]:
+    """A dict as an OTLP attribute list; None values are left out."""
     return [{"key": k, "value": _value(v)} for k, v in d.items() if v is not None]
 
 
 def _span_id(trace_id: str, n: int | str) -> str:
+    """A span id (16 hex) derived from the trace id and the span's number, so the same log always gives the
+    same ids and a parent can be referred to before it is sent.
+    """
     return hashlib.sha256(f"{trace_id}/{n}".encode()).hexdigest()[:16]
 
 
 def resource() -> dict:
+    """The resource attributes: service.name (OTEL_SERVICE_NAME or ran-energy-agent) plus the
+    OTEL_RESOURCE_ATTRIBUTES pairs.
+    """
     attrs = {"service.name": os.getenv("OTEL_SERVICE_NAME", "").strip() or SERVICE}
     for kv in os.getenv("OTEL_RESOURCE_ATTRIBUTES", "").split(","):
         if "=" in kv:
@@ -96,6 +111,7 @@ class Exporter:
     """Sends step traces to url from a background thread."""
 
     def __init__(self, url: str, timeout_s: float = 5.0, max_queue: int = 1000) -> None:
+        """Start the daemon thread that sends queued bodies to url."""
         self.url, self.timeout_s = url, timeout_s
         self.q: queue.Queue = queue.Queue(maxsize=max_queue)
         self.stats = {"sent": 0, "failed": 0, "dropped": 0}
@@ -104,12 +120,16 @@ class Exporter:
         self._thread.start()
 
     def submit(self, body: dict) -> None:
+        """Queue one request body without blocking; when the queue is full the body is dropped and counted."""
         try:
             self.q.put_nowait(body)
         except queue.Full:
             self.stats["dropped"] += 1
 
     def _run(self) -> None:
+        """The sender loop: POST each queued body; a failure is counted and warned about once, and the loop
+        goes on.
+        """
         while True:
             body = self.q.get()
             try:

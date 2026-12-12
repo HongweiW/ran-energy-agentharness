@@ -5,6 +5,10 @@ a fallback to text (agent/llm_call.py), and the menu guardrail in the harness. N
 
 Run from the project root:
     python -m pytest tests/test_structured.py
+
+Role in the harness: the regression tests of plan step 3. They hold that every action is checked against the
+menu in code before any simulation, that a reply schema is enforced where the endpoint can and falls back to
+text where it cannot, and that a reply cut off at the token limit is a failure of its own.
 """
 from __future__ import annotations
 
@@ -58,6 +62,7 @@ def test_each_reply_schema_is_valid_and_strict_where_it_says_so():
     assert set(EXAMPLES) == set(REPLIES)
 
     def strict_ok(node):
+        """Walk the schema: every object must require all its properties and allow no others."""
         if isinstance(node, dict):
             if node.get("type") == "object":
                 assert node.get("additionalProperties") is False and set(node["required"]) == set(node["properties"])
@@ -124,11 +129,17 @@ def test_the_prompts_quote_headings_the_guidance_still_writes():
 # ── the menu ──────────────────────────────────────────────────────────────────
 
 def _menu(**kw):
+    """The menu of an eight-cell step (5, 6, 7 asleep; 7 owed a QoS wake), with context replaced by keyword.
+    """
     ctx = {"sleep_candidates": [0, 1], "wake_rules": {5: ["wake.surge"], 6: ["verify.rollback"]}}
     return Menu.build(SPEC, {**ctx, **kw}, range(8), sleeping=[5, 6, 7], qos_wake=[7])
 
 
 def test_off_menu_actions_are_rejected_with_a_reason_and_a_rule():
+    """Every way off the menu (unknown lever, state or action, no such cell, a no-op, a second action on a
+    cell, a sleep outside the candidates) is refused with a reason and a rule id; what is kept carries the
+    rules that allow it.
+    """
     kept, rejected = _menu().screen([
         make("sleep", 0, "a", source="planner"),
         normalize({"cell_id": 1, "lever": "rf_channels", "state": "2T2R"}),
@@ -160,6 +171,7 @@ def test_without_guidance_any_awake_cell_may_sleep_and_unknown_state_checks_noth
 
 
 def test_the_menu_levers_exist_in_the_policy():
+    """Every lever the menu knows is in the policy's levers.yaml."""
     assert set(LEVER_STATES) <= set(SPEC.levers)
 
 
@@ -170,34 +182,44 @@ class _Client:
     model_name, openai_api_base = "m", "http://x"
 
     def __init__(self, content="[]", fail_bound=None):
+        """Keep the reply, an optional error for bound calls, and the binds made."""
         self.content, self.fail_bound, self.bound = content, fail_bound, []
 
     def bind(self, **kw):
+        """Record the bind arguments and return a bound client."""
         self.bound.append(kw)
         outer = self
 
         class Bound:
+            """The client with a response format bound."""
             def invoke(self, messages):
+                """Raise the configured error, or answer."""
                 if outer.fail_bound:
                     raise outer.fail_bound
                 return mock.Mock(content=outer.content)
         return Bound()
 
     def invoke(self, messages):
+        """The plain (unbound) call."""
         return mock.Mock(content=self.content)
 
 
 class _Refused(Exception):
+    """An endpoint's 400 refusal."""
     status_code = 400
 
 
 @pytest.fixture(autouse=True)
 def _fresh_refusals(monkeypatch):
+    """Each test starts with no endpoint remembered as refusing schemas and LLM_STRUCTURED unset."""
     monkeypatch.setattr(llm_call, "_REFUSED", set())
     monkeypatch.delenv("LLM_STRUCTURED", raising=False)
 
 
 def test_a_named_reply_is_enforced_where_the_client_can():
+    """A named reply is sent as a JSON schema where the client can bind one; without a reply name or a bind it
+    is plain text.
+    """
     c = _Client('[{"action": "sleep", "cell_id": 1, "reason": "r"}]')
     r = llm_call.call(c, [], reply="planner.actions")
     assert r.format == "json_schema" and c.bound[0]["response_format"] == REPLIES["planner.actions"].response_format
@@ -206,12 +228,16 @@ def test_a_named_reply_is_enforced_where_the_client_can():
 
 
 def test_llm_structured_off_asks_for_text(monkeypatch):
+    """LLM_STRUCTURED=off sends plain text even for a named reply."""
     monkeypatch.setenv("LLM_STRUCTURED", "off")
     c = _Client()
     assert llm_call.call(c, [], reply="planner.actions").format == "text" and not c.bound
 
 
 def test_a_refused_schema_falls_back_to_text_and_is_not_asked_again():
+    """An endpoint that refuses the schema is asked again in plain text, and remembered so the schema is not
+    sent again.
+    """
     c = _Client("[]", fail_bound=_Refused("response_format not supported"))
     r = llm_call.call(c, [], reply="planner.actions", retries=0)
     assert (r.status, r.format, r.content) == ("ok", "text", "[]")
@@ -231,6 +257,7 @@ def test_a_reply_cut_off_at_the_token_limit_is_its_own_failure():
     the reply ends with finish_reason "length". Either way: cut_off (a failure, like unreadable, but its fix
     is LLM_MAX_TOKENS), unless an answer can still be read from what arrived."""
     class LengthFinishReasonError(Exception):
+        """The client's error when the token limit cut the reply, with the partial reply."""
         completion = mock.Mock(choices=[mock.Mock(message=mock.Mock(content='[{"action": "sl'))])
     c = _Client(fail_bound=LengthFinishReasonError())
     r = llm_call.call(c, [], reply="planner.actions")
@@ -248,21 +275,28 @@ def test_a_reply_cut_off_at_the_token_limit_is_its_own_failure():
 # ── the harness ───────────────────────────────────────────────────────────────
 
 class _LLM:
+    """An LLM stand-in that keeps what it was sent and answers a fixed reply."""
     model_name = "stub"
 
     def __init__(self, reply):
+        """Keep the reply; start the list of requests."""
         self.reply, self.seen = reply, []
 
     def invoke(self, messages):
+        """Record the request and answer the fixed reply."""
         self.seen.append(messages)
         return mock.Mock(content=self.reply)
 
 
 def _run(planner_reply, validator_reply='{"approved": [], "rejected": []}', ctx=None, sleeping=()):
+    """One harness step with these LLM replies and the guidance replaced by ctx; returns the step, the applied
+    actions and the Validator stand-in.
+    """
     applied = []
     sim = lambda actions: ("avg_throughput=9.00 Mbps  sleeping=0/42", {})  # noqa: E731
 
     def apply(actions):
+        """Sim 2: record the applied actions."""
         applied.extend(actions)
         return sim(actions)
 
@@ -277,6 +311,9 @@ def _run(planner_reply, validator_reply='{"approved": [], "rejected": []}', ctx=
 
 
 def test_an_off_menu_action_is_rejected_in_code_before_any_simulation():
+    """Off-menu Planner actions are refused in code before Sim 1, with their rule; only the menu's sleep
+    reaches the network, with its rule ids.
+    """
     r, applied, _ = _run(json.dumps([{"action": "sleep", "cell_id": 0, "reason": "low"},
                                      {"cell_id": 1, "lever": "rf_channels", "state": "2T2R", "reason": "x"},
                                      {"action": "sleep", "cell_id": 3, "reason": "asleep"}]), sleeping=[3])

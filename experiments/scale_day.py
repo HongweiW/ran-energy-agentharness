@@ -25,6 +25,12 @@ one closed loop per cluster, a coordinator over them, and a stand-in load-balanc
 Writes DIR/{steps.jsonl (per step: wall time, slowest cluster, sleeps, budget holds, locks), summary.json,
 clusters/<k>/iterations.jsonl with --logs}. The step budget is 15 minutes; the wall time per step is what a
 deployment must fit in it (here without LLM calls: the stand-ins decide).
+
+Role in the harness: the scale study of the roadmap's last item. It is the coordinator process of
+agent/coordination.py: it drives many copies of the same DayLoop the single-network runs use, so what it
+measures (wall time per step against the 15-minute budget, savings kept under a network-wide cap, conflicts
+with another automation function) is the harness itself at 1,000 and 5,000 cells. Results go to output/scale/;
+the plan's step 12 section reports them.
 """
 from __future__ import annotations
 
@@ -54,6 +60,11 @@ def cluster_specs(n: int) -> list[dict]:
 
 
 def _worker(conn, specs: list[dict], out: str | None, intent: str, steps: int, llm_from: int | None) -> None:
+    """One worker process: build the DayLoops of its clusters (each a mock network scaled to the cluster's
+    traffic, with a run folder when --logs), say "ready", then for every ("step", i, plan) message set each
+    loop's budget and locks from the plan, run the step and send back a compact result per cluster. From step
+    llm_from on, the Planner and Validator are the local vLLM instead of the stand-ins.
+    """
     os.environ["USE_MOCK_RSG"] = "1"
     import logging
     from dataclasses import asdict
@@ -102,6 +113,10 @@ def _worker(conn, specs: list[dict], out: str | None, intent: str, steps: int, l
 
 
 def _compact(r: dict, elapsed: float) -> dict:
+    """What the coordinator needs from one cluster's step: its wall time, the sleeps, wakes and lever changes
+    applied (by sector name), the sectors asleep after it, budget holds and lock refusals, kWh saved,
+    rollbacks and whether the network was under intent.
+    """
     pre = (r.get("pre_kpis") or {}).get("per_site") or {}
     post = (r.get("post_kpis") or {}).get("per_site") or pre
     names = sorted(pre)
@@ -125,6 +140,10 @@ def _mlb_wants(cluster: str, sectors: list[str], step: int) -> list[str]:
 
 
 def main() -> None:
+    """Run the scaled day: start the workers, then per step expire locks, let the load-balancing stand-in pick
+    its sectors, give each cluster its budget and locks, run all clusters in parallel, take and release the
+    energy loop's locks, count conflicts, and log steps.jsonl; at the end write summary.json.
+    """
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     p.add_argument("--cells", type=int, default=1000)
     p.add_argument("--workers", type=int, default=32)

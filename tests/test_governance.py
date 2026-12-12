@@ -1,6 +1,11 @@
 """Governance (plan step 9, agent/governance.py, dashboard/auth.py, agent/guard.py): autonomy levels and the
 blast radius, operator overrides, approvals through the dashboard's API with roles, the hash-chained audit log,
-shadow mode on a stand-in day, and the prompt-injection guard on the data catalog."""
+shadow mode on a stand-in day, and the prompt-injection guard on the data catalog.
+
+Role in the harness: the regression tests of plan step 9. They hold the promises made to operators: wakes are
+never held, a pin or safe mode always wins, an approval needs an operator and a reason, the audit chain shows
+any edit, shadow mode changes nothing, and catalog text cannot instruct the model.
+"""
 from __future__ import annotations
 
 import json
@@ -24,15 +29,20 @@ STADIUM = [j for j, k in NAMES.items() if k in ("gNB02/C2", "gNB02/C3")]
 
 
 def act(action, c, **kw):
+    """One approved carrier-sleep action as the gate receives it."""
     return {"action": action, "cell_id": c, "lever": "carrier_sleep", "state": "sleep" if action == "sleep" else "awake",
             "reason": "test", **kw}
 
 
 def wake(c, why):
+    """A wake the harness asks for, with its reason."""
     return act("wake", c, reason=why, source="harness")
 
 
 def test_configs_load_and_bad_ones_are_rejected():
+    """Every shipped governance file loads; a bad one is refused with every problem named (unknown level,
+    unknown place, unknown approval answer).
+    """
     for f in (ROOT / "policies" / "governance").glob("*.yaml"):
         load_governance(f)
     with pytest.raises(GovernanceError) as e:
@@ -44,6 +54,9 @@ def test_configs_load_and_bad_ones_are_rejected():
 
 
 def test_the_levels_and_the_blast_radius_split_what_is_applied():
+    """Autonomy levels per scope split the actions: wakes always go, sleeps past the blast radius need
+    approval, a recommend scope only records, and the audit logs the request and the decision.
+    """
     cfg = load_governance({"autonomy": {"default": "autonomous", "scopes": [
         {"scope": {"places": ["stadium"]}, "level": "recommend"}, {"scope": {"sites": ["gNB05"]}, "level": "approve"}]},
         "approval": {"auto": "reject", "blast_radius": {"max_changes_per_step": 2}}})
@@ -62,6 +75,9 @@ def test_the_levels_and_the_blast_radius_split_what_is_applied():
 
 
 def test_overrides_pin_pause_and_safe_mode(tmp_path):
+    """A pin keeps a sector awake (and wakes it), safe mode refuses new sleeps but lets wakes go, pause
+    applies nothing; each override is in the audit with who set it.
+    """
     g = Governance(GovernanceConfig(), tmp_path)
     operator_event(tmp_path, "pin", "ana", "operator", "VIP visit", sector="gNB01/C1")
     g.begin_step(1)
@@ -90,6 +106,7 @@ def test_a_pin_that_comes_in_during_the_wait_holds_at_this_step(tmp_path):
                    poll_s=0.05)
 
     def operator():
+        """The operator: wait for the request, pin gNB02/C2, then approve."""
         pending = tmp_path / "governance" / "pending.json"
         for _ in range(200):
             if pending.exists():
@@ -108,6 +125,9 @@ def test_a_pin_that_comes_in_during_the_wait_holds_at_this_step(tmp_path):
 
 
 def test_the_audit_chain_shows_an_edit_or_a_removal(tmp_path):
+    """An edited or removed audit entry breaks the chain at that entry, a log cut short against the run's
+    steps is reported, and a resumed run continues the chain.
+    """
     log = AuditLog(tmp_path / "governance" / "audit.jsonl")
     for k in range(5):
         log.append("step", "harness", {"step": k})
@@ -147,6 +167,8 @@ def test_an_approval_round_trip_through_the_dashboard_api(tmp_path, monkeypatch)
     base = f"http://127.0.0.1:{srv.server_address[1]}"
 
     def call(path, token=None, body=None):
+        """One API call with an optional bearer token; returns the status and the JSON body, errors included.
+        """
         req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json",
                                               **({"Authorization": f"Bearer {token}"} if token else {})})
@@ -188,12 +210,16 @@ def test_an_approval_round_trip_through_the_dashboard_api(tmp_path, monkeypatch)
 
 
 def test_without_tokens_a_lan_server_is_read_only_and_a_local_one_is_the_operator():
+    """With no token file, a dashboard open to the LAN is read-only and one on localhost is the operator."""
     from dashboard.auth import Auth
     assert Auth(None, "0.0.0.0").who(None) == ("anonymous", "viewer")
     assert Auth(None, "127.0.0.1").who(None) == ("local", "operator")
 
 
 def test_shadow_mode_applies_nothing_and_logs_what_it_would_have_done(tmp_path, monkeypatch):
+    """A shadow-mode day (recommend everywhere) applies nothing and no cell sleeps; every would-be sleep is
+    logged and audited with the policy hash.
+    """
     monkeypatch.setenv("USE_MOCK_RSG", "1")
     import experiments.common as common
     from agent.ops import OpsConfig
@@ -214,6 +240,9 @@ def test_shadow_mode_applies_nothing_and_logs_what_it_would_have_done(tmp_path, 
 
 
 def test_the_catalog_guard_rejects_instructions_and_frames_the_rest_as_data(tmp_path):
+    """Catalog entries that carry instructions are left out with a warning, the rest is framed as quoted data,
+    the shipped catalogs raise no false alarm, and field names cannot carry chat markers.
+    """
     from agent.catalog import catalog_prompt, load_catalog
     from agent.guard import as_data, field, instructions_in
     from eval.eval_injection import hostile_catalog_file, offline

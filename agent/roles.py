@@ -83,6 +83,9 @@ def cell_blocker(timestamp: pd.Timestamp | str, binding: dict) -> dict[int, str]
     ts = pd.Timestamp(timestamp)
 
     def reason(row) -> str:
+        """The reason shown for a blocked cell: the dataset's reason column as a short token
+        (agent/guard.field), or "blocked" when the binding maps none.
+        """
         return field(row[m["reason"]]) if m.get("reason") else "blocked"     # a dataset value: a token
 
     out: dict[int, str] = {}

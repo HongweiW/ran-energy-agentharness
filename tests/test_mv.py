@@ -1,4 +1,8 @@
-"""Measured savings against a baseline (plan step 12, agent/mv.py)."""
+"""Measured savings against a baseline (plan step 12, agent/mv.py).
+
+Role in the harness: the regression tests of agent/mv.py on synthetic days with a known saving, so the
+statistics that back the measured-savings claim are checked against the truth.
+"""
 from __future__ import annotations
 
 import json
@@ -29,6 +33,7 @@ def _day(path, watts, seed, applied=0, asleep=None):
 
 
 def test_the_fit_finds_the_line_and_its_ashrae_statistics():
+    """The baseline fit recovers an exact line with zero CV(RMSE)."""
     xs = list(range(50))
     m = fit(xs, [10 + 2 * x for x in xs])
     assert m["a"] == pytest.approx(10) and m["b"] == pytest.approx(2) and m["r2"] == pytest.approx(1)
@@ -36,6 +41,9 @@ def test_the_fit_finds_the_line_and_its_ashrae_statistics():
 
 
 def test_a_known_saving_is_found_inside_its_interval_and_the_aa_check_passes(tmp_path):
+    """A known 0.096 kWh night saving is found within its 90 % interval, the baseline fit meets ASHRAE
+    Guideline 14, the A/A checks stay near zero, and CO2e, euros and the modelled radio saving are reported.
+    """
     night = lambda i: 12.0 if i < 24 or i >= 88 else 0.0       # 12 W off for 32 steps = 0.096 kWh
     b1 = _day(tmp_path / "b1", lambda i: 0.0, 1)
     b2 = _day(tmp_path / "b2", lambda i: 0.0, 2)
@@ -53,12 +61,14 @@ def test_a_known_saving_is_found_inside_its_interval_and_the_aa_check_passes(tmp
 
 
 def test_a_day_with_actions_applied_is_flagged_as_no_baseline(tmp_path):
+    """A "baseline" day on which actions were applied is flagged in the report."""
     b = _day(tmp_path / "b", lambda i: 0.0, 1, applied=1)
     t = _day(tmp_path / "t", lambda i: 0.0, 2)
     assert "not a baseline" in to_markdown(report([b], t))
 
 
 def test_the_interval_widens_with_autocorrelated_noise():
+    """Autocorrelated residuals widen the interval (fewer effective points), as Guideline 14 requires."""
     xs = [float(i % 10) for i in range(96)]
     smooth = [100 + x + 3 * math.sin(i / 8) for i, x in enumerate(xs)]
     white = [100 + x + 3 * (1 if i % 2 else -1) for i, x in enumerate(xs)]

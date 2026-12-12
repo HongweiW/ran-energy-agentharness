@@ -6,6 +6,9 @@ and fallback="permissive" keeps the old behaviour. No LLM or RSG needed.
 
 Run from the project root:
     python -m pytest tests/test_safety.py
+
+Role in the harness: the regression tests of plan step 0 (fail closed). An LLM that times out, errors or
+answers without JSON must never let a sleep through; the wakes the harness needs must still go.
 """
 from __future__ import annotations
 
@@ -30,7 +33,9 @@ OK_DECISION = '{"approved": [], "rejected": []}'
 
 
 class _Reply:
+    """A reply object with .content, as LangChain returns."""
     def __init__(self, content):
+        """Keep the reply text."""
         self.content = content
 
 
@@ -40,10 +45,12 @@ class _LLM:
     model_name = "stub"
 
     def __init__(self, *replies):
+        """Keep the replies in order and count the calls."""
         self.replies = list(replies)
         self.calls = 0
 
     def invoke(self, messages):
+        """Answer with the next reply: raise it if an exception, wait it out if a delay."""
         r = self.replies[min(self.calls, len(self.replies) - 1)]
         self.calls += 1
         if isinstance(r, Exception):
@@ -55,10 +62,12 @@ class _LLM:
 
 
 def _harness(planner, validator, safety=None):
+    """An AgentHarness with these LLMs and a stub simulator; returns it and the list of applied actions."""
     applied: list[dict] = []
     sim = lambda actions: ("avg_throughput=9.00 Mbps  sleeping=0/42", {})  # noqa: E731
 
     def apply(actions):
+        """Sim 2: record the applied actions."""
         applied.extend(actions)
         return sim(actions)
 
@@ -68,6 +77,7 @@ def _harness(planner, validator, safety=None):
 
 
 def _step(h, i, ctx, sleeping=()):
+    """Run step i with the guidance replaced by ctx."""
     with mock.patch.object(harness_mod, "assemble", return_value=(ctx, "### Pre-computed Action Guidance\n")):
         return h.run_iteration(i, pd.Timestamp("2026-11-20 08:00") + pd.Timedelta(minutes=15 * i), "kpis",
                                list(range(6)), {c: 5.0 for c in range(6)}, sleeping_cell_ids=list(sleeping),
@@ -79,6 +89,7 @@ CTX = {"sleep_candidates": [0, 1], "wake_candidates": []}
 
 
 def test_status_of_tells_no_answer_from_an_empty_one():
+    """An empty list is an answer; text without JSON, a timeout and an error are not, and each is named."""
     assert status_of("[]", read_actions) == "empty"
     assert status_of("thinking... no json here", read_actions) == "unreadable"
     assert status_of(SLEEP_0_1, read_actions) == "ok"
@@ -89,6 +100,7 @@ def test_status_of_tells_no_answer_from_an_empty_one():
 
 
 def test_unreadable_validator_rejects_every_sleep():
+    """A Validator reply that cannot be read rejects every sleep, with the reason logged."""
     h, applied = _harness(_LLM(SLEEP_0_1), _LLM("Looks fine to me."))
     r = _step(h, 1, CTX)
     assert applied == [] and r.validator_status == "unreadable"
@@ -96,12 +108,16 @@ def test_unreadable_validator_rejects_every_sleep():
 
 
 def test_permissive_keeps_the_old_fail_open_behaviour():
+    """fallback="permissive" applies the Planner's plan when the Validator cannot be read, as before plan step
+    0.
+    """
     h, applied = _harness(_LLM(SLEEP_0_1), _LLM("Looks fine to me."), safety=PERMISSIVE)
     r = _step(h, 1, CTX)
     assert sorted(a["cell_id"] for a in applied) == [0, 1] and r.fallback_mode == "permissive"
 
 
 def test_unreadable_planner_sleeps_nothing_but_harness_wakes_still_go():
+    """An unreadable Planner reply sleeps nothing, but the harness's wakes go."""
     ctx = {"sleep_candidates": [0, 1], "wake_candidates": [4]}
     h, applied = _harness(_LLM("I think cells 0 and 1 could sleep"), _LLM(OK_DECISION))
     r = _step(h, 1, ctx, sleeping=[4])
@@ -110,6 +126,7 @@ def test_unreadable_planner_sleeps_nothing_but_harness_wakes_still_go():
 
 
 def test_an_empty_answer_still_acts_on_the_candidates():
+    """An empty Planner answer is a valid choice: the harness acts on its candidates."""
     h, applied = _harness(_LLM("[]"), _LLM(OK_DECISION))
     r = _step(h, 1, CTX)
     assert sorted(a["cell_id"] for a in applied) == [0, 1]
@@ -117,6 +134,9 @@ def test_an_empty_answer_still_acts_on_the_candidates():
 
 
 def test_timeout_and_error_are_reported(monkeypatch):
+    """A slow LLM times out, a flaky one succeeds on retry, a dead one is an error, and a step with a dead
+    Planner applies nothing.
+    """
     assert call(_LLM(0.5), [], timeout_s=0.05).status == "timeout"
     flaky = _LLM(RuntimeError("503"), "[]")
     reply = call(flaky, [], retries=1, backoff_s=0.0)
@@ -131,6 +151,9 @@ def test_timeout_and_error_are_reported(monkeypatch):
 
 
 def test_breaker_opens_holds_and_recovers(monkeypatch):
+    """After repeated failures the breaker opens and stops asking the LLM for its hold, then tries again
+    (half-open) and recovers.
+    """
     monkeypatch.setenv("LLM_CALL_RETRIES", "0")
     planner = _LLM("no json", "no json", "no json", SLEEP_0_1)
     h, applied = _harness(planner, _LLM(OK_DECISION),
@@ -144,6 +167,7 @@ def test_breaker_opens_holds_and_recovers(monkeypatch):
 
 
 def test_breaker_reopens_on_the_first_failure_after_the_hold(monkeypatch):
+    """A failure on the trial step after the hold opens the breaker again at once."""
     monkeypatch.setenv("LLM_CALL_RETRIES", "0")
     h, _ = _harness(_LLM("no json"), _LLM(OK_DECISION),
                     safety=SafetyConfig(breaker_failures=2, breaker_hold_steps=1))
@@ -152,6 +176,7 @@ def test_breaker_reopens_on_the_first_failure_after_the_hold(monkeypatch):
 
 
 def test_safety_config_rejects_unknown_modes():
+    """An unknown fallback mode is refused."""
     try:
         SafetyConfig(fallback="yolo")
     except ValueError:

@@ -1,6 +1,11 @@
 """Structured operator intents (plan step 8, agent/intent.py): the schema and conflict check, the feasibility check
 on recorded runs, the compilation into sector overrides and ops floors, the step and day reports, the
-natural-language drafts, and a stand-in morning where two intents of different scopes decide differently."""
+natural-language drafts, and a stand-in morning where two intents of different scopes decide differently.
+
+Role in the harness: the regression tests of plan step 8. They prove that a bad intent set is refused before a
+run, that a floor the network never delivered is called infeasible, and that a scoped floor changes the
+decisions only in its scope and hours.
+"""
 from __future__ import annotations
 
 import json
@@ -18,6 +23,9 @@ MOCK = [f"gNB{s:02d}/C{c}" for s in range(1, 8) for c in (1, 2, 3)]
 
 
 def test_the_example_is_valid_and_says_what_it_means():
+    """The shipped example loads on both networks and means what it says: a network floor of 5, a downtown
+    floor from 07:00 to 22:00 on gNB01 and gNB03, and an energy target.
+    """
     s = load(EXAMPLE, "mock")
     assert s.network_mbps() == 5.0
     assert [i.id for i in s.scoped()] == ["qos-downtown"] and [i.id for i in s.energy] == ["energy-day"]
@@ -35,6 +43,9 @@ def test_the_example_is_valid_and_says_what_it_means():
                             "hours run from 00:00 to 24:00"]),
 ])
 def test_a_conflicting_or_invalid_set_is_rejected_with_the_reasons(name, says):
+    """Two floors for the same sectors and hours, an energy target ranked with QoS or above what the network
+    can save, an unknown place, an unknown expectation or bad hours are refused with every reason named.
+    """
     with pytest.raises(IntentError) as e:
         load(DATA / name, "mock")
     for text in says:
@@ -42,6 +53,9 @@ def test_a_conflicting_or_invalid_set_is_rejected_with_the_reasons(name, says):
 
 
 def test_overlapping_floors_are_allowed_with_a_note_and_the_stricter_one_applies():
+    """Overlapping floors of different scopes load with a note; where both apply the stricter one wins, and
+    outside their hours neither applies.
+    """
     s = load(DATA / "overlap_note.yaml", "mock")
     assert any("stricter floor (9 Mbit/s)" in w for w in s.warnings)
     groups = {i: (f, secs) for i, f, secs in floors_at(s, 19.0, MOCK)}
@@ -67,6 +81,9 @@ def _run(tmp_path, values: dict[str, float], asleep: bool = False):
 
 
 def test_feasibility_rejects_a_floor_the_network_never_delivered_with_every_cell_on(tmp_path):
+    """A floor above what the recorded runs delivered with every cell on is infeasible; one often missed only
+    warns; steps with a cell asleep are not evidence.
+    """
     run = _run(tmp_path, {h: (7.6 if h < 7 or h >= 22 else 5.0 if h % 2 else 5.8) for h in range(24)})
     with pytest.raises(IntentError, match="qos-downtown: infeasible.*at most 5.80 Mbit/s"):
         load({"intents": [{"id": "qos-downtown", "scope": {"places": ["downtown"]},
@@ -81,6 +98,9 @@ def test_feasibility_rejects_a_floor_the_network_never_delivered_with_every_cell
 
 
 def test_the_step_report_says_met_at_risk_missed_or_inactive_and_why():
+    """Each step's report says met, at risk, missed or inactive per intent, names the worst sector and the
+    cells asleep in scope, judges the energy target against an even pace, and the day report adds them up.
+    """
     s = load(EXAMPLE)
     per = {k: {"avg_qos": 6.4, "ue_reports": 4, "n1_sleeping": False} for k in MOCK}
     per["gNB03/C2"] = {"avg_qos": 5.2, "ue_reports": 4, "n1_sleeping": False}
@@ -102,6 +122,9 @@ def test_the_step_report_says_met_at_risk_missed_or_inactive_and_why():
 
 
 def test_the_grammar_drafts_a_valid_set_and_says_what_it_cannot_express():
+    """The offline grammar turns a plain sentence into a valid set (energy ranked below QoS) and notes what it
+    cannot express.
+    """
     res = draft("keep the network above 5 Mbps, keep downtown above 5.5 Mbps by day and save 12 kWh a day")
     s = load(res)
     assert s.network_mbps() == 5.0 and s.scoped()[0].window == (7.0, 22.0) and s.energy[0].target == 12.0
@@ -115,13 +138,18 @@ class _Scripted:
     model_name = "script"
 
     def __init__(self, reply: dict):
+        """Keep the reply as JSON text."""
         self.reply = json.dumps(reply)
 
     def invoke(self, messages):
+        """Answer with the scripted reply."""
         return type("R", (), {"content": self.reply})()
 
 
 def test_the_llm_draft_is_read_into_the_same_form_and_checked():
+    """An LLM draft is read into the same form as the grammar's and loads; what the model found unclear is
+    passed on as a note.
+    """
     reply = {"intents": [
         {"id": "net", "place": "all", "sectors": [], "kind": "min_user_throughput_mbps", "target": 5,
          "window": "", "priority": 1},
@@ -154,6 +182,7 @@ def test_two_intents_of_different_scopes_decide_differently_in_one_morning(tmp_p
     down = {j for j, k in enumerate(MOCK) if k.split("/")[0] in ("gNB01", "gNB03")}
 
     def sleeps(rs, cells):
+        """The cells among cells each step put to sleep."""
         return [sorted(a["cell_id"] for a in r["approved_actions"] if a["action"] == "sleep" and a["cell_id"] in cells)
                 for r in rs]
     assert sleeps(rows, set(range(21)) - down) == sleeps(base, set(range(21)) - down)

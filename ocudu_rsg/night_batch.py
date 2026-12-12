@@ -40,6 +40,7 @@ from ocudu_rsg.scenario import BASE_UES, Scenario  # noqa: E402
 
 
 def log(out: Path, rec: dict) -> None:
+    """Append one record (with the time) to the batch's batch.jsonl and print it."""
     rec = {"t": datetime.now().isoformat(timespec="seconds"), **rec}
     with open(out / "batch.jsonl", "a") as f:
         f.write(json.dumps(rec) + "\n")
@@ -76,9 +77,11 @@ def power_stage(out: Path, scn: Scenario, hold_s: float = 30.0) -> None:
                 samples.append(scn.transport.power_w())
                 time.sleep(1.0)
             def mean(key):
+                """The mean of one meter over the held samples (None without readings)."""
                 vals = [s[key] for s in samples if key in s]
                 return round(statistics.mean(vals), 2) if vals else None
             def sd(key):
+                """The population standard deviation of one meter over the held samples."""
                 vals = [s[key] for s in samples if key in s]
                 return round(statistics.pstdev(vals), 2) if len(vals) > 1 else None
             log(out, {"stage": "power", "ratio": ratio, "n1_off": n_off,
@@ -88,6 +91,10 @@ def power_stage(out: Path, scn: Scenario, hold_s: float = 30.0) -> None:
 
 
 def run_stage(out: Path, scn: Scenario, iterations: int, intent: str) -> None:
+    """Run whole days on the live network with the LLM stand-ins: the default and the tuned policy through the
+    full harness, and the rule baseline; log each run's episode metrics, the twin's error and the CPU power.
+    An error is logged and the batch goes on.
+    """
     from agent.policy import load_policy
     from experiments.full_harness_vtzcycle import run as harness_run
     from experiments.reward import episode_metrics, load_iterations
@@ -133,6 +140,7 @@ def run_stage(out: Path, scn: Scenario, iterations: int, intent: str) -> None:
 
 
 def main() -> None:
+    """CLI: run the chosen stages (power sweep, days) into a new batch folder."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--stages", nargs="+", default=["power", "runs"])
     ap.add_argument("--iterations", type=int, default=96)

@@ -28,7 +28,9 @@ class FollowSolver:
     model_name = "solver"
 
     def invoke(self, messages):
+        """Answer every turn with an empty plan, so the harness applies the solver's."""
         class _R:
+            """A reply object with only .content, as agent/llm_call reads it."""
             content = '{"tool": "answer", "cell_id": 0, "actions": [], "reason": "solver plan"}'
         return _R()
 
@@ -58,6 +60,9 @@ def run_agent_eval(llm, fixtures=None, repeats: int = 1) -> dict:
 
 
 def main(argv=None) -> int:
+    """CLI: run the fixtures on the chosen model, print each fixture's result and the agent's and the solver's
+    totals, and write the result to --out.
+    """
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--model", default=None)
     ap.add_argument("--api-base", default=None)

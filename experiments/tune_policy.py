@@ -53,6 +53,7 @@ from experiments.reward import QOS_WEIGHT, SWITCH_WEIGHT, episode_metrics  # noq
 class _Reply:
     """Minimal stand-in for a LangChain message: only .content is read."""
     def __init__(self, content: str):
+        """Hold the reply text."""
         self.content = content
 
 
@@ -141,6 +142,7 @@ def main():
     trials_log = open(run_dir / "trials.jsonl", "w")
 
     def log(policy: Policy, train: dict) -> None:
+        """Append one trial (the policy, its tunable values and its training score) to trials.jsonl."""
         trials_log.write(json.dumps({"policy": policy.name, **tunable_params(policy), "train": train}) + "\n")
         trials_log.flush()
 

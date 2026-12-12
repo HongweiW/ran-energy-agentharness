@@ -207,6 +207,9 @@ class IterationResult:
 # ── Harness ───────────────────────────────────────────────────────────────────
 
 def _intent_report(intents, timestamp, kpis: dict, saved_kwh: float, intent_mbps: float) -> dict:
+    """The step's intent report (agent/intent.step_report), logged under `intents`: each intent met, at risk,
+    missed or inactive.
+    """
     from agent.intent import step_report
     return step_report(intents, timestamp, kpis, saved_kwh, intent_mbps)
 

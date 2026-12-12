@@ -44,6 +44,7 @@ class SafetyConfig:
     breaker_hold_steps: int = 4       # steps in degraded mode before the LLMs are tried again
 
     def __post_init__(self) -> None:
+        """Refuse an unknown fallback or breaker settings out of range when the config is made."""
         if self.fallback not in ("safe", "permissive"):
             raise ValueError(f"fallback must be 'safe' or 'permissive', not {self.fallback!r}")
         if self.breaker_failures < 1 or self.breaker_hold_steps < 0:
@@ -51,6 +52,7 @@ class SafetyConfig:
 
     @property
     def fail_closed(self) -> bool:
+        """True with the safe fallback: a failed LLM reply means no new sleeps or cuts."""
         return self.fallback == "safe"
 
 

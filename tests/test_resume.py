@@ -5,6 +5,9 @@ and the policy tuner's LLM stand-ins: no VIAVI or LLM endpoint needed.
 
 Run from the project root:
     python -m pytest tests/        (or: python tests/test_resume.py)
+
+Role in the harness: a live day can stop part way (a crash, a quota, a restart of the stack); these tests make
+sure a resumed run picks up exactly where the full run would have been, so a day is not lost.
 """
 from __future__ import annotations
 
@@ -83,11 +86,15 @@ def test_a_resumed_run_continues_exactly_where_the_full_run_went():
     conf = str(PROJECT_ROOT / "ai_rsg_config" / "config.conf")
 
     def go(run_dir, resume=None):
+        """Run 12 mock steps into run_dir (resuming from resume if given) and return the log rows."""
         _quiet(run, MockScenario(conf, "mock://"), "5 Mbps", 12, run_dir=run_dir,
                llm=FallbackPlanner(), validator_llm=RuleValidator(), verbose=False, resume=resume)
         return [json.loads(line) for line in open(run_dir / "iterations.jsonl")]
 
     def key(it):
+        """What must match between the runs: the step, its time, the cells asleep, the actions and the KPIs
+        after.
+        """
         return (it["iteration"], it["timestamp"], it["pre_kpis"]["sleeping_cells"],
                 sorted((a["action"], a["cell_id"]) for a in it["approved_actions"]),
                 it["post_kpis"].get("sleeping_cells"), it["post_kpis"].get("avg_throughput_mbps"))

@@ -108,7 +108,9 @@ def test_resolve_carries_the_bindings_of_chosen_datasets_only():
 
 
 class _Reply:
+    """A reply object with .content, as LangChain returns."""
     def __init__(self, content):
+        """Keep the reply text."""
         self.content = content
 
 
@@ -117,16 +119,20 @@ class _Planner:
     model_name = "stub-planner"
 
     def __init__(self, cells):
+        """Keep the cells it will propose to sleep."""
         self.cells = cells
 
     def invoke(self, messages):
+        """Propose to sleep every cell it was given."""
         return _Reply(json.dumps([{"action": "sleep", "cell_id": c, "reason": "low load"} for c in self.cells]))
 
 
 class _ApproveAll:
+    """A Validator stand-in that vetoes nothing."""
     model_name = "stub-validator"
 
     def invoke(self, messages):
+        """Approve everything."""
         return _Reply('{"approved": [], "rejected": []}')
 
 
@@ -136,6 +142,7 @@ def test_harness_rule_blocks_sleep_and_wakes_cells_in_a_window_whatever_the_llms
     sim = lambda actions: ("avg_throughput=9.00 Mbps  sleeping=0/42", {})  # noqa: E731
 
     def apply(actions):
+        """Sim 2: record the applied actions."""
         applied.extend(actions)
         return sim(actions)
 

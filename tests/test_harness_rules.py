@@ -6,6 +6,9 @@ the Planner's answer leaves them out. No LLM or RSG needed.
 
 Run from the project root:
     python -m pytest tests/        (or: python tests/test_harness_rules.py)
+
+Role in the harness: the regression tests of the guidance rule in AgentHarness.run_iteration, the code check
+that keeps an LLM Planner inside the harness's candidates.
 """
 from __future__ import annotations
 
@@ -23,17 +26,22 @@ from agent.harness import AgentHarness  # noqa: E402
 
 
 class _Reply:
+    """A reply object with .content, as LangChain returns."""
     def __init__(self, content):
+        """Keep the reply text."""
         self.content = content
 
 
 class _LLM:
+    """An LLM stand-in that always answers the same text."""
     model_name = "stub"
 
     def __init__(self, reply):
+        """Keep the fixed answer."""
         self.reply = reply
 
     def invoke(self, messages):
+        """Answer with the fixed text, whatever was asked."""
         return _Reply(self.reply)
 
 
@@ -43,6 +51,7 @@ def _run(planner_actions, ctx, sleeping=(), wake_cands=None):
     sim = lambda actions: ("avg_throughput=9.00 Mbps  sleeping=0/42", {})  # noqa: E731
 
     def apply(actions):
+        """Sim 2: record the applied actions and return the simulated KPIs."""
         applied.extend(actions)
         return sim(actions)
 

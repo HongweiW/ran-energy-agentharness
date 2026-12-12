@@ -86,6 +86,9 @@ class State:
     hour: float | None = None       # the step's local hour, for overrides with hours
 
     def get(self, cell: int | None, name: str) -> Any:
+        """The value of an input for a cell (net.* inputs are network-wide), or raise Unavailable when the
+        step has no value for it, so rules that read it do not fire.
+        """
         src = self.net if name.startswith("net.") else self.cells.get(cell, {})
         if name not in src:
             raise Unavailable(name)
@@ -130,6 +133,9 @@ def build_state(spec: Spec, *, cell_ids: list[int], utilization: dict[int, float
     missing = {n: d["missing"] for n, d in spec.inputs.items() if "missing" in d}
 
     def put(d: dict, name: str, value: Any, available: bool) -> None:
+        """Store an input's value when its source gave one; otherwise store the input's declared `missing`
+        value, if inputs.yaml gives one, and leave it unavailable if not.
+        """
         if available:
             d[name] = value
         elif name in missing:

@@ -16,6 +16,11 @@ policies/energy/parameters.yaml and is filled in with the run's value
 Ids: planner.v2 (default), planner.v3 and validator.v2 (with the capacity
 levers, $multi_lever), planner.v1 (--legacy), planner.blueprint (Baseline C),
 validator.v1, discovery.v1, catalog_draft.v1.
+
+Role in the harness: agent/planner.py, agent/validator.py, agent/discovery.py and the sub-agents load or
+render their system prompt here; AgentHarness hashes the rendered Planner and Validator texts into the
+prompt_hash of every log row, and eval/gate.py reports a prompt whose hash changed since its baseline without
+a model-tier run (a failure with --strict).
 """
 from __future__ import annotations
 
@@ -62,8 +67,12 @@ def render(prompt_id: str, params: dict[str, Any] | None = None) -> str:
 
 
 def prompt_hash(text: str) -> str:
+    """12 hex characters of the text's SHA-256: the prompt_hash AgentHarness logs with every step."""
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
 def ids() -> list[str]:
+    """Every prompt id on disk (the .md files), sorted; `python -m agent.energy_policy check` uses it to find
+    parameters a prompt names but the policy lacks.
+    """
     return sorted(p.stem for p in PROMPTS_DIR.glob("*.md"))

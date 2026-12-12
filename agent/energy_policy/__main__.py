@@ -31,6 +31,11 @@ python -m agent.energy_policy learn   RUN [RUN ...] [--min-events N] [--out FILE
     stricter PRB entry (half the default). A step where most sectors had such
     an event is the network's problem and counts for none. Written with enabled: false, with the
     evidence in its doc: a person reviews it, then moves it into the folder.
+
+Role in the harness: the operator's and the release process's handle on the policy. `check` must pass before a
+policy change ships, and the change ships with its `shadow --write` report; `learn` and `author` turn recorded
+days and an operator's wording into overrides a person enables. The live loop never calls this module: it
+reads the policy through agent/energy_policy/spec.py (eval/gate.py's policy tier loads it the same way).
 """
 from __future__ import annotations
 
@@ -92,6 +97,9 @@ def check(dir_: str | None) -> list[str]:
 
 
 def _summary(spec: Spec) -> str:
+    """One line on the checked folder: counts of parameters, inputs and rules per kind, the stages (with the
+    ones switched off), the levers and the objective.
+    """
     n_tune = sum(p.tune for p in spec.params.values())
     stages = ", ".join(f"{s.id}{'' if s.enabled else ' (off)'}" for s in spec.stages)
     return (f"{len(spec.params)} parameters ({n_tune} tunable), {len(spec.inputs)} inputs, "
@@ -194,6 +202,9 @@ def show(spec: Spec) -> str:
 
 
 def _parse_sets(items: list[str]) -> dict:
+    """The --set name=value items as {name: value}, each value read as YAML (so 20 is a number and [1, 2] a
+    list). Exits on an item without "=".
+    """
     out = {}
     for item in items or []:
         if "=" not in item:
@@ -233,6 +244,10 @@ def _replay_child(args) -> None:
 
 
 def _replay(args) -> int:
+    """`replay` in the parent: start one child process per run with that run's environment (data folder,
+    backend, traffic profile), read its JSON report from stdout, print it, and sum up how many runs match
+    their own policy. Exit 1 when a run could not be replayed.
+    """
     from agent.energy_policy.replay import env_for_run, format_report
     reports, bad = [], 0
     for run in args.runs:
@@ -267,6 +282,10 @@ def _replay(args) -> int:
 
 
 def _shadow(args) -> int:
+    """`shadow`: replay each day (from the arguments or the memory store's last days) in its own child process
+    with --capture, estimate what the policy changes with shadow_day(), print the report and, with --write,
+    keep it in the policy folder. --write is refused for what-ifs and when a day failed.
+    """
     from agent.energy_policy.replay import env_for_run
     from agent.energy_policy.shadow import report, shadow_day, to_markdown, write
     runs = list(args.runs)
@@ -351,6 +370,9 @@ def learn(runs: list[str], min_events: int = 2) -> dict | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point: dispatch check, show, replay (parent or, with ENERGY_REPLAY_CHILD=1, child), shadow,
+    learn and author. Returns the process exit code.
+    """
     ap = argparse.ArgumentParser(prog="python -m agent.energy_policy", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="check the policy folder and the policy files")

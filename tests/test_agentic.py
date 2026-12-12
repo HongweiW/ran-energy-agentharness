@@ -1,5 +1,10 @@
 """The agentic layer (plan step 7): solver on normal steps, the Planner agent with tools on exceptions,
-tracing, the sub-agents and the eval gate."""
+tracing, the sub-agents and the eval gate.
+
+Role in the harness: the regression tests of plan step 7, run with the rest of tests/ before every commit.
+They pin the promise of the agentic layer: no LLM call on a normal step, the agent only on exceptions, and
+nothing the agent says reaching the network unless the menu, the Validator and the ops layer allow it.
+"""
 from __future__ import annotations
 
 import json
@@ -26,31 +31,40 @@ class Script:
     model_name = "script"
 
     def __init__(self, *turns):
+        """Keep the turns as JSON text and the messages each call was sent."""
         self.turns, self.seen = [json.dumps(t) if not isinstance(t, str) else t for t in turns], []
 
     def invoke(self, messages):
+        """Record the request and answer with the next scripted turn."""
         self.seen.append(messages)
         text = self.turns[min(len(self.seen) - 1, len(self.turns) - 1)]
 
         class R:
+            """The reply object: only .content is read."""
             content = text
         return R()
 
 
 class NoLLM:
+    """An LLM that must not be called: the test fails if a normal step asks it anything."""
     model_name = "no-llm"
 
     def invoke(self, messages):
+        """Fail the test: a normal step reached an LLM."""
         raise AssertionError("an LLM was called on a normal step")
 
 
 def turn(tool, cell_id=0, actions=(), reason=""):
+    """One agent turn in the planner.agent reply form."""
     return {"tool": tool, "cell_id": cell_id, "actions": list(actions), "reason": reason}
 
 
 # ── tracing ──────────────────────────────────────────────────────────────────
 
 def test_spans_are_recorded_only_inside_a_step_trace():
+    """A span opened outside a step (a test, the replay) must not leak into the next step's trace, and a
+    span's extra attributes are kept.
+    """
     with span("outside"):
         pass
     with step_trace(3) as tr:
@@ -63,6 +77,7 @@ def test_spans_are_recorded_only_inside_a_step_trace():
 # ── the exceptions ───────────────────────────────────────────────────────────
 
 def _state(harness=None, faults=None, sleeping=(2,)):
+    """The policy state of a three-cell network (cell 2 asleep) with the given harness record and alarms."""
     spec = default_spec()
     return spec, build_state(spec, cell_ids=[0, 1, 2], utilization={0: 5.0, 1: 5.0, 2: 0.0}, sleeping=list(sleeping),
                              n12_prb=None, enabled_tools={"alarm_fault"},
@@ -71,6 +86,9 @@ def _state(harness=None, faults=None, sleeping=(2,)):
 
 
 def test_exceptions_hold_only_with_the_switch_on_and_read_the_harness_record():
+    """The exception rules hand a step to the agent only with $agentic on, only on a new alarm onset of high
+    severity on a sleeping cell, and never when the harness has no record yet.
+    """
     rec = {"rollbacks": 1, "repeat_rollbacks": 1, "precheck_rejected": 0, "forecast_confident": True,
            "alarms_asleep": set()}
     spec, st = _state(rec, {2: {"active": True, "severity": "high"}})
@@ -92,12 +110,14 @@ def test_exceptions_hold_only_with_the_switch_on_and_read_the_harness_record():
 # ── solver on normal steps, agent on exceptions ──────────────────────────────
 
 def test_a_normal_step_makes_no_llm_call_and_applies_the_solvers_plan():
+    """The cost promise: a step with no exception is decided by the solver without any LLM call."""
     out = run_fixture(NORMAL_FIXTURE, NoLLM())
     assert out["mode"] == "solver" and out["llm_calls"] == 0 and out["status"] == "solver"
     assert ("sleep", 1) in out["approved"] and out["qos_ok"]
 
 
 def test_every_exception_fixture_reaches_the_agent():
+    """Every exception the fixtures stage reaches the agent, and an empty answer follows the solver."""
     for fx in EXCEPTION_FIXTURES:
         out = run_fixture(fx, FollowSolver())
         assert out["mode"] == "agent" and out["exceptions"], fx.id
@@ -105,6 +125,9 @@ def test_every_exception_fixture_reaches_the_agent():
 
 
 def test_the_agent_uses_tools_then_answers_and_its_plan_goes_through_the_menu():
+    """An agent that calls tools then answers gets its plan applied only through the menu (an off-list sleep
+    is dropped, the rollback's wake still goes), and each turn is a fresh request carrying the calls so far.
+    """
     fx = FX["repeat_rollback_site"]
     llm = Script(turn("get_history", 1), turn("get_neighbours", 1),
                  turn("simulate", actions=[{"cell_id": 4, "lever": "carrier_sleep", "state": "sleep", "reason": "r"}]),
@@ -124,6 +147,7 @@ def test_the_agent_uses_tools_then_answers_and_its_plan_goes_through_the_menu():
 
 
 def test_escalation_holds_new_sleeps_but_the_harness_wakes_go():
+    """An escalation pages a person and stops new sleeps, but never the wakes the harness needs for QoS."""
     fx = FX["repeat_rollback_site"]
     out = run_fixture(fx, Script(turn("escalate", reason="site S1 keeps breaching")))
     assert out["escalated"] and out["approved"] == [("wake", 1)] and out["qos_ok"]
@@ -132,24 +156,30 @@ def test_escalation_holds_new_sleeps_but_the_harness_wakes_go():
 
 
 def test_hold_drops_the_solvers_sleeps_without_paging_the_noc():
+    """A hold keeps cells awake this step without paging the NOC; the harness's wakes still go."""
     out = run_fixture(FX["rollback_neighbour"], Script(turn("get_neighbours", 4), turn("hold", reason="site S2")))
     assert out["status"] == "held" and not out["escalated"] and out["approved"] == [("wake", 4)]
     assert out["qos_ok"] and out["tool_calls"] == ["get_neighbours"]
 
 
 def test_an_agent_that_never_answers_fails_closed():
+    """An agent that only calls tools is stopped at the tool budget and the step fails closed: no sleep."""
     out = run_fixture(FX["precheck_flag_but_fine"], Script(turn("get_cell_state", 1)))
     assert out["status"] == "unreadable" and not any(a == "sleep" for a, _ in out["approved"])
     assert len(out["tool_calls"]) == int(params_for()["agent_max_tool_calls"])
 
 
 def test_off_menu_agent_actions_are_refused_in_code():
+    """A sleep the agent proposes outside the SLEEP list is refused in code."""
     out = run_fixture(FX["precheck_flag_but_fine"], Script(turn("answer", actions=[
         {"cell_id": 5, "lever": "carrier_sleep", "state": "sleep", "reason": "not on the SLEEP list"}])))
     assert ("sleep", 5) not in out["approved"]
 
 
 def test_reading_turns_old_and_new_forms():
+    """A bare action list, a string cell id and a reply without JSON are each read the way the agent loop
+    expects.
+    """
     assert read_turn("[]") == {"tool": "answer", "cell_id": 0, "actions": [], "reason": ""}
     assert read_turn('{"tool": "get_options", "cell_id": "3"}')["cell_id"] == 3
     assert read_turn("no json here") is None
@@ -158,6 +188,9 @@ def test_reading_turns_old_and_new_forms():
 # ── sub-agents ───────────────────────────────────────────────────────────────
 
 def test_the_investigator_quarantines_and_proposes_an_override():
+    """After a repeat rollback with the coverage cell overloaded, the investigator names that cause, extends
+    the quarantine and proposes a disabled override.
+    """
     from agent.harness import IterationResult
     from agent.ops import OpsConfig, OpsLayer
     from agent.subagents.investigator import investigate
@@ -166,6 +199,7 @@ def test_the_investigator_quarantines_and_proposes_an_override():
     per = {"S1/C1": {"avg_qos": 9.0, "n12_prb": 30.0}, "S1/C2": {"avg_qos": 3.0, "n12_prb": 90.0}}
 
     def row(i, slept=(), rb=()):
+        """A minimal log row: cells slept and rolled back at step i."""
         return IterationResult(iteration=i, timestamp=pd.Timestamp("2026-12-01") + pd.Timedelta(minutes=15 * i),
                                tools_used=[], tool_context={}, proposed_actions=[], rejected_actions=[],
                                approved_actions=[{"action": "sleep", "cell_id": c} for c in slept],
@@ -180,6 +214,9 @@ def test_the_investigator_quarantines_and_proposes_an_override():
 
 
 def test_the_explainer_line_and_report():
+    """The NOC line names the agent, its tools, the escalation, the rule ids and the throughput; the daily
+    report counts solver and agent steps and lists escalations.
+    """
     from agent.subagents.explainer import explain_step, noc_report
     row = {"timestamp": "2026-12-01 13:15:00", "mode": "agent", "exceptions": {"x.rollback": "1 cell"},
            "agent": {"tool_calls": [{"tool": "get_history"}], "escalate": "site S1"},
@@ -195,12 +232,16 @@ def test_the_explainer_line_and_report():
 
 
 def test_the_harness_runs_the_sub_agents_it_is_given():
+    """The harness runs the investigator and the explainer when switched on, logs their output in the row, and
+    traces the investigator.
+    """
     from eval.fixtures import exceptions as X
     import agent.harness as H
     seen = {}
     orig = H.AgentHarness.__init__
 
     def init(self, *a, **k):
+        """AgentHarness.__init__ with both sub-agents on, keeping the harness for the test."""
         orig(self, *a, **{**k, "agents": {"explainer", "investigator"}})
         seen["h"] = self
     H.AgentHarness.__init__ = init
@@ -216,6 +257,9 @@ def test_the_harness_runs_the_sub_agents_it_is_given():
 # ── the policy author and overrides with hours ───────────────────────────────
 
 def test_the_author_grammar_drafts_a_floor_with_hours():
+    """The author's grammar turns "keep downtown above 10 Mbit/s by day" into a disabled per-cell floor
+    override with hours, resolves sites and the network, and says unclear for an unknown place.
+    """
     from agent.subagents.author import draft_rules, resolve
     sectors = ["S1/C1", "S1/C2", "S2/C1", "gNB01/C1"]
     d = draft_rules("Keep downtown above 10 Mbit/s by day.", sectors)["override"]
@@ -227,6 +271,7 @@ def test_the_author_grammar_drafts_a_floor_with_hours():
 
 
 def test_the_author_gate_refuses_an_out_of_bounds_floor_and_replays_a_good_one():
+    """A drafted floor outside the parameter's bounds is refused by the policy checks; a sound one passes."""
     from agent.subagents.author import gate
     bad = gate({"name": "x", "sectors": ["S1/C1"], "params": {"sector_floor_mbps": 80.0}, "group": "per_cell"}, [])
     assert bad["errors"] and "sector_floor_mbps" in bad["errors"][0]
@@ -235,6 +280,9 @@ def test_the_author_gate_refuses_an_out_of_bounds_floor_and_replays_a_good_one()
 
 
 def test_override_hours_and_the_sector_floor_rule(tmp_path):
+    """An override with hours wrapping midnight applies only in them: at night the floored sector is blocked
+    from sleep and woken; by day it may sleep.
+    """
     import shutil
     import yaml
     from agent.energy_policy.rules import evaluate
@@ -249,6 +297,7 @@ def test_override_hours_and_the_sector_floor_rule(tmp_path):
     params = params_for(replace(DEFAULT_POLICY, per_cell=True), spec=spec)
 
     def state(hour, sleeping=()):
+        """The two-cell state at this hour."""
         return build_state(spec, cell_ids=[0, 1], utilization={0: 3.0, 1: 3.0}, sleeping=list(sleeping),
                            n12_prb={0: 10.0, 1: 10.0}, enabled_tools=set(), tool_data={}, role_blocked=None,
                            throughput_mbps=9.0, intent_mbps=5.0,
@@ -263,6 +312,9 @@ def test_override_hours_and_the_sector_floor_rule(tmp_path):
 # ── the gate ─────────────────────────────────────────────────────────────────
 
 def test_the_gate_passes_our_prompts_and_fails_broken_ones(tmp_path, capsys):
+    """The eval gate passes the shipped prompts and fails a prompt with an unknown reply, an undescribed tool,
+    a bad example or an unknown parameter, and restores the prompt folder afterwards.
+    """
     from eval import gate
     import agent.prompts as P
     orig = P.PROMPTS_DIR
@@ -301,6 +353,7 @@ def test_an_agentic_stand_in_day_matches_full_ops_calls_no_llm_on_normal_steps_a
     base = run(common.connect_scenario(""), "5 Mbps", 40, **kw)
 
     def key(r):
+        """A step's decisions: the approved actions and the rejections with their rules."""
         return ([(a["action"], a["cell_id"]) for a in r["approved_actions"]],
                 [(a["cell_id"], a.get("rejected_by")) for a in r["rejected_actions"]])
     assert [key(r) for r in rows] == [key(r) for r in base]

@@ -21,6 +21,10 @@ change does closed loop is measured by running it (experiments/ops_ab.py).
 --write puts the report in policies/energy/replay_report.json and REPLAY_REPORT.md, with the folder's hash.
 `python -m agent.energy_policy check` refuses the policy folder when the report's hash is not the folder's:
 a change to the policy files ships with the replay report that shows what it changes.
+
+Role in the harness: the release check of a policy change, run offline. __main__.py's `shadow` command replays
+each day through replay.py and calls shadow_day() on it; `check` calls check_report(), so a policy folder
+whose files no longer match its replay report is refused.
 """
 from __future__ import annotations
 
@@ -35,6 +39,9 @@ REPORT_MD = "REPLAY_REPORT.md"
 
 
 def _trouble(k: dict, intent: float) -> bool:
+    """True when a sector's KPIs show trouble: its coverage cell over 85 % PRB, or its users measured but
+    under the intent.
+    """
     return k.get("n12_prb", 0.0) > COVERAGE_PRB_MAX or 0.0 < k.get("avg_qos", 0.0) < intent
 
 
@@ -102,6 +109,7 @@ def shadow_day(run_dir: str | Path, rep: dict) -> dict:
 
 
 def totals(days: list[dict]) -> dict:
+    """The days' figures summed, plus the number of days and of days on which the policy differs."""
     keys = ("sleeps_logged", "given_up", "given_up_asleep_h", "given_up_kwh_est", "given_up_rolled_back",
             "given_up_breach_steps", "rolled_back_logged", "new_sleeps", "new_near_trouble",
             "wake_steps_differing", "kwh_saved_logged")
@@ -112,6 +120,7 @@ def totals(days: list[dict]) -> dict:
 
 
 def to_markdown(report: dict) -> str:
+    """The report as REPLAY_REPORT.md: a verdict line and one table row per day plus the totals."""
     t = report["totals"]
     verdict = ("The policy makes the same decisions as the recorded days at every compared step."
                if not t["days_differing"] else
@@ -137,11 +146,13 @@ def to_markdown(report: dict) -> str:
 
 
 def report(days: list[dict], policy_hash: str) -> dict:
+    """The report written next to the policy: its hash, when it was made, the days and their totals."""
     return {"policy_hash": policy_hash, "made": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "days": days, "totals": totals(days)}
 
 
 def write(rep: dict, folder: Path) -> None:
+    """Write the report as replay_report.json and REPLAY_REPORT.md into the policy folder."""
     (folder / REPORT_JSON).write_text(json.dumps(rep, indent=1) + "\n")
     (folder / REPORT_MD).write_text(to_markdown(rep))
 

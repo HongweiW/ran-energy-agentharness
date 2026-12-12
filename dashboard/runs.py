@@ -63,6 +63,7 @@ def _kind(condition: str) -> str:
 
 
 def _read_rows(run_dir: Path) -> list[dict]:
+    """The run's log rows, up to a line still being written (not yet valid JSON); [] before the first step."""
     path = run_dir / "iterations.jsonl"
     if not path.exists():
         return []
@@ -108,6 +109,9 @@ def run_summary(run_dir: Path, running: bool | None = None) -> dict:
 
 
 def _cells(state: dict) -> dict:
+    """Per sector, what the page draws: N1 and N12 PRB, the users' throughput, asleep or not, and the user and
+    uplink figures where the backend reports them.
+    """
     extra = ("n1_ues", "n12_ues", "n1_ul_prb", "n12_ul_prb", "p5_qos")     # where the backend reports them (step 4)
     return {k: {"n1_prb": round(v.get("n1_prb", 0.0), 1), "n12_prb": round(v.get("n12_prb", 0.0), 1),
                 "qos": round(v.get("avg_qos", 0.0), 3), "asleep": bool(v.get("n1_sleeping")),
@@ -138,6 +142,9 @@ def _power(cells: dict, ops_energy: dict | None = None, p_deep_w: float = 20.0) 
 
 
 def _actions(acts: list[dict], keys: list[str]) -> list[dict]:
+    """Actions as the page shows them: with the sector name, the reason, and where logged the rule ids, the
+    rule that rejected it and who proposed it.
+    """
     out = []
     for a in acts or []:
         cid = a.get("cell_id")

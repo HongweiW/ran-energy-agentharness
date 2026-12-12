@@ -111,4 +111,7 @@ def lever_lines(spec: Spec, lo, plan: dict, state: State, params: dict[str, Any]
 
 
 def _says(spec: Spec, env, as_: str) -> str:
+    """The says of the exit rules of one kind (planned or required), rendered and joined, for the reason of a
+    wake line; the kind's name when none has a say.
+    """
     return "; ".join(r.say.render(env) for r in spec.exits if r.as_ == as_ and r.say) or as_

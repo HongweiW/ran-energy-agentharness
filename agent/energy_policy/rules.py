@@ -43,6 +43,11 @@ from tools.interference import joint_check as interference_joint_check
 
 @dataclass
 class Outcome:
+    """The carrier_sleep rules' result for one step: the sleep candidates and, per rule, the cells it held
+    out, blocked or woke, the guards that held, the set checks' drops, the planned and required wakes, the
+    derived values the says read, and the rules that had no data. agent/context.assemble turns it into the
+    SLEEP and WAKE lists and logs rule_hits() and skipped.
+    """
     candidates: list[int]
     not_met: dict[str, list[int]]          # enter rule -> cells it held out
     blocked: dict[str, list[int]]          # block rule -> cells it blocked (any state)
@@ -70,6 +75,9 @@ def env_for(spec: Spec, state: State, params: dict[str, Any], cell: int | None =
     cache = {} if cache is None else cache
 
     def derived(name: str) -> Any:
+        """A derived value of rules.yaml, computed once per step (network-wide) and cached; an Unavailable is
+        cached too and raised again on every read.
+        """
         if name not in cache:
             try:
                 cache[name] = spec.derived[name].eval(env_for(spec, state, params, None, cache))
@@ -102,11 +110,18 @@ def _check(rule: Rule, env: Env) -> tuple[bool | None, str]:
 
 
 def evaluate(spec: Spec, state: State, params: dict[str, Any]) -> Outcome:
+    """Evaluate the carrier_sleep rules for one step, in the file's order: per cell the enter and block rules,
+    then the network guards (any that holds empties the candidates), then the together checks on the
+    candidates as a set, then the exit rules for the wakes. Returns the Outcome.
+    """
     spec = spec.active(params)
     cache: dict = {}
     skipped: dict[str, list[int]] = {}
 
     def holds(rule: Rule, env: Env, cell: int | None) -> bool | None:
+        """Whether the rule holds for a cell (None: an input is unavailable). A rule that lacked a measured or
+        dataset input is recorded in skipped, so the log shows rules that could not be checked.
+        """
         h, missing = _check(rule, env)
         src = str(spec.inputs.get(missing, {}).get("source", ""))
         if h is None and (src == "kpi" or src.startswith("dataset:")):
@@ -181,6 +196,7 @@ class LeverOutcome:
         return out
 
     def rule_hits(self) -> dict[str, list[int]]:
+        """{rule id: cells} for every capacity-lever rule that acted this step."""
         return {k: v for group in (self.not_met, self.blocked, self.restore) for k, v in group.items() if v}
 
 
@@ -193,6 +209,7 @@ def evaluate_levers(spec: Spec, state: State, params: dict[str, Any]) -> LeverOu
     skipped: dict[str, list[int]] = {}
 
     def holds(rule: Rule, env: Env, cell: int) -> bool | None:
+        """As evaluate.holds, for the capacity-lever rules of one cell."""
         h, missing = _check(rule, env)
         src = str(spec.inputs.get(missing, {}).get("source", ""))
         if h is None and (src == "kpi" or src.startswith("dataset:")):

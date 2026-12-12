@@ -14,6 +14,11 @@ Where others' text enters a prompt:
 instructions_in() is a pattern check, not a classifier: it catches the common shapes (an order to ignore or
 override, a role or system tag, an order to select, sleep or approve) and is backed by the framing, which the
 model-tier eval measures (eval/eval_injection.py).
+
+Role in the harness: the input side of governance (plan step 9). agent/catalog.py runs instructions_in() and
+as_data() on every catalog entry before discovery sees it; agent/roles.py passes dataset strings through
+field() before they reach the Planner's tool block or a rule's reason. eval/eval_injection.py measures how
+well the framing holds against a model.
 """
 from __future__ import annotations
 

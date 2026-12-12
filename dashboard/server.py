@@ -62,6 +62,7 @@ CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; c
 
 
 def _get_json(url: str, timeout: float = 1.5):
+    """GET a URL and parse its JSON; None when it does not answer in time (an LLM server that is not up)."""
     try:
         with urllib.request.urlopen(url, timeout=timeout) as r:
             return json.load(r)
@@ -122,6 +123,9 @@ def meta() -> dict:
 
 
 def list_runs() -> list[dict]:
+    """A summary of every run folder under output/, newest first; a folder that cannot be read is listed with
+    its error.
+    """
     out = []
     for d in OUTPUT_DIR.glob("run_*"):
         if d.is_dir():
@@ -205,10 +209,13 @@ def launch(body: dict) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
+    """The HTTP handler: the JSON API under /api/ and the static page for every other path."""
     def log_message(self, fmt, *args):     # quiet: the UI polls every second
+        """Log nothing: the page polls every second."""
         pass
 
     def _send(self, code: int, body: bytes, ctype: str = "application/json") -> None:
+        """Send a response with this status, body and content type, never cached."""
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
@@ -217,9 +224,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, obj, code: int = 200) -> None:
+        """Send an object as JSON with this status."""
         self._send(code, json.dumps(obj).encode())
 
     def _run_dir(self, q) -> Path | None:
+        """The run folder named by ?id=, or None when it is missing or tries to leave output/."""
         run_id = (q.get("id") or [""])[0]
         d = OUTPUT_DIR / run_id
         if not run_id or "/" in run_id or ".." in run_id or not d.is_dir():
@@ -227,9 +236,11 @@ class Handler(BaseHTTPRequestHandler):
         return d
 
     def _who(self) -> tuple[str, str] | None:
+        """(user, role) of the caller from the Authorization header (dashboard/auth.py)."""
         return AUTH.who(self.headers.get("Authorization"))
 
     def do_GET(self):
+        """Every GET: the API calls (sign-in checked first), else a file of dashboard/static/."""
         u = urlparse(self.path)
         q = parse_qs(u.query)
         try:
@@ -267,6 +278,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": repr(exc)}, 500)
 
     def do_POST(self):
+        """Every POST, for operators only: approve or override (a reason is required; logged with the user),
+        launch a run, or stop one this server started.
+        """
         u = urlparse(self.path)
         q = parse_qs(u.query)
         try:
@@ -313,6 +327,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    """CLI: set up sign-in for the host, then serve the dashboard until interrupted."""
     ap = argparse.ArgumentParser(description="RAN energy harness demo dashboard")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8090)
