@@ -1,81 +1,116 @@
-# Harness explainer
+# Harness explainer (v2)
 
-A local web page that runs one 15-minute step of the full harness live, then lets you walk through
-how that step was decided. It shows every message between the actors. For each one it shows where
-the data came from (a synthetic file, the traffic schedule, or the oCUDU DU's reports), which rule
-decided and where that rule is in the code, and the exact prompt and reply of each LLM.
+A local web page that runs one 15-minute step of the full harness live, then lets you walk through how that
+step was decided. It shows every message between the actors. For each message it shows where the data came
+from, which rule or model decided and where that rule is in the code, and the exact prompt and reply of each
+LLM. **NEW** chips mark everything added since the baseline harness of Dec 10 (commit `fc6d03a`). The
+**What's new** page lists each change, what the baseline did instead, and the steps that show it.
 
-The demo dashboard (`dashboard/`) plays whole days. The explainer runs only the time points where
-a decision is made, one scenario at a time.
+The first explainer, recorded on the baseline, is kept as `docs/HARNESS_MESSAGE_FLOW.html`. This one is
+`docs/HARNESS_MESSAGE_FLOW_V2.html`.
 
 ```bash
-~/agentran/ocudu_demo/scripts/llm.sh up        # Nemotron on vLLM, :8000 (LLM_HF_HOME=~/LLMModelsHW/ai_models)
-ocudu_rsg/run/run.sh up                        # only for the oCUDU scenarios
+~/agentran/ocudu_demo/scripts/llm.sh up        # Nemotron on vLLM, :8000
+ocudu_rsg/run/run.sh up                        # only for the oCUDU scenarios (not alongside MWC27 or tmexp)
 python -m ocudu_rsg.build_data                 # once: data/ocudu, the tools' data for the oCUDU topology
 .venv/bin/python explainer/server.py           # http://127.0.0.1:8091
 ```
 
+`EXPLAINER_STANDIN=1` runs the explained step with the stand-in Planner and Validator instead of Nemotron. Use
+it to check the explainer itself in seconds. `EXPLAINER_OCUDU_FAKE=1` runs the oCUDU variant on the fake
+transport.
+
 ## Saved snapshot (no server)
 
-`docs/HARNESS_MESSAGE_FLOW.html` is the same explainer as one self-contained file. It embeds the last
-finished run of each scenario on each network, so every step and message page opens from disk, with
-no server, LLM or oCUDU. Run live is hidden. Rebuild it after new runs:
-
 ```bash
-.venv/bin/python -m explainer.export        # → docs/HARNESS_MESSAGE_FLOW.html
+.venv/bin/python -m explainer.export --out docs/HARNESS_MESSAGE_FLOW_V2.html
 ```
+
+The export embeds the last finished run of each scenario on each network in one file. Every page opens from
+disk, without the server, the LLM or oCUDU. Run live is hidden in the snapshot.
 
 ## Layers
 
 | Page | Shows |
 |---|---|
-| `#/` scenarios | 12 scenarios in four groups (sleep, don't sleep, wake, Planner deviations). Pick the network (VIAVI mock or oCUDU live) at the top. **Run live** starts the step. The card shows whether its case happened the last time it ran |
-| `#/t/<id>` step | a sequence diagram of the step: Runner, Tools, Guidance, Planner, Harness rules, network (and the twin on oCUDU), Validator. Arrows are coloured by what decides there: DATA, NETWORK, CODE RULE or LLM. The diagram fills in live while the step runs |
-| `#/t/<id>/<stage>` stage | one message, worked through: a small data-path diagram, the source file and its provenance, the values at each stage, each rule with its condition, the values it read, what it gave, and its `file:line` with the code, and for the LLMs the system prompt, user message, reasoning (streamed) and the parsed answer |
+| `#/` scenarios | 22 scenarios in five groups: cells put to sleep, a rule keeps a cell awake, cells woken, held by operations, governance or coordination, and the models. Pick the network (VIAVI mock or oCUDU live) at the top. **Run live** starts the step. Each card shows the changes it demonstrates and what its last run observed |
+| `#/new` what's new | each change since the baseline: what it adds, what the baseline did, its rule ids and files, and links to the steps that show it |
+| `#/t/<id>` step | a sequence diagram over ten lanes: Runner, Network, Ops layer, Tools & sources, Policy engine, Planner, Harness rules, Sim 1, Validator, Governance. Arrows are coloured by what decides there (DATA, NETWORK, CODE RULE, LLM); a stage added since the baseline says NEW |
+| `#/t/<id>/<stage>` stage | one message, worked through: data paths, the values, each rule with its condition, inputs, result and `file:line`, the ops layer's chain of holds, the chain of harness rules from the Planner's answer to Sim 1, and for the LLMs the system prompt, user message, reasoning (streamed) and parsed answer |
 
 ## Scenarios
 
+Each scenario runs a short **lead-in** first with the stand-in Planner and Validator. The lead-in brings the
+network and the ops layer to the explained step: hysteresis streaks, cells asleep and their depth. A gap in
+the lead-in's times is a **clock jump**: the steps between are not run. The trace records the jump as staged.
+
 | # | Case | Time | How it is produced |
 |---|---|---|---|
-| 1 | night sleep approved | 02:00 | natural |
-| 2 | peak price widens the PRB gate 12% → 25% | 10:00 | natural (energy_pricing.csv peak tier) |
-| 3 | Validator vetoes after Sim 1 predicts a drop | 02:00 | **staged**: Sim 1 throughput set to 90% of the intent |
+| 1 | night: sleeps approved, deep, a few at a time | 00:15 | natural (lead-in 00:00) |
+| 2 | peak price widens the PRB gate (the baseline's behaviour) | 10:00 | natural, with `widen_gate_at_peak` switched on |
+| 3 | Validator vetoes after Sim 1 predicts a drop | 00:15 | **staged**: Sim 1 throughput set to 90% of the intent |
 | 4 | busy cells stay awake (PRB above the gate) | 09:30 | natural |
-| 5 | throughput guard | 18:30 | natural on the mock; on oCUDU the intent is raised (staged) because the network keeps its headroom |
-| 6 | active alarm blocks a sleep | 06:45 | natural (faults.csv, cell 0) |
-| 7 | interference: a neighbour would overload | 14:00 | **staged**: one neighbour's N1 PRB raised so the shifted load passes 85% |
-| 8 | surge forecast: wake before the ramp | 07:30 | natural; cells asleep at the start |
-| 9 | QoS below intent: reactive wake | 18:30 | natural on the mock; intent raised on oCUDU (staged) |
-| 10 | maintenance window: certified must-wake | 01:00 | natural (maintenance_windows.csv, cell 1; bound through the catalog) |
+| 5 | throughput guard | 18:30 | natural on the mock; on oCUDU the intent is raised if the network has more headroom (staged) |
+| 6 | an active alarm blocks a sleep | 06:45 | natural (faults.csv, cell 0) |
+| 7 | a neighbour would overload | 14:00 | **staged**: one neighbour's N1 PRB raised |
+| 8 | surge forecast: wake before the ramp, staggered | 07:30 | clock jump from 00:30 (cells asleep since the night) |
+| 9 | QoS below intent: reactive wake | 18:30 | clock jump from 00:15; on oCUDU the intent is raised if needed (staged) |
+| 10 | maintenance window: a certified must-stay-on cell | 01:00 | natural (maintenance_windows.csv, cell 1) |
 | 11 | Planner sleeps a non-candidate | 10:00 | **staged**: one sleep added to the Planner's parsed answer |
-| 12 | Planner returns nothing: fallback | 02:00 | **staged**: the Planner's reply is `[]` (no call) |
+| 12 | Planner answers nothing: fallback | 00:15 | **staged**: the reply is `[]` (no call) |
+| 13 | change control: hysteresis holds the first step | 00:00 | natural |
+| 14 | deep sleep ends before the morning ramp | 06:45 / 07:00 | the whole night on the mock (natural); a clock jump on oCUDU |
+| 15 | verification: a sleep rolled back | 00:30 | **staged**: the sleeping cell's coverage cell reads 93% PRB |
+| 16 | capacity levers: a cut instead of a sleep | 09:00 | natural, with `policies/multi_lever.yaml` |
+| 17 | the Planner agent on an exception | 21:30 | clock jump from 00:15, `policies/agentic.yaml`; the alarm on cell 0 is natural |
+| 18 | a scoped intent: downtown keeps its own floor | 10:00 | `policies/intents/downtown_day.yaml`; the floor is raised where no downtown sector is near it (staged) |
+| 19 | governance: a stadium sleep needs approval | 00:15 | `policies/governance/approve_stadium.yaml`; **staged**: the explainer plays the operator and rejects |
+| 20 | stale alarm feed: no new sleeps | 00:15 | VES source; **staged**: the feed's last event is an hour old |
+| 21 | memory: rolled back here on past days | 12:15 | `stadium_local`; the step 11 study's store on the mock, a staged record on oCUDU |
+| 22 | coordination: a budget and another function's lock | 00:15 | **staged**: a budget of one sleep and a load-balancing lock |
 
-A staged input is changed in memory only. The trace says what was changed, where, and from what to
-what, and every page of that step shows it. No file in `data/` is edited.
+A staged input is changed in memory only. The trace says what was changed, where, and from what to what, and
+every page of that step shows it. No file in `data/` or `policies/` is edited.
 
 ## How it works
 
-`server.py` starts `step.py` in its own process for each step. The tools fix their data folder when
-they are imported, so the mock (`data/synthetic`) and oCUDU (`data/ocudu`) cannot share a process.
-`step.py` runs the harness unchanged: `make_sim_fns`, `AgentHarness.run_iteration`, the five tools,
-the prompts, and the mock or oCUDU. It wraps functions at runtime to record what they read and
-returned: `agent.harness.assemble / plan / validate`, the tool queries, the simulators, the oCUDU
-transport, `parse_reports`, the twin, and the LLM. It writes the trace to
-`output/explainer/<id>.json` after every change, and the page polls that file.
+`server.py` starts `step.py` in its own process for each step, because the backend and the tools' data folder
+are read when the modules are imported. `step.py` builds `experiments/full_harness_vtzcycle.DayLoop` with the
+ops layer on (as the runner does by default) and the scenario's switches. It runs the lead-in, then swaps in
+recording LLM clients and runs one `DayLoop.step`. Hooks wrap the harness's functions from outside while that
+step runs:
 
-The LLM wrapper sends the same request that `experiments/common.get_llm`'s ChatOpenAI would
-(temperature 0.1, `LLM_MAX_TOKENS` 8192), but streams it and also records the reasoning that vLLM
-returns separately. The harness gets only the content, as it does in a real run.
+- the measurement and the simulators
+- the ops layer (`begin_step`, `shape`, `gate_wakes`, `gate_levers`, `precheck`, `end_step`)
+- governance (`begin_step`, `gate`)
+- the intents (`floors_at`)
+- the context builder and the policy engine (`assemble`, `evaluate`, `evaluate_exceptions`, `build_state`, `evaluate_levers`, `solve_levers`)
+- the Planner (`plan`, `run_agent` and the agent's tools)
+- the menu (`Menu.screen`, `screen_levers`, `why_not`)
+- the combined load-shift check
+- the Validator (`validate`, `CodeValidator.decide`)
+- the oCUDU transport, `parse_reports` and the twin
 
-Two things are recomputed by the explainer, because they are inline code in the harness: the
-per-cell guidance breakdown (`agent/context.assemble`) and the chain of harness rules between the
-Planner and Sim 1 (`AgentHarness.run_iteration`). Each page checks its recomputation against what
-the harness actually returned and says **match** or **MISMATCH**. A mismatch means the explainer's
-copy of the rules is out of date with the harness.
+The trace is written to `output/explainer_v2/<id>.json` after every change, and the page polls that file.
 
-Code references are resolved from the code on disk each time a step runs: functions with `inspect`,
-and rules by a line of text they contain. A reference that can no longer be found shows a warning
-rather than a wrong line.
+The LLM recorder sends what `experiments/common.get_local_llm`'s client sends to the local vLLM: key `EMPTY`,
+temperature 0.1, `LLM_MAX_TOKENS` (16384 here) and the reply's JSON Schema when the harness binds one. It
+streams the reply and also records the reasoning that vLLM returns separately. The harness gets only what
+ChatOpenAI would give it.
 
-Only one step runs at a time, because there is one oCUDU network and one GPU. A step takes about
-10–25 s on the mock and 1–1.5 min on live oCUDU.
+Logic written inline in `AgentHarness._step` is recomputed by the explainer and checked against what the
+harness returned:
+
+- the chain from the Planner's answer to Sim 1's input
+- veto-only and fail-closed, then the coordination locks
+- the mode, when the agentic layer is on
+
+The ops layer's rollbacks are recomputed from the measurement as well. Each check says **match** or
+**MISMATCH**. A mismatch means the explainer's copy is out of date with the harness.
+
+Code references are resolved from the code on disk each time a step runs. A reference that is no longer found
+shows a warning rather than a wrong line. Only one step runs at a time.
+
+Files: `scenarios.py` (the catalogue, What's new, the checks), `step.py` (the recorder), `trace.py`,
+`hooks.py`, `server.py`, `export.py` and `static/`. All but `scenarios.py` and `step.py` are the
+hw-code-explainer kit, extended with the NEW chips and the What's new page.
