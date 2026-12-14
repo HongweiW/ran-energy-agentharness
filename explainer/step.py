@@ -41,6 +41,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 from explainer import scenarios as S  # noqa: E402
+from explainer.layout import LANES, PLAN, ROLES  # noqa: E402
 from explainer.hooks import replace as hook_replace  # noqa: E402
 from explainer.trace import (Trace, chain, check as mirror, code, flow, items, kv, messages, note,  # noqa: E402
                              ref_block, ref_func, ref_text, rule, table, text)
@@ -53,49 +54,7 @@ CM = "experiments/common.py"
 OPS = "agent/ops.py"
 GOV = "agent/governance.py"
 
-LANES = [
-    {"id": "runner", "title": "Runner", "sub": "DayLoop.step", "kind": "data"},
-    {"id": "network", "title": "Network", "sub": "mock / oCUDU / geo twin", "kind": "io"},
-    {"id": "ops", "title": "Ops layer", "sub": "agent/ops.py · NEW", "kind": "code"},
-    {"id": "data", "title": "Tools & sources", "sub": "tools/", "kind": "data"},
-    {"id": "policy", "title": "Policy engine", "sub": "policies/energy", "kind": "code"},
-    {"id": "planner", "title": "Planner", "sub": "LLM / agent / solver", "kind": "model"},
-    {"id": "harness", "title": "Harness rules", "sub": "agent/harness.py", "kind": "code"},
-    {"id": "twin", "title": "Sim 1", "sub": "twin / mock", "kind": "io"},
-    {"id": "validator", "title": "Validator", "sub": "LLM / code", "kind": "model"},
-    {"id": "gov", "title": "Governance", "sub": "gate · NEW", "kind": "code"},
-]
-
-# Every stage a step can have, in the harness's order; `when` says which configuration has it.
-PLAN = [
-    {"key": "setup", "title": "Scenario and lead-in", "kind": "data", "frm": "runner", "to": "runner"},
-    {"key": "observe", "title": "Measure the network", "kind": "io", "frm": "network", "to": "runner"},
-    {"key": "verify", "title": "Verify the sleeping cells", "kind": "code", "frm": "runner", "to": "ops", "new": "ops"},
-    {"key": "operator", "title": "Operator's events", "kind": "data", "frm": "runner", "to": "gov",
-     "new": "governance", "when": "governance"},
-    {"key": "intents", "title": "Intents to floors", "kind": "data", "frm": "runner", "to": "policy",
-     "new": "intents", "when": "intents"},
-    {"key": "tools", "title": "Tools and sources", "kind": "data", "frm": "data", "to": "policy"},
-    {"key": "rules", "title": "Policy rules", "kind": "code", "frm": "policy", "to": "policy"},
-    {"key": "shape", "title": "Ops layer shapes the guidance", "kind": "code", "frm": "policy", "to": "ops",
-     "new": "ops"},
-    {"key": "levers", "title": "Capacity levers", "kind": "code", "frm": "policy", "to": "policy", "new": "levers",
-     "when": "levers"},
-    {"key": "mode", "title": "Exceptions decide the mode", "kind": "code", "frm": "policy", "to": "planner",
-     "new": "agentic", "when": "agentic"},
-    {"key": "planner", "title": "Planner", "kind": "model", "frm": "harness", "to": "planner"},
-    {"key": "menu", "title": "Harness rules before Sim 1", "kind": "code", "frm": "planner", "to": "harness"},
-    {"key": "sim1", "title": "Sim 1: test", "kind": "io", "frm": "harness", "to": "twin"},
-    {"key": "precheck", "title": "Pre-check per sector", "kind": "code", "frm": "twin", "to": "ops", "new": "ops"},
-    {"key": "validator", "title": "Validator", "kind": "model", "frm": "harness", "to": "validator"},
-    {"key": "veto", "title": "Veto-only and fail-closed", "kind": "code", "frm": "validator", "to": "harness"},
-    {"key": "gate", "title": "Coordination and governance", "kind": "code", "frm": "harness", "to": "gov",
-     "new": "governance", "when": "gate"},
-    {"key": "sim2", "title": "Sim 2: apply", "kind": "io", "frm": "gov", "to": "network"},
-    {"key": "account", "title": "Energy booked", "kind": "code", "frm": "network", "to": "ops", "new": "ops"},
-    {"key": "log", "title": "Trace and log", "kind": "data", "frm": "runner", "to": "runner", "new": "observability"},
-    {"key": "outcome", "title": "Outcome", "kind": "code", "frm": "runner", "to": "runner"},
-]
+# The lanes and the plan (every stage a step can have, with its arrow) live in explainer/layout.py
 
 
 # ── the explained step's state, shared by the hooks ──────────────────────────
@@ -435,8 +394,8 @@ def explain_geo(st: dict, phase: str) -> None:
     """Where the geo twin's report came from: the day's people, the users, their cells and channels, the
     scheduler, the three snapshots; with a recomputation of the same report (the twin is deterministic, which
     is what lets Sim 1 and Sim 2 of a step see the same people)."""
-    import geo_twin.network as gn
-    import geo_twin.people as gp
+    import geotwin.network as gn
+    import geotwin.people as gp
     import geo_twin.twin as gt
     tr = B.tr
     q = next((x for x in reversed(B.geo_q) if x["phase"] == phase), None)
@@ -1019,7 +978,10 @@ def emit_tools(ctx: dict, block: str, kw: dict) -> None:
                          ["cell", "N1 PRB %", "worst neighbour after", "own coverage cell after", "verdict"], rows[:24],
                          note=f"{f}: a sleeping cell's load moves to its neighbours by these fractions, and to its own "
                               f"coverage (N12) cell (× coverage_capacity_ratio {pol.coverage_capacity_ratio:g}); a "
-                              f"neighbour over {pol.overload_threshold_pct:g}% is an OVERLOAD RISK (blk.load_shift)."),
+                              f"neighbour over {pol.overload_threshold_pct:g}% is an OVERLOAD RISK (blk.load_shift). "
+                              f"A rough, linear prediction of the impact, not an RF model: fixed fractions times "
+                              f"current PRB. Fractions from {prov}. A production deployment should calibrate them on "
+                              f"measured handover/PRB data."),
                code("interference.query", ref_func(itf.query, 50)))
         tr.data["stages"][-1]["sections"][-2]["new"] = "loadshift"
         p = ctx.get("energy_pricing") or {}
@@ -1919,7 +1881,7 @@ def run(sid: str, variant: str, out: Path) -> None:
     run_dir = ROOT / S.TRACE_DIR / "runs" / tid
     run_dir.mkdir(parents=True, exist_ok=True)
     model = "stand-ins (EXPLAINER_STANDIN=1)" if standin else (os.getenv("LLM_MODEL") or "nemotron")
-    tr = Trace(out, {"scenario": sc, "variant": variant, "lanes": LANES,
+    tr = Trace(out, {"scenario": sc, "variant": variant, "lanes": LANES, "roles": ROLES,
                      "plan": build_plan(sc, cfg, agentic, levers),
                      "meta_line": [f"{t_step} virtual time", {"mock": "VIAVI mock", "ocudu": "oCUDU live", "geo": "geo twin"}[variant],
                                    f"lead-in {len(lead)} step(s)", f"Planner/Validator: {model}",

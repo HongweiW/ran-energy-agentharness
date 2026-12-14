@@ -6,6 +6,12 @@ This plan replaces those shortcuts with one small system-level model of the netw
 mock, oCUDU and the generated history from it. Each step is small enough to finish, test and commit on its own. Where
 this plan and the code disagree, the code wins.
 
+*Since 2026-12-14 the model is its own project, **geoTwin** (`../geoTwin`, package `geotwin`): `layout`, `radio`,
+`people` and `network` moved there unchanged in output (its golden test pins this), `world.yaml` became its
+scenario `configs/viavi_7site.yaml`, and the constants that were in code (CQI table, losses, scheduler, mobility,
+sessions, each kind's daily schedule) became its `defaults.yaml`. `geo_twin/` here keeps the harness side: Twin
+and GeoSimulation, `calibrate.py`, `build_data.py`. Paths below are as they were when each step was written.*
+
 ## Why the data looks artificial today
 
 | What you see | Where it comes from |

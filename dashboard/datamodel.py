@@ -3,7 +3,7 @@ coverage, its link tables and its calibration to VIAVI.
 
 Role in the dashboard: GET /api/datamodel (dashboard/server.py) returns explain(), computed once per
 process (about two seconds: the coverage maps and three days of people). Everything comes from the files
-the twin itself reads (geo_twin/world.yaml, geo_twin/calibration.json, profiles/), so the page shows the
+the twin itself reads (the geotwin scenario, viavi_7site by default; geo_twin/calibration.json; profiles/), so the page shows the
 numbers the simulation uses, not a copy that could drift.
 """
 from __future__ import annotations
@@ -65,12 +65,12 @@ def _coverage(world, maps) -> dict:
     return out
 
 
-def _o2i(radio) -> list[dict]:
+def _o2i(radio, world) -> list[dict]:
     """Building-entry loss (dB) at the wall, per band and building type: why indoor users fall to N12."""
-    return [{"band": b, "freq_ghz": f,
-             "low": round(float(radio.o2i_loss(f, np.array([False]), np.array([0.0]))[0]), 1),
-             "high": round(float(radio.o2i_loss(f, np.array([True]), np.array([0.0]))[0]), 1)}
-            for b, f in (("N1", 2.1), ("N12", 0.7))]
+    return [{"band": b, "freq_ghz": spec["freq_ghz"],
+             "low": round(float(radio.o2i_loss(spec["freq_ghz"], np.array([False]), np.array([0.0]))[0]), 1),
+             "high": round(float(radio.o2i_loss(spec["freq_ghz"], np.array([True]), np.array([0.0]))[0]), 1)}
+            for b, spec in world.bands.items()]
 
 
 def _calibration() -> dict | None:
@@ -88,10 +88,11 @@ def _calibration() -> dict | None:
 @lru_cache(maxsize=1)
 def explain() -> dict:
     """Everything the page draws, as JSON-ready values (cached: the world does not change while serving)."""
-    from geo_twin import layout, people, radio
+    from geo_twin.twin import load_world
+    from geotwin import people, radio
     from tools.traffic_profile import available as available_profiles
 
-    world = layout.load()
+    world = load_world()
     maps = radio.maps_for(world)
     sites = []
     for c in world.n1:
@@ -101,7 +102,7 @@ def explain() -> dict:
             sites.append(site)
         site["sectors"][c.sector] = {"azimuth": c.azimuth, "cell_id": c.sector_idx}
     return {
-        "places": list(people.PLACES),
+        "places": list(world.places),
         "sites": sites,
         "zones": [{"name": z.name, "kind": z.kind, "x": z.x, "y": z.y, "r": z.r, "indoor": z.indoor}
                   for z in world.zones],
@@ -116,8 +117,8 @@ def explain() -> dict:
         "calendar": world.calendar,
         "days": _days(world, people),
         "coverage": _coverage(world, maps),
-        "cqi": {"sinr_db": radio.CQI_SINR_DB.tolist(), "se": radio.CQI_SE.tolist()},
-        "o2i": _o2i(radio),
+        "cqi": {"sinr_db": list(world.radio["cqi_table"]["sinr_db"]), "se": list(world.radio["cqi_table"]["se"])},
+        "o2i": _o2i(radio, world),
         "calibration": _calibration(),
         "profiles": [{"id": p["id"], "name": p["name"], "description": p["description"], "phases": p["phases"]}
                      for p in available_profiles()],

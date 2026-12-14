@@ -4,7 +4,7 @@
   --muted: light-dark(#5e646e, #98a0aa); --line: light-dark(#dde0e4, #30343c); --soft: light-dark(#eef0f3, #252930);
   --accent: light-dark(#2f5fd0, #7ea2ff);
   --k-data: light-dark(#13836f, #3cc1a6); --k-code: light-dark(#a66d00, #e0a83a); --k-model: light-dark(#6a48c9, #a68bff);
-  --k-io: light-dark(#c75a16, #f08a4b);
+  --k-io: light-dark(#c75a16, #f08a4b); --k-hand: light-dark(#8a8f98, #7d838c);
   --ok: light-dark(#1b8048, #4cc27f); --warn: light-dark(#a86a00, #e2a845); --bad: light-dark(#bf3324, #ef6b5c);
   --staged: light-dark(#fff4dc, #3a2f17); --staged-line: light-dark(#e7b54a, #8a6a24);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -86,6 +86,11 @@ h3 { font-size: 15px; margin: 0 0 6px; }
 .seq .hit { fill: transparent; }
 .seq .msg:hover .hit { fill: var(--soft); }
 .seq .pending { opacity: .35; }
+.seq .hand line { stroke: var(--k-hand); stroke-width: 1.4; stroke-dasharray: 5 4; }
+.seq .hand text { font: italic 11px system-ui, sans-serif; fill: var(--muted); }
+.roles { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 6px 14px; margin: 4px 0 12px;
+  padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
+.roles b { display: block; font-size: 12.5px; } .roles span { color: var(--muted); }
 .seq .running .lbl { fill: var(--accent); }
 @keyframes pulse { 50% { opacity: .35; } }
 .seq .running line, .seq .running path { animation: pulse 1.2s infinite; }

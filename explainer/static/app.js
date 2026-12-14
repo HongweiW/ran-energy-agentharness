@@ -209,18 +209,28 @@ function renderTrace(d) {
   const plan = d.plan && d.plan.length ? d.plan : d.stages;
   const rows = plan.map((p) => have[p.key] || { ...p, status: d.status === "running" ? "pending" : "skipped", summary: d.status === "running" ? "" : "not reached" });
   for (const s of d.stages) if (!plan.some((p) => p.key === s.key)) rows.push(s);   // stages outside the plan
-  const W = Math.max(900, 170 * L.length), top = 54, rh = 50, pad = 70;
+  const W = Math.max(900, 170 * L.length), top = 54, rh = 50, ch = 30, pad = 70;
   const x = Object.fromEntries(L.map((l, i) => [l.id, L.length === 1 ? W / 2 : pad + i * ((W - 2 * pad) / (L.length - 1))]));
-  const H = top + rows.length * rh + 20;
-  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Message sequence of the step"><defs>${["data", "io", "code", "model"].map((k) =>
+  // Each arrow starts where the last one ended: when a message starts on another lane, a dashed hand-off
+  // (the result going back to the caller) is drawn first, labelled with the stage's `via`
+  const ends = (s) => { const a = s.frm in x ? s.frm : L[0].id; return [a, s.to in x ? s.to : a]; };
+  let cur = null, H = top;
+  const laid = rows.map((s) => { const [a, b] = ends(s), hand = cur && cur !== a ? cur : null; cur = b;
+    const r = { s, a, b, hand, yh: H + 14, y: H + (hand ? ch : 0) + 24 }; H += (hand ? ch : 0) + rh; return r; });
+  H += 20;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Message sequence of the step"><defs>${["data", "io", "code", "model", "hand"].map((k) =>
     `<marker id="ah-${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--k-${k})"/></marker>`).join("")}</defs>`;
   for (const l of L) svg += `<text class="lane-h" x="${x[l.id]}" y="18" text-anchor="middle">${esc(l.title)}</text>
     <text class="lane-s" x="${x[l.id]}" y="33" text-anchor="middle">${esc(l.sub || "")}</text>
     <line class="life" x1="${x[l.id]}" y1="40" x2="${x[l.id]}" y2="${H - 6}"/><rect x="${x[l.id] - 26}" y="38" width="52" height="3" fill="var(--k-${l.kind || "code"})" rx="1"/>`;
-  rows.forEach((s, i) => {
-    const y = top + i * rh + 24, k = s.kind || "code";
-    const a = s.frm in x ? s.frm : L[0].id, b = s.to in x ? s.to : a;
+  for (const { s, a, b, hand, yh, y } of laid) {
+    const k = s.kind || "code";
     const cls = s.status === "pending" || s.status === "skipped" ? "pending" : s.status === "running" ? "running" : s.status === "error" ? "error" : "";
+    if (hand) {
+      const dir = x[a] > x[hand] ? 1 : -1, hx = Math.min(x[a], x[hand]) + 6;
+      svg += `<g class="hand ${cls}"><line x1="${x[hand] + 4 * dir}" y1="${yh}" x2="${x[a] - 4 * dir}" y2="${yh}" marker-end="url(#ah-hand)"/>
+        ${s.via ? `<text x="${hx}" y="${yh - 5}">${esc(s.via)}</text>` : ""}</g>`;
+    }
     const href = have[s.key] ? `#/t/${enc(d.id)}/${enc(s.key)}` : null;
     let shape, lx, anchor = "middle";
     if (a === b) { shape = `<path d="M${x[a]},${y - 6} h46 v16 h-44" fill="none" stroke="var(--k-${k})" stroke-width="2" marker-end="url(#ah-${k})"/>`; lx = x[a] + 54; anchor = "start"; }
@@ -229,13 +239,15 @@ function renderTrace(d) {
       shape = `<line x1="${x[a] + 4 * dir}" y1="${y}" x2="${x[b] - 4 * dir}" y2="${y}" stroke="var(--k-${k})" stroke-width="2" marker-end="url(#ah-${k})"/>`;
       lx = (x[a] + x[b]) / 2;
       if (lx < 260) { lx = Math.min(x[a], x[b]) + 6; anchor = "start"; }   // keep the text inside the left edge
+      if (lx > W - 260) { lx = Math.max(x[a], x[b]) - 6; anchor = "end"; }   // and inside the right edge
     }
     const sum = (s.summary || (s.status === "running" ? "running…" : "")).slice(0, 110);
     svg += `<g class="msg ${cls}" ${href ? `data-href="${href}"` : ""}><rect class="hit" x="${Math.min(x[a], x[b]) - 30}" y="${y - 22}" width="${Math.abs(x[b] - x[a]) + 280}" height="${rh - 4}" rx="6"/>
       ${shape}<text class="lbl" x="${lx}" y="${y - 7}" text-anchor="${anchor}">${esc(s.title)}${s.elapsed_s >= 1 ? ` · ${s.elapsed_s.toFixed(0)} s` : ""}${s.new ? `<tspan class="newt"> NEW · ${esc((wnOf(s.new) || {}).step || s.new)}</tspan>` : ""}</text>
       <text class="sum" x="${lx}" y="${y + 15}" text-anchor="${anchor}">${esc(sum)}</text></g>`;
-  });
-  $("#view").innerHTML = headerBlock(d) + `<h2>The messages of this step</h2><p class="lead small">Top to bottom in the order they happen. Click a message to see how it was built.</p>${legend()}<div class="seq">${svg}</svg></div>`;
+  }
+  const roles = (d.roles || []).length ? `<div class="roles">${d.roles.map(([t, b]) => `<div><b>${esc(t)}</b><span>${esc(b)}</span></div>`).join("")}</div>` : "";
+  $("#view").innerHTML = headerBlock(d) + `<h2>The messages of this step</h2>${roles}<p class="lead small">Top to bottom in the order they happen. An arrow is a call, from the caller to the actor doing the work; its label says what came back. A dashed grey arrow is a result handed back to the caller. Click a message to see how it was built.</p>${legend()}<div class="seq">${svg}</svg></div>`;
   document.querySelectorAll(".msg[data-href]").forEach((g) => g.addEventListener("click", () => { location.hash = g.dataset.href; }));
 }
 

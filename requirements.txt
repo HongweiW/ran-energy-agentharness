@@ -14,3 +14,6 @@ jupyter>=1.0
 
 # oCUDU backend (ocudu_rsg/)
 websockets>=12.0
+
+# The geo twin (MOCK_RSG_MODEL=geo, OCUDU_USERS=geo, data/geo): its own project, checked out next to this one
+-e ../geoTwin

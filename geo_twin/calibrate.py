@@ -21,8 +21,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from geo_twin import layout, network, people, radio
-from geo_twin.twin import CALIBRATION_PATH
+from geotwin import layout, network, people, radio
+from geo_twin.twin import CALIBRATION_PATH, load_world
 from tools.traffic_profile import WEEKDAY, ratio_at
 
 VIAVI_PATH = Path(__file__).parent.parent / "mock_rsg" / "viavi_calibration.json"
@@ -76,7 +76,7 @@ def _golden(f, lo: float, hi: float, tol: float = 0.005) -> float:
 def fit(world: layout.World | None = None, viavi_path: Path = VIAVI_PATH, every: int = 1,
         max_sets: int = 6) -> dict:
     """Fit se_scale on the all-awake levels and score the sleeping sets VIAVI logged."""
-    world = world or layout.load()
+    world = world or load_world()
     viavi = json.loads(Path(viavi_path).read_text())
     levels = sorted(float(k) for k in viavi["profiles"])
     target = {lv: viavi["profiles"][_key(viavi, lv)]["tp_by_sleeping_set_mbps"][""] for lv in levels}

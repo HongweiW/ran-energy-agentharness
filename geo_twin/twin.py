@@ -1,4 +1,4 @@
-"""The geo twin as a simulator: Twin (the world, its maps, its days, its calibration) and GeoSimulation.
+"""The geo twin in the harness: the geotwin package (../geoTwin) behind the VIAVI SDK's call surface.
 
 Role in the harness: mock_rsg.Scenario hands out a GeoSimulation instead of its own MockSimulation when
 MOCK_RSG_MODEL=geo. GeoSimulation has the call surface experiments/common.make_sim_fns uses (start /
@@ -7,20 +7,21 @@ Like VIAVI, each simulation starts with every cell awake and the caller replays 
 people, their activity and the fading at a given time are the same in every simulation of that time,
 so Sim 1 and Sim 2 of a step differ only by the actions.
 
-The scenario tells the twin the step's virtual time (set_clock, called by make_sim_fns); the traffic
-level comes from the scenario's UE count, as on the mock.
+The model itself (map, coverage, people, network) is the geotwin package; this module adds what belongs to
+the harness: the scenario and day from the environment, the VIAVI calibration, and the previous step's state
+from the traffic profile.
+
+  GEO_TWIN_WORLD        the scenario: a geotwin bundled name or a path (default viavi_7site)
+  GEO_TWIN_DAY          unset or "reference" -> the one reference weekday, every run the same; "auto" -> the
+                        date of each step's time (the harness's days start today); "YYYY-MM-DD" -> that date
+                        for the run's first day and the dates after it for the next days of a multi-day run
+  GEO_TWIN_CALIBRATION  unset -> geo_twin/calibration.json if fitted on this scenario; none -> the scenario's
+                        se_scale; a path -> that file
 
 Memory between steps (plan step 2): the commands a simulation receives first, with the reason
 "accumulated state", replay what the previous step applied (make_sim_fns does that). The twin evaluates
 that state at the previous step's last snapshot (at that time's traffic level) and uses who was on which
 cell then for hysteresis and for the handover and link-failure counters of this step.
-
-Which day (plan step 4): GEO_TWIN_DAY unset or "reference" -> the one reference weekday, every run the
-same; "auto" -> the date of each step's time (the harness's days start today); "YYYY-MM-DD" -> that date
-for the run's first day and the dates after it for the next days of a multi-day run.
-
-A step's report (plan step 3b) covers the 15 minutes from its time: network.report at report_samples
-snapshots (0, 5 and 10 minutes in), averaged as a network's counters over a period.
 """
 from __future__ import annotations
 
@@ -31,20 +32,32 @@ from pathlib import Path
 
 import pandas as pd
 
-from geo_twin import layout, network, people, radio
+from geotwin import layout, network, people
+from geotwin.twin import Twin as _Twin
 
 log = logging.getLogger(__name__)
 
+SCENARIO = "viavi_7site"                 # geotwin's bundled scenario of the VIAVI network
 CALIBRATION_PATH = Path(__file__).with_name("calibration.json")
 STEP = pd.Timedelta(minutes=15)          # the harness's step (experiments/common.VTZ_STEP_S)
 REPLAY_REASON = "accumulated state"      # the reason make_sim_fns gives the commands that replay the state
 
 
+def scenario() -> str:
+    """The scenario the harness runs: GEO_TWIN_WORLD, else the bundled VIAVI network."""
+    return os.getenv("GEO_TWIN_WORLD", "").strip() or SCENARIO
+
+
+def load_world(path: str | None = None) -> layout.World:
+    """The harness's World (GEO_TWIN_WORLD or the bundled VIAVI network), cached by geotwin."""
+    return layout.load(path or scenario())
+
+
 def load_calibration(world: layout.World) -> dict | None:
     """The fitted calibration (geo_twin/calibrate.py) for this world, or None.
 
-    GEO_TWIN_CALIBRATION: unset -> geo_twin/calibration.json if it was fitted on this world file;
-    none/off -> world.yaml's se_scale; a path -> that file."""
+    GEO_TWIN_CALIBRATION: unset -> geo_twin/calibration.json if it was fitted on this scenario file;
+    none/off -> the scenario's se_scale; a path -> that file."""
     env = os.getenv("GEO_TWIN_CALIBRATION", "").strip()
     if env.lower() in ("none", "off", "0", "false"):
         return None
@@ -60,35 +73,21 @@ def load_calibration(world: layout.World) -> dict | None:
     return cal
 
 
-class Twin:
-    """The world, its coverage maps, its days and the fitted spectral-efficiency scale."""
+class Twin(_Twin):
+    """geotwin's Twin on the harness's scenario, day and calibration, with the previous step's state taken
+    from the active traffic profile."""
 
     def __init__(self, world_path: str | None = None, day: str | None = None) -> None:
         """Load the world and its maps (computed once per process) and the calibration. day: as GEO_TWIN_DAY
         (None: read GEO_TWIN_DAY)."""
-        self.world = layout.load(world_path)
-        self.maps = radio.maps_for(self.world)
-        self.calibration = load_calibration(self.world)
-        self.se_scale = float(self.calibration["se_scale"] if self.calibration else self.world.radio["se_scale"])
-        self._prev_cache: dict[tuple, dict] = {}
+        world = load_world(world_path)
+        cal = load_calibration(world)
         mode = (os.getenv("GEO_TWIN_DAY", "") if day is None else day).strip().lower() or "reference"
-        if mode not in ("reference", "auto"):
-            try:
-                mode = pd.Timestamp(mode).strftime("%Y-%m-%d")
-            except ValueError:
-                raise ValueError(f"GEO_TWIN_DAY={mode!r}: reference, auto or a date YYYY-MM-DD") from None
-        self.day_mode = mode
-        self._first_day = pd.Timestamp.now().normalize()       # the harness's first day (experiments/common)
-
-    def day_key(self, ts: pd.Timestamp | None) -> str:
-        """Which day's people to use at ts: the reference weekday, the date of ts, or the given first date
-        plus the days since the harness's first day."""
-        if self.day_mode == "reference" or ts is None:
-            return "reference"
-        ts = pd.Timestamp(ts)
-        if self.day_mode == "auto":
-            return ts.strftime("%Y-%m-%d")
-        return (pd.Timestamp(self.day_mode) + (ts.normalize() - self._first_day)).strftime("%Y-%m-%d")
+        try:
+            super().__init__(world, day=mode, se_scale=cal["se_scale"] if cal else None)
+        except ValueError:
+            raise ValueError(f"GEO_TWIN_DAY={mode!r}: reference, auto or a date YYYY-MM-DD") from None
+        self.calibration = cal
 
     def evaluate(self, ts: pd.Timestamp | None, ratio: float, sleeping: set[str],
                  caps: dict[str, float] | None = None, multipliers: dict[int, float] | None = None,
@@ -97,42 +96,19 @@ class Twin:
         and capacity shares the network was in at the previous step; None for no memory of a previous step.
         Called by GeoSimulation.run_for (every observation, Sim 1 and Sim 2) and by ocudu_rsg/geo_users.py."""
         ts = pd.Timestamp(ts) if ts is not None else pd.Timestamp.now()
-        day = people.day_for(self.world, self.day_key(ts))
-        samples = [(t_h, network.connected_users(self.world, self.maps, day, t_h, ratio, multipliers))
-                   for t_h in self.sample_hours(ts)]
         prev = self._previous(ts, ratio, *baseline) if baseline is not None else None
-        return network.report(self.world, self.maps, samples, sleeping, caps, self.se_scale, day.key, prev)
-
-    def sample_hours(self, ts: pd.Timestamp) -> list[float]:
-        """The snapshot times (hours after midnight) of the report that starts at ts."""
-        n = max(1, int(self.world.radio.get("report_samples", 1)))
-        return [_hours(ts + k * STEP / n) for k in range(n)]
+        return super().evaluate(ts, ratio, sleeping, caps, multipliers, prev)
 
     def _previous(self, ts: pd.Timestamp, ratio: float, sleeping: set[str], caps: dict[str, float]) -> dict:
         """{user id: cell index} at the previous step's last snapshot, with the network in the given state,
         at that time's traffic level and local schedules (from the active traffic profile); cached."""
         from tools.traffic_profile import active_name, load, local_multipliers, ratio_at
-        before = ts - STEP / max(1, int(self.world.radio.get("report_samples", 1)))
+        before = self.previous_time(ts)
         profile = load(active_name())
         now_r = ratio_at(profile["phases"], ts.hour)
         ratio_before = ratio * ratio_at(profile["phases"], before.hour) / now_r if now_r else ratio
         mult = local_multipliers(before.hour, profile)
-        key = (self.day_key(before), round(_hours(before), 4), round(ratio_before, 4), frozenset(sleeping),
-               tuple(sorted(caps.items())), tuple(sorted(mult.items())))
-        if key not in self._prev_cache:
-            if len(self._prev_cache) > 64:
-                self._prev_cache.clear()
-            day = people.day_for(self.world, key[0])
-            t_h = _hours(before)
-            users = network.connected_users(self.world, self.maps, day, t_h, ratio_before, mult)
-            self._prev_cache[key] = network.evaluate(self.world, self.maps, users, t_h, set(sleeping), caps,
-                                                     self.se_scale, day.key).serving
-        return self._prev_cache[key]
-
-
-def _hours(ts: pd.Timestamp) -> float:
-    """Hours after midnight."""
-    return ts.hour + ts.minute / 60.0 + ts.second / 3600.0
+        return self.serving_at(before, ratio_before, sleeping, caps, mult)
 
 
 class GeoSimulation:
@@ -213,4 +189,4 @@ class GeoSimulation:
             "served": ue["Geo.Served"].astype(int).tolist(),
             "indoor": ue["Geo.Indoor"].astype(int).tolist(),
             "place": ue["Geo.Place"].astype(int).tolist() if "Geo.Place" in ue else [],
-        }, places=list(people.PLACES))}
+        }, places=list(self._twin.world.places))}

@@ -50,7 +50,7 @@ function draw(v) {
       i < steps.length - 1 ? h('span', { class: 'arrow', text: '→' }) : null])),
     h('p', { class: 'small muted' }, 'Tags: ', tag('viavi'), ' copied from the VIAVI AI RSG scenario so both agree · ', tag('gpp'), ' a standard 3GPP model (TR 38.901, TS 38.214) · ',
       tag('assumed'), ' not in the VIAVI config, a typical urban value until an operator’s data replaces it · ', tag('fitted'), ' one knob tuned so the twin’s throughput matches VIAVI’s. '
-      + 'Every number below is read from geo_twin/world.yaml and geo_twin/calibration.json, the files the simulation uses.')));
+      + 'Every number below is read from the geotwin scenario (geoTwin: geotwin/configs/viavi_7site.yaml over geotwin/defaults.yaml) and geo_twin/calibration.json, the files the simulation uses.')));
 
   // 1 the map
   const mapEl = worldMap(d, c);

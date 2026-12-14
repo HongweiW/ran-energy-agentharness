@@ -157,7 +157,7 @@ def test_launch_refuses_combinations_that_cannot_run():
 def test_a_geo_twin_run_carries_its_map_users_and_cell_columns(tmp_path):
     """A run on the geo twin (run_config radio_model geo) gets the map in meta and, per step, the users and
     the twin's CQI and handover columns per sector, for dashboard/static/app.js's geoMap."""
-    from geo_twin.layout import load as load_world
+    from geo_twin.twin import load_world
     w = load_world()
     (tmp_path / "run_config.json").write_text(json.dumps(
         {"condition": "full_ops", "backend": "mock", "radio_model": "geo", "geo_world": w.path}))

@@ -1,4 +1,4 @@
-"""Data-layer plan step 1: the geo twin core (geo_twin/, MOCK_RSG_MODEL=geo).
+"""Data-layer plan step 1: the geo twin core (the geotwin package, ../geoTwin) as the harness runs it (geo_twin/, MOCK_RSG_MODEL=geo).
 
 Role in the harness: the regression tests of the twin's physics and of its place behind the mock. They
 hold that users get channels that differ by where they are, that a sleep moves users by signal and
@@ -14,12 +14,12 @@ import pandas as pd
 import pytest
 
 from experiments.common import _compute_kpis
-from geo_twin import layout, network, people, radio
-from geo_twin.twin import CALIBRATION_PATH, GeoSimulation, Twin
+from geotwin import layout, network, people, radio
+from geo_twin.twin import CALIBRATION_PATH, GeoSimulation, Twin, load_world
 from mock_rsg import scenario as ms
 
 DAY = pd.Timestamp("2026-12-11")
-WORLD = layout.load()
+WORLD = load_world()
 MAPS = radio.maps_for(WORLD)
 REF = people.day_for(WORLD, "reference")
 
@@ -213,7 +213,7 @@ def test_the_calibration_keeps_the_twin_near_viavi():
     """The fitted file exists for this world, its scale is inside the bounds, and the twin's all-awake
     throughput is within 0.8 Mbit/s of VIAVI at every level."""
     cal = json.loads(CALIBRATION_PATH.read_text())
-    assert cal["world_file"] == "world.yaml" and 0.5 < cal["se_scale"] < 2.5
+    assert cal["world_file"] == "viavi_7site.yaml" and 0.5 < cal["se_scale"] < 2.5
     assert cal["error"]["all_awake_max_abs_mbps"] < 0.8
     for lv in cal["levels"].values():
         assert abs(lv["twin_mbps"] - lv["viavi_mbps"]) < 0.8

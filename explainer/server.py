@@ -34,6 +34,7 @@ HERE = Path(__file__).resolve().parent
 PROJECT_ROOT = HERE.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 from explainer import scenarios as S  # noqa: E402
+from explainer.layout import relayout  # noqa: E402
 
 STATIC = HERE / "static"
 TRACES = PROJECT_ROOT / getattr(S, "TRACE_DIR", "output/explainer")
@@ -130,7 +131,7 @@ def trace(tid: str) -> dict | None:
     f = TRACES / f"{Path(tid).name}.json"
     if not f.exists():
         return None
-    d = json.loads(f.read_text())
+    d = relayout(json.loads(f.read_text()))     # drawn with the current arrows, whenever it was recorded
     d["id"] = tid
     if d.get("status") == "running":
         p = _running.get(tid)

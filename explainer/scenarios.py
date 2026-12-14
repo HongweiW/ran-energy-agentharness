@@ -82,7 +82,9 @@ WHATS_NEW = [
     {"id": "loadshift", "step": "load-shift model", "commit": "bc5c314",
      "title": "Load shift checked for the sleeps together, and on the coverage cell",
      "adds": ("The interference model checks the sleeps the Planner actually proposed as a set, on top of the "
-              "cells already asleep, and checks each sector's own coverage (N12) cell too."),
+              "cells already asleep, and checks each sector's own coverage (N12) cell too. The model is a rough "
+              "prediction (fixed load-shift fractions, from the geo twin when it is the backend); production would "
+              "tune it on measured data."),
      "baseline": "Each cell was checked alone against its N1 neighbours.",
      "rules": ["set.load_shift", "gr.load_shift_set"], "files": ["tools/interference.py", "agent/harness.py"]},
     {"id": "failclosed", "step": "step 1", "commit": "5da817d",

@@ -36,7 +36,7 @@ disk, without the server, the LLM or oCUDU. Run live is hidden in the snapshot.
 |---|---|
 | `#/` scenarios | 24 scenarios in six groups: cells put to sleep, a rule keeps a cell awake, cells woken, held by operations, governance or coordination, the geo twin, and the models. Pick the network (VIAVI mock, oCUDU live or the geo twin) at the top; the geo twin's own group shows on that network only. **Run live** starts the step. Each card shows the changes it demonstrates and what its last run observed |
 | `#/new` what's new | each change since the baseline: what it adds, what the baseline did, its rule ids and files, and links to the steps that show it |
-| `#/t/<id>` step | a sequence diagram over ten lanes: Runner, Network, Ops layer, Tools & sources, Policy engine, Planner, Harness rules, Sim 1, Validator, Governance. Arrows are coloured by what decides there (DATA, NETWORK, CODE RULE, LLM); a stage added since the baseline says NEW |
+| `#/t/<id>` step | the actors' roles, then a sequence diagram over ten lanes: Runner, Network, Ops layer, Tools & sources, Policy engine, Harness (orchestrator), Planner, Sim 1, Validator, Governance. An arrow is a call from the caller to the actor doing the work; a dashed grey arrow is a result handed back, so each arrow starts where the last one ended. Arrows are coloured by what decides there (DATA, NETWORK, CODE RULE, LLM); a stage added since the baseline says NEW |
 | `#/t/<id>/<stage>` stage | one message, worked through: data paths, the values, each rule with its condition, inputs, result and `file:line`, the ops layer's chain of holds, the chain of harness rules from the Planner's answer to Sim 1, and for the LLMs the system prompt, user message, reasoning (streamed) and parsed answer |
 
 ## Scenarios
@@ -120,6 +120,6 @@ The ops layer's rollbacks are recomputed from the measurement as well. Each chec
 Code references are resolved from the code on disk each time a step runs. A reference that is no longer found
 shows a warning rather than a wrong line. Only one step runs at a time.
 
-Files: `scenarios.py` (the catalogue, What's new, the checks), `step.py` (the recorder), `trace.py`,
+Files: `scenarios.py` (the catalogue, What's new, the checks), `layout.py` (the lanes, the arrows and the roles; the server and the export apply it to every trace, so old traces get the current drawing), `step.py` (the recorder), `trace.py`,
 `hooks.py`, `server.py`, `export.py` and `static/`. All but `scenarios.py` and `step.py` are the
 hw-code-explainer kit, extended with the NEW chips and the What's new page.

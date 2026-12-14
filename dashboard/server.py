@@ -98,7 +98,7 @@ def meta() -> dict:
             {"id": "mock", "label": "VIAVI mock (calibrated stand-in)", "available": True,
              "note": "mock_rsg/: fitted to logged VIAVI runs; seconds per day"},
             {"id": "mock_geo", "label": "Geo twin mock (users on a map)", "available": True,
-             "note": "geo_twin/: people who move, CQI from SINR, handovers; fitted to VIAVI's throughput"},
+             "note": "geotwin (geo_twin/): people who move, CQI from SINR, handovers; fitted to VIAVI's throughput"},
             {"id": "viavi", "label": "VIAVI AI RSG", "available": adk and bool(rsg_host),
              "note": f"RSG_HOST={rsg_host or '(unset)'}; VIAVI ADK {'installed' if adk else 'not installed'}"},
             {"id": "ocudu", "label": "oCUDU live network", "available": _port_open(du_ws),

@@ -165,7 +165,7 @@ def geo_map(cfg: dict) -> dict | None:
     if cfg.get("radio_model") != "geo":
         return None
     try:
-        from geo_twin.layout import load as load_world
+        from geo_twin.twin import load_world
         w = load_world(cfg.get("geo_world") if cfg.get("geo_world") and Path(cfg["geo_world"]).exists() else None)
     except Exception:      # the world file is gone or unreadable: draw the schematic map
         return None

@@ -1,6 +1,6 @@
 {
   "se_scale": 1.673,
-  "world_file": "world.yaml",
+  "world_file": "viavi_7site.yaml",
   "viavi_file": "viavi_calibration.json",
   "levels": {
     "0.1": {

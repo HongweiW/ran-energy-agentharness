@@ -105,7 +105,8 @@ Mobile operators need to reduce 5G RAN energy consumption during low-traffic per
    # The geo twin (docs/DATA_LAYER_PLAN.md): users at places with their own channel (CQI from SINR),
    # a sleep moves users by signal and removes interference; fitted to VIAVI's throughput per level
    USE_MOCK_RSG=1 MOCK_RSG_MODEL=geo python experiments/full_harness_vtzcycle.py --intent "5 Mbps"
-   python -m geo_twin.calibrate                  # refit after editing geo_twin/world.yaml
+   pip install -e ../geoTwin                     # once: the twin is its own project, checked out next to this repo
+   python -m geo_twin.calibrate                  # refit after editing the scenario (geotwin configs/viavi_7site.yaml)
    python -m geo_twin.build_data                 # data/geo/: history, service mix, load shift from twin days
    HARNESS_DATA_DIR=data/geo GEO_TWIN_DAY=2024-01-13 TRAFFIC_PROFILE=weekend USE_MOCK_RSG=1 MOCK_RSG_MODEL=geo \
      python experiments/full_harness_vtzcycle.py --intent "5 Mbps"     # a match Saturday
@@ -251,7 +252,7 @@ The system is a fixed-pipeline tool-augmented agent harness. On each decision cy
 | `tools/` | Runtime tool API modules (historical KPI, forecast, faults, interference, pricing) |
 | `policies/` | `energy/`: the energy-saving policy in one place: rules, parameters, inputs, levers, objective ([`policies/energy/README.md`](policies/energy/README.md); `python -m agent.energy_policy check / show / replay / shadow`). Also tuned threshold files (`tuned*.yaml`) and run-level override files |
 | `mock_rsg/` | Mock VIAVI RSG for tuning and tests; `viavi_calibration.json` fits it to logged VIAVI runs (`python -m mock_rsg.calibrate`) |
-| `geo_twin/` | The geo twin, the mock's third radio model (`MOCK_RSG_MODEL=geo`): a map (`world.yaml`) with people at homes, offices, campus, downtown and roads, coverage per cell (TR 38.901), CQI from SINR, a proportional-fair scheduler; fitted to VIAVI's throughput per level (`python -m geo_twin.calibrate`). See [`docs/DATA_LAYER_PLAN.md`](docs/DATA_LAYER_PLAN.md) |
+| `geo_twin/` | The geo twin, the mock's third radio model (`MOCK_RSG_MODEL=geo`). The model is the separate **geotwin** package (`../geoTwin`, `pip install -e ../geoTwin`): a scenario YAML (`viavi_7site`, the VIAVI network) with people at homes, offices, campus, downtown and roads, coverage per cell (TR 38.901), CQI from SINR, a proportional-fair scheduler. This folder is the harness side: `GeoSimulation` (the VIAVI SDK surface), the fit to VIAVI's throughput per level (`python -m geo_twin.calibrate`) and `data/geo/` (`python -m geo_twin.build_data`). `GEO_TWIN_WORLD` picks another scenario. See [`docs/DATA_LAYER_PLAN.md`](docs/DATA_LAYER_PLAN.md) |
 | `data/catalog_policy.yaml` | Reviewed catalog fields (certified, safety-critical, decision use, role and column mapping), merged into the generated catalog |
 | `agent/` | Agent harness: context assembler, planner, validator, orchestration; the policy engine (`energy_policy/`, with the action form and menu in `actions.py`), the LLM prompts as files (`prompts/`) and the reply schemas they ask for (`replies.py`); data catalog, discovery and role readers (`roles.py`) |
 | `experiments/` | Experiment runners — one script per experimental condition |
