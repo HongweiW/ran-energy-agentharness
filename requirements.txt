@@ -16,4 +16,5 @@ jupyter>=1.0
 websockets>=12.0
 
 # The geo twin (MOCK_RSG_MODEL=geo, OCUDU_USERS=geo, data/geo): its own project, checked out next to this one
--e ../geoTwin
+# Private repo, ask the owner for access (README, Prerequisites); once cloned, uncomment:
+# -e ../geoTwin
