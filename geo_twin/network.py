@@ -302,6 +302,15 @@ def evaluate(world: World, maps: RadioMaps, users: Users, t_h: float, sleeping: 
     np.add.at(ho_fail, before[failed], 1)
     np.add.at(rlf, before[lost_link], 1)
     forced = moved & ~awake[np.maximum(before, 0)]
+    # where users went (the dashboard's Traffic view): "old cell>new cell" -> [handovers, of which forced by a
+    # sleep]; "old cell>-" counts the users who lost the link
+    flows: dict[str, list[int]] = {}
+    for a, b, f in zip(before[moved], srv[moved], forced[moved]):
+        e = flows.setdefault(f"{names[a]}>{names[b]}", [0, 0])
+        e[0] += 1
+        e[1] += int(f)
+    for a in before[lost_link]:
+        flows.setdefault(f"{names[a]}>-", [0, 0])[0] += 1
 
     # tables
     cell_rows = []
@@ -342,6 +351,7 @@ def evaluate(world: World, maps: RadioMaps, users: Users, t_h: float, sleeping: 
         "Geo.Rank": np.where(ok, rank, 0)[data_idx],
         "Geo.Indoor": users.indoor[data_idx].astype(int),
         "Geo.Served": ok[data_idx].astype(int),
+        "Geo.Place": users.place[data_idx].astype(int),
     })
     served = ok.sum()
     summary = {
@@ -358,6 +368,10 @@ def evaluate(world: World, maps: RadioMaps, users: Users, t_h: float, sleeping: 
         "on_n1": round(float((ok & is_n1[srv]).sum() / max(served, 1)), 3),
         "cqi_mean": round(float(cqi[ok].mean()), 2) if served else None,
         "cqi_low_share": round(float((cqi[ok] <= 6).mean()), 3) if served else None,
+        # data users by the kind of place they are at (people.PLACES), and where users moved (see flows)
+        "place_users": {PLACES[i]: int(v) for i, v in
+                        enumerate(np.bincount(users.place[users.service == DATA], minlength=len(PLACES)))},
+        "flows": flows,
     }
     serving = {int(pid): int(c) for pid, c in zip(users.pid[ok], srv[ok])}
     return Result(ue=ue, cell=pd.DataFrame(cell_rows), summary=summary, serving=serving)
@@ -367,6 +381,7 @@ GAUGES = ("RRU.PrbTotDl", "RRC.ConnMean", "RRU.PrbTotUl", "DRB.MeanActiveUeDl", 
           "Geo.SinrMean", "Geo.Uncovered", "Geo.VoiceUes", "Geo.No700Share")
 EVENTS = ("Geo.HoOut", "Geo.HoIn", "Geo.HoFail", "Geo.Rlf")
 SUMMARY_EVENTS = ("handovers", "forced_handovers", "ho_failures", "rlf")
+SUMMARY_FLOWS = ("flows",)          # dicts of event counts: summed over the snapshots, key by key
 
 
 def report(world: World, maps: RadioMaps, samples: list[tuple[float, Users]], sleeping: set[str],
@@ -412,6 +427,17 @@ def merge(results: list[Result]) -> Result:
         vals = [r.summary.get(k) for r in results]
         if k in SUMMARY_EVENTS:
             summary[k] = int(sum(vals))
+        elif k in SUMMARY_FLOWS:
+            tot: dict[str, list[int]] = {}
+            for d in vals:
+                for key, cnt in (d or {}).items():
+                    e = tot.setdefault(key, [0, 0])
+                    e[0] += cnt[0]
+                    e[1] += cnt[1]
+            summary[k] = tot
+        elif all(isinstance(x, dict) for x in vals):          # gauges by key (place_users): the mean
+            keys = dict.fromkeys(kk for d in vals for kk in d)
+            summary[k] = {kk: round(float(np.mean([d.get(kk, 0) for d in vals])), 1) for kk in keys}
         elif all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in vals):
             m = float(np.mean(vals))
             summary[k] = round(m, 3) if isinstance(v, float) else int(round(m))

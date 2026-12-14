@@ -249,3 +249,90 @@ export function heatmap(el, cfg) {
     svg('text', { x: X(hr * 60), y: H - 6, 'text-anchor': hr === 0 ? 'start' : hr === 24 ? 'end' : 'middle' }, root).textContent = `${String(hr).padStart(2, '0')}:00`;
   el.replaceChildren(root);
 }
+
+/**
+ * Stacked areas over the day, one band per series (bottom first), stepped per 15-minute step, with a surface
+ * line between bands. cfg: { height, series:[{name, color, pts:[[x,y]]}] (same x in each), lines:[{pts, color,
+ * dash, label}] (drawn on top, not stacked), yMax?, yFmt, bands, bandH, now, group, onClick(x), tip(x), mini }
+ * mini: a small multiple (no y labels but the top one, hour ticks every 6 h).
+ */
+export function stackChart(el, cfg) {
+  const W = Math.max(cfg.mini ? 120 : 280, el.clientWidth || 600), H = cfg.height || 150;
+  const m = cfg.mini ? { l: 4, r: 4, t: 4, b: 4 + (cfg.bands ? (cfg.bandH || 4) + 2 : 0) }
+    : { l: 42, r: 14, t: 8, b: 22 + (cfg.bands ? (cfg.bandH || 10) + 4 : 0) };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const xs = (cfg.series[0] || { pts: [] }).pts.map(p => p[0]);
+  const tops = xs.map((_, i) => cfg.series.reduce((a, s) => a + (s.pts[i] ? s.pts[i][1] || 0 : 0), 0));
+  const yMax = cfg.yMax ?? niceMax(Math.max(1, ...tops, ...(cfg.lines || []).flatMap(l => l.pts.map(p => p[1] || 0))) * 1.08);
+  const X = x => m.l + (x / 1440) * pw, Y = y => m.t + ph - (y / yMax) * ph;
+  const fmt = cfg.yFmt || (v => String(Math.round(v)));
+  const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, height: H, role: 'img', 'aria-label': cfg.title || 'stacked chart' });
+  if (!cfg.mini) {
+    const grid = svg('g', { class: 'grid' }, root);
+    for (let k = 0; k <= 4; k++) {
+      const v = yMax * k / 4;
+      svg('line', { x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v) }, grid);
+      svg('text', { x: m.l - 6, y: Y(v) + 4, 'text-anchor': 'end' }, root).textContent = fmt(v);
+    }
+    for (let hr = 0; hr <= 24; hr += 3)
+      svg('text', { x: X(hr * 60), y: H - 6, 'text-anchor': hr === 0 ? 'start' : hr === 24 ? 'end' : 'middle' }, root).textContent = `${String(hr).padStart(2, '0')}:00`;
+  } else {
+    const grid = svg('g', { class: 'grid' }, root);
+    for (const hr of [6, 12, 18]) svg('line', { x1: X(hr * 60), x2: X(hr * 60), y1: m.t, y2: m.t + ph }, grid);
+  }
+  svg('line', { class: 'baseline', x1: m.l, x2: W - m.r, y1: m.t + ph, y2: m.t + ph, stroke: css('--axis') }, root);
+  if (cfg.bands) {
+    const by = m.t + ph + (cfg.mini ? 2 : 4), bh = cfg.bandH || (cfg.mini ? 4 : 10);
+    for (const b of cfg.bands) {
+      const r = svg('rect', { x: X(b.x0), y: by, width: Math.max(0.5, X(b.x1) - X(b.x0)), height: bh, fill: b.fill, rx: 1 }, root);
+      if (b.label) svg('title', {}, r).textContent = b.label;
+    }
+  }
+  const surface = css('--surface');
+  const base = xs.map(() => 0);
+  const stepPath = (lo, hi) => {        // the band between two cumulative curves, stepped per 15 minutes
+    const up = [], dn = [];
+    xs.forEach((x, i) => { up.push([X(x), Y(hi[i])], [X(x + 15), Y(hi[i])]); dn.push([X(x), Y(lo[i])], [X(x + 15), Y(lo[i])]); });
+    return `M${up.map(p => p.map(v => v.toFixed(1)).join(',')).join('L')}L${dn.reverse().map(p => p.map(v => v.toFixed(1)).join(',')).join('L')}Z`;
+  };
+  for (const s of cfg.series) {
+    const lo = base.slice();
+    s.pts.forEach((p, i) => { base[i] += p[1] || 0; });
+    if (!xs.length) continue;
+    svg('path', { d: stepPath(lo, base), fill: s.color, stroke: surface, 'stroke-width': cfg.mini ? 0.75 : 1.5, 'stroke-linejoin': 'round' }, root);
+  }
+  for (const l of cfg.lines || []) {
+    if (!l.pts.length) continue;
+    const d = l.pts.map((p, i) => `${i ? 'L' : 'M'}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}L${X(p[0] + 15).toFixed(1)},${Y(p[1]).toFixed(1)}`).join('');
+    svg('path', { d, fill: 'none', stroke: l.color, 'stroke-width': l.width || 1.5, 'stroke-dasharray': l.dash || null }, root);
+    if (l.label && !cfg.mini) {
+      const p = l.pts[l.pts.length - 1];
+      svg('text', { x: Math.min(X(p[0] + 15) + 4, W - m.r), y: Y(p[1]) - 5, 'text-anchor': X(p[0]) > W - 140 ? 'end' : 'start',
+        style: `fill:${css('--ink')};font-weight:600` }, root).textContent = l.label;
+    }
+  }
+  if (cfg.now !== undefined && cfg.now !== null)
+    svg('line', { class: 'now', x1: X(cfg.now + 7.5), x2: X(cfg.now + 7.5), y1: m.t, y2: m.t + ph }, root);
+  const xh = svg('line', { class: 'xh', y1: m.t, y2: m.t + ph, visibility: 'hidden' }, root);
+  const hit = svg('rect', { x: m.l, y: m.t, width: pw, height: ph + 6, fill: 'transparent', style: cfg.onClick ? 'cursor:pointer' : '' }, root);
+  const snap = e => {
+    const r = root.getBoundingClientRect();
+    const x = ((e.clientX - r.left) * (W / r.width) - m.l) / pw * 1440;
+    return Math.max(0, Math.min(1425, Math.floor(x / 15) * 15));
+  };
+  const draw = x => {
+    if (x === null) { xh.setAttribute('visibility', 'hidden'); return; }
+    xh.setAttribute('x1', X(x + 7.5)); xh.setAttribute('x2', X(x + 7.5)); xh.setAttribute('visibility', 'visible');
+  };
+  const group = cfg.group || null;
+  if (group) { if (!groups.has(group)) groups.set(group, new Map()); groups.get(group).set(el, draw); }
+  hit.addEventListener('pointermove', e => {
+    const x = snap(e);
+    group ? syncCrosshair(group, x) : draw(x);
+    const t = cfg.tip && cfg.tip(x);
+    if (t) showTip(e, t.header, t.rows); else hideTip();
+  });
+  hit.addEventListener('pointerleave', () => { group ? syncCrosshair(group, null) : draw(null); hideTip(); });
+  if (cfg.onClick) hit.addEventListener('click', e => cfg.onClick(snap(e)));
+  el.replaceChildren(root);
+}

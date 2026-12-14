@@ -9,6 +9,7 @@ page in dashboard/static/ and a small JSON API over output/run_*:
     GET  /api/meta              backends, LLM endpoints and traffic profiles available here
     GET  /api/runs              every run folder, newest first
     GET  /api/run?id=&since=    one run normalised by dashboard/runs.py (steps from `since`)
+    GET  /api/datamodel         the geo twin's world, people, coverage and calibration (dashboard/datamodel.py)
     POST /api/launch            start dashboard/launch_run.py (JSON: backend, condition, llm, ...)
     POST /api/stop?id=          stop a run this server started
     GET  /api/governance?id=    the run's pending approval, overrides in force, audit tail and chain check
@@ -265,6 +266,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(state_of(d))
             if u.path == "/api/runs":
                 return self._json(list_runs())
+            if u.path == "/api/datamodel":
+                from dashboard.datamodel import explain     # numpy and the twin: loaded on first use
+                return self._json(explain())
             if u.path == "/api/run":
                 d = self._run_dir(q)
                 if d is None:

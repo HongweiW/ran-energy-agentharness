@@ -1,10 +1,14 @@
 // RAN energy harness dashboard. One cursor (the current 15-min step) drives every view:
 //   #/main  overview: day clock, network map, closed loop, KPI and power over the day
 //   #/kpi   KPIs & power in detail, cell x time heatmap, step table
+//   #/traffic  where the users are and how they move between places, layers and cells (traffic.js)
 //   #/cell/<key>  one sector's N1 / N12 cells
 //   #/flow  the messages between the agents in the current step
 //   #/runs  run list and launcher
+//   #/data  how the data is made: the simulation explained (datamodel.js)
 import { h, svg, css, hhmm, dayChart, stepBars, heatmap, ramp, showTip, hideTip } from './charts.js';
+import { renderTraffic } from './traffic.js';
+import { renderDataModel } from './datamodel.js';
 
 const S = { meta: null, runs: [], runId: null, run: null, cur: 0, playing: false, timer: null,
   view: 'main', param: null, flowMsg: 0, lastRenderKey: '', error: '', who: null, signedOut: false, gov: null };
@@ -89,7 +93,8 @@ function go(i) { S.cur = Math.max(0, Math.min(steps().length - 1, i)); render();
 
 // ── frame ───────────────────────────────────────────────────────────────────
 function render(force = false) {
-  const key = `${S.view}|${S.param}|${S.cur}|${steps().length}|${S.flowMsg}`;
+  // the explainer does not follow the playback bar: redrawing it every step would reset its scroll
+  const key = S.view === 'data' ? 'data' : `${S.view}|${S.param}|${S.cur}|${steps().length}|${S.flowMsg}`;
   if (!force && key === S.lastRenderKey) return;
   S.lastRenderKey = key;
   hideTip();
@@ -120,6 +125,7 @@ function render(force = false) {
     }
     if (S.view === 'runs') return renderRuns(v);
     if (S.view === 'gov') return renderGov(v);
+    if (S.view === 'data') return renderDataModel(v, api);
     if (!S.run || !steps().length) {
       v.replaceChildren(h('div', { class: 'card howto' }, h('h2', { text: S.run && S.run.meta.running ? 'Run starting…' : 'Nothing to show yet' }),
         S.run && S.run.meta.running ? h('p', { class: 'muted', text: 'The run has started; the first 15-minute step appears here as soon as it is logged.' })
@@ -129,7 +135,8 @@ function render(force = false) {
         S.run && S.run.meta.console_tail ? h('pre', { class: 'payload console', text: S.run.meta.console_tail }) : null));
       return;
     }
-    ({ main: renderMain, kpi: renderKpi, cell: renderCell, flow: renderFlow }[S.view] || renderMain)(v);
+    ({ main: renderMain, kpi: renderKpi, cell: renderCell, flow: renderFlow,
+       traffic: x => renderTraffic(x, { run: S.run, cur: S.cur, go }) }[S.view] || renderMain)(v);
   } catch (e) {
     console.error(e);
     v.replaceChildren(h('div', { class: 'card err', text: `Render error: ${e.message}` }));
@@ -181,9 +188,16 @@ function renderMain(v) {
       ? tile('DU server CPU (measured)', fmt1(s.cpu_w), 'W', 'Grace CPU meter, oCUDU DU')
       : tile('QoS misses so far', `${viol}`, `/ ${done.length} steps`, `${done.reduce((a, x) => a + x.approved.length, 0)} cell switches`));
 
+  // geo twin runs: the schematic map by default (the cells' load at a glance); the map with every user's dot
+  // is one click away, and the Traffic tab explains where users are and how they move
+  const geoView = m.geo && localStorage.getItem('mapMode') === 'geo';
+  const mapToggle = m.geo ? h('span', { class: 'seg right' },
+    ...[['schematic', 'Cells'], ['geo', 'Users on the map']].map(([k, t]) => h('button', { class: `btn small${(k === 'geo') === geoView ? ' on' : ''}`, text: t,
+      onclick: e => { e.stopPropagation(); localStorage.setItem('mapMode', k); render(true); } })),
+    h('a', { class: 'btn small', href: '#/traffic', text: 'Traffic →', onclick: e => e.stopPropagation() })) : null;
   const map = h('div', { class: 'card click netmap', onclick: e => { if (e.target === e.currentTarget) location.hash = '#/cell'; } },
-    h('h2', {}, 'Network', h('span', { class: 'muted', text: `${s.cells ? Object.keys(s.cells).length * 2 : 0} cells · click a cell for its KPIs` })));
-  if (m.geo) {
+    h('h2', {}, 'Network', h('span', { class: 'muted', text: `${s.cells ? Object.keys(s.cells).length * 2 : 0} cells · click a cell for its KPIs` }), mapToggle));
+  if (geoView) {
     map.appendChild(geoMap(s));
     geoLegend(s).forEach(x => map.appendChild(x));
   } else {
@@ -193,6 +207,8 @@ function renderMain(v) {
       h('span', {}, h('i', { class: 'sw asleep' }), 'N1 asleep (zz)'),
       h('span', {}, h('i', { class: 'sw acted' }), 'switched this step')));
     map.appendChild(h('div', { class: 'legend', text: 'Inner wedge: N1 capacity cell (can sleep) · outer ring: N12 coverage cell (always on) · numbers: PRB load %' }));
+    if (m.geo && s.geo) map.appendChild(h('div', { class: 'legend', text: `${s.geo.data_users ?? '–'} data users · ${s.geo.handovers ?? 0} handovers this step `
+      + `(${s.geo.forced_handovers ?? 0} forced by a sleep) · ${s.geo.stranded ?? 0} without service · where they are and how they move: Traffic tab` }));
   }
 
   const loop = h('div', { class: 'card click', onclick: () => { location.hash = '#/flow'; } },

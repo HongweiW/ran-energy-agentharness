@@ -212,4 +212,5 @@ class GeoSimulation:
             "tp": ue["DRB.UEThpDl"].round(1).tolist(),
             "served": ue["Geo.Served"].astype(int).tolist(),
             "indoor": ue["Geo.Indoor"].astype(int).tolist(),
-        })}
+            "place": ue["Geo.Place"].astype(int).tolist() if "Geo.Place" in ue else [],
+        }, places=list(people.PLACES))}
