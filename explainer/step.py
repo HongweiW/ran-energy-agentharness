@@ -421,10 +421,10 @@ def explain_geo(st: dict, phase: str) -> None:
             ("users in a vehicle", g.get("in_vehicle")),
             ("se_scale (fitted to VIAVI)", round(q["twin"].se_scale, 3))]))
         c = q["cell"]
-        n1 = c[c["Viavi.Cell.Name"].str.contains("/N1/")]
+        n1 = c[c["Cell.Name"].str.contains("/N1/")]
         tr.add(st, table("Per N1 cell (the twin's own columns next to VIAVI's)",
                          ["cell", "asleep", "PRB %", "active users", "mean CQI", "HO out", "HO in", "link failures"],
-                         [[r["Viavi.Cell.Name"], int(r["Viavi.isEnergySaving"]),
+                         [[r["Cell.Name"], int(r["Cell.isEnergySaving"]),
                            {"v": r["RRU.PrbTotDl"], "tone": "hi" if r["RRU.PrbTotDl"] >= 60 else ""},
                            round(r["DRB.MeanActiveUeDl"], 1), None if r["Geo.CqiMean"] != r["Geo.CqiMean"] else r["Geo.CqiMean"],
                            r["Geo.HoOut"], r["Geo.HoIn"], r["Geo.Rlf"]] for _, r in n1.iterrows()],

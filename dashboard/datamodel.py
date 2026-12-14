@@ -3,7 +3,7 @@ coverage, its link tables and its calibration to VIAVI.
 
 Role in the dashboard: GET /api/datamodel (dashboard/server.py) returns explain(), computed once per
 process (about two seconds: the coverage maps and three days of people). Everything comes from the files
-the twin itself reads (the geotwin scenario, viavi_7site by default; geo_twin/calibration.json; profiles/), so the page shows the
+the twin itself reads (the geotwin scenario, esh_7site by default; geo_twin/calibration.json; profiles/), so the page shows the
 numbers the simulation uses, not a copy that could drift.
 """
 from __future__ import annotations

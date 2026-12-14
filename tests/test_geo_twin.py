@@ -38,7 +38,7 @@ def twin() -> Twin:
 def _users_by_cell(res: network.Result) -> pd.Series:
     """Served data users per serving cell."""
     ue = res.ue[res.ue["Geo.Served"] == 1]
-    return ue.groupby("Viavi.Cell.Name").size()
+    return ue.groupby("Cell.Name").size()
 
 
 # ── the map and the radio ────────────────────────────────────────────────────
@@ -102,27 +102,27 @@ def test_a_sleep_moves_users_by_signal_not_by_a_fixed_share(twin):
     base = twin.evaluate(at(10.0), 1.0, set())
     on = _users_by_cell(base)
     busiest = max((c.name for c in WORLD.n1), key=lambda n: on.get(n, 0))
-    ids = set(base.ue[(base.ue["Viavi.Cell.Name"] == busiest) & (base.ue["Geo.Served"] == 1)]["Geo.UeId"])
+    ids = set(base.ue[(base.ue["Cell.Name"] == busiest) & (base.ue["Geo.Served"] == 1)]["Geo.UeId"])
     slept = twin.evaluate(at(10.0), 1.0, {busiest})
     moved = slept.ue[slept.ue["Geo.UeId"].isin(ids)]
-    targets = set(moved[moved["Geo.Served"] == 1]["Viavi.Cell.Name"])
+    targets = set(moved[moved["Geo.Served"] == 1]["Cell.Name"])
     assert busiest not in targets and len(targets) >= 2
     assert any("/N1/" in t for t in targets) and any("/N12/" in t for t in targets)
-    cell = slept.cell.set_index("Viavi.Cell.Name")
-    assert cell.loc[busiest, "RRU.PrbTotDl"] == 0.0 and cell.loc[busiest, "Viavi.isEnergySaving"] == 1
+    cell = slept.cell.set_index("Cell.Name")
+    assert cell.loc[busiest, "RRU.PrbTotDl"] == 0.0 and cell.loc[busiest, "Cell.isEnergySaving"] == 1
 
 
 def test_a_sleep_also_removes_its_interference(twin):
     """Users who stay on the N1 layer see a better SINR on the whole once a loaded N1 cell sleeps. Not every one
     of them: the sleeping cell's users move onto other cells, whose load (and interference) rises."""
     base = twin.evaluate(at(10.0), 1.0, set())
-    loaded = base.cell[base.cell["Viavi.Cell.Name"].str.contains("/N1/")].sort_values("RRU.PrbTotDl").iloc[-1]
-    victim = loaded["Viavi.Cell.Name"]
+    loaded = base.cell[base.cell["Cell.Name"].str.contains("/N1/")].sort_values("RRU.PrbTotDl").iloc[-1]
+    victim = loaded["Cell.Name"]
     slept = twin.evaluate(at(10.0), 1.0, {victim})
-    stay = base.ue[(base.ue["Geo.Served"] == 1) & base.ue["Viavi.Cell.Name"].str.contains("/N1/")
-                   & (base.ue["Viavi.Cell.Name"] != victim)]
+    stay = base.ue[(base.ue["Geo.Served"] == 1) & base.ue["Cell.Name"].str.contains("/N1/")
+                   & (base.ue["Cell.Name"] != victim)]
     after = slept.ue.set_index("Geo.UeId").loc[stay["Geo.UeId"]]
-    same = after["Viavi.Cell.Name"].values == stay["Viavi.Cell.Name"].values
+    same = after["Cell.Name"].values == stay["Cell.Name"].values
     gain = after["Geo.SINR"].values[same] - stay["Geo.SINR"].values[same]
     assert gain.mean() > 0.1 and gain.max() > 2.0
 
@@ -135,7 +135,7 @@ def test_a_phone_without_the_coverage_band_is_stranded_by_a_sleep(twin):
     for h in (1.0, 2.0, 3.0, 4.0):
         res = twin.evaluate(at(h), 0.1, all_n1)
         lost = res.ue[res.ue["Geo.Served"] == 0]
-        assert (lost["DRB.UEThpDl"] == 0).all() and lost["Viavi.Cell.Name"].str.contains("/N1/").all()
+        assert (lost["DRB.UEThpDl"] == 0).all() and lost["Cell.Name"].str.contains("/N1/").all()
         stranded += res.summary["stranded"]
     assert stranded > 0
 
@@ -158,7 +158,7 @@ def test_a_local_schedule_adds_users_in_its_sector_only(twin):
 
     def sector(res: network.Result, i: int) -> float:
         """Data users on the sector's two cells."""
-        c = res.cell.set_index("Viavi.Cell.Name")["DRB.MeanActiveUeDl"]
+        c = res.cell.set_index("Cell.Name")["DRB.MeanActiveUeDl"]
         return c[ms._N1_NAMES[i]] + c[ms._N12_NAMES[i]]
 
     assert sector(event, 4) >= 2.0 * max(sector(base, 4), 1.0)
@@ -213,7 +213,7 @@ def test_the_calibration_keeps_the_twin_near_viavi():
     """The fitted file exists for this world, its scale is inside the bounds, and the twin's all-awake
     throughput is within 0.8 Mbit/s of VIAVI at every level."""
     cal = json.loads(CALIBRATION_PATH.read_text())
-    assert cal["world_file"] == "viavi_7site.yaml" and 0.5 < cal["se_scale"] < 2.5
+    assert cal["world_file"] == "esh_7site.yaml" and 0.5 < cal["se_scale"] < 2.5
     assert cal["error"]["all_awake_max_abs_mbps"] < 0.8
     for lv in cal["levels"].values():
         assert abs(lv["twin_mbps"] - lv["viavi_mbps"]) < 0.8
@@ -312,7 +312,7 @@ def test_a_user_who_had_service_and_loses_it_is_a_link_failure_on_its_old_cell()
         before = network.evaluate(WORLD, MAPS, users, t, set(), day_key=REF.key)
         after = network.evaluate(WORLD, MAPS, users, t, {c.name for c in WORLD.n1}, day_key=REF.key,
                                  prev=before.serving)
-        rlf = after.cell.set_index("Viavi.Cell.Name")["Geo.Rlf"]
+        rlf = after.cell.set_index("Cell.Name")["Geo.Rlf"]
         assert rlf[rlf > 0].index.str.contains("/N1/").all()
         assert after.summary["rlf"] == rlf.sum()
         lost += after.summary["rlf"]
@@ -364,7 +364,7 @@ def test_a_cell_load_moves_less_from_step_to_step_than_a_snapshot():
     def jumps(n):
         """Mean step-to-step change of the N1 cells' PRB load with n snapshots per report."""
         prb = [network.report(WORLD, MAPS, _snapshots(t, 1.0, n), set(), day_key=REF.key)
-               .cell.set_index("Viavi.Cell.Name").loc[n1, "RRU.PrbTotDl"].to_numpy() for t in hours]
+               .cell.set_index("Cell.Name").loc[n1, "RRU.PrbTotDl"].to_numpy() for t in hours]
         return float(np.mean(np.abs(np.diff(prb, axis=0))))
     assert jumps(3) < 0.85 * jumps(1)
 
@@ -395,8 +395,8 @@ def test_a_match_day_fills_the_stadium_and_its_cells():
     assert at_stadium.sum() >= 400 and (other.at(20.0).place == people.PLACE["stadium"]).sum() == 0
     tw = Twin(day="auto")
     ts = pd.Timestamp("2024-01-13 20:00")
-    m = tw.evaluate(ts, 1.2, set()).cell.set_index("Viavi.Cell.Name")
-    o = tw.evaluate(pd.Timestamp("2024-01-06 20:00"), 1.2, set()).cell.set_index("Viavi.Cell.Name")
+    m = tw.evaluate(ts, 1.2, set()).cell.set_index("Cell.Name")
+    o = tw.evaluate(pd.Timestamp("2024-01-06 20:00"), 1.2, set()).cell.set_index("Cell.Name")
     near = [c.name for c in WORLD.cells if np.hypot(c.x - 433, c.y + 520) < 300]
     assert m.loc[near, "DRB.MeanActiveUeDl"].sum() > 2 * o.loc[near, "DRB.MeanActiveUeDl"].sum() + 50
 

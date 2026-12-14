@@ -82,14 +82,14 @@ def history(tw: Twin, start: str, days: int, every: int = 1) -> pd.DataFrame:
             ts = date + pd.Timedelta(minutes=15 * q)
             hour = ts.hour + ts.minute / 60
             ratio = ratio_at(phases, ts.hour)
-            awake = _report(tw, day, ts, ratio, set(), prev).cell.set_index("Viavi.Cell.Name")
+            awake = _report(tw, day, ts, ratio, set(), prev).cell.set_index("Cell.Name")
             sleeping = {c for c in n1 if _night(hour) and awake.loc[c, "RRU.PrbTotDl"] < SLEEP_PRB
                         and awake.loc[n12_of[c], "RRU.PrbTotDl"] < N12_MAX_PRB}
             res = _report(tw, day, ts, ratio, sleeping, prev) if sleeping else None
             res = res or _report(tw, day, ts, ratio, set(), prev)
             prev = res.serving
-            cell = res.cell.set_index("Viavi.Cell.Name")
-            carried = res.ue.groupby("Viavi.Cell.Name")["DRB.UEThpDl"].sum()
+            cell = res.cell.set_index("Cell.Name")
+            carried = res.ue.groupby("Cell.Name")["DRB.UEThpDl"].sum()
             for cid, name in enumerate(n1):
                 u = float(cell.loc[name, "RRU.PrbTotDl"]) / 100.0
                 rows.append({"timestamp": ts, "cell_id": cid,
@@ -129,7 +129,7 @@ def service_mix(tw: Twin) -> pd.DataFrame:
         ts = DAY + pd.Timedelta(minutes=15 * q)
         res = _report(tw, day, ts, ratio_at(WEEKDAY, ts.hour), set(), prev)
         prev = res.serving
-        steps.append((ts, res.cell.set_index("Viavi.Cell.Name")))
+        steps.append((ts, res.cell.set_index("Cell.Name")))
     # the share of a cell's users without the 700 MHz band is a property of who lives and works there: its
     # mean over the day, weighted by the users (a step with one user would say 0 or 1)
     w = sum(c["RRC.ConnMean"] for _, c in steps)

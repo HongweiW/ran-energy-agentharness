@@ -64,7 +64,7 @@ class GeoUsers:
                        for c in self.topo.n1}
         mult = {twin_sector[s]: m for s, m in (sector_mult or {}).items() if s in twin_sector}
         res = self.twin.evaluate(None if ts is None else pd.Timestamp(ts), ratio, twin_sleep, None, mult or None)
-        cell = res.cell.set_index("Viavi.Cell.Name")
+        cell = res.cell.set_index("Cell.Name")
         out = {c.name: round(float(cell.loc[self.to_twin[c.name], "DRB.MeanActiveUeDl"]) * self.scale, 2)
                for c in self.topo.cells}
         for n in sleeping:
@@ -77,7 +77,7 @@ class GeoUsers:
         users, best first."""
         out = {}
         served = ue[ue["Geo.Served"] == 1]
-        by_cell = {k: g for k, g in served.groupby("Viavi.Cell.Name")}
+        by_cell = {k: g for k, g in served.groupby("Cell.Name")}
         t = self.topo.test_ues_per_cell
         for c in self.topo.cells:
             u = users.get(c.name, 0.0)

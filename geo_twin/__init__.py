@@ -1,6 +1,6 @@
 """The geo twin in the harness: the geotwin package (../geoTwin, a project of its own) wired to the harness.
 
-geotwin is the model: a scenario (geotwin/configs/viavi_7site.yaml, the VIAVI network, over the model's
+geotwin is the model: a scenario (geotwin/configs/esh_7site.yaml, the VIAVI network, over the model's
 defaults) with sites, cells, zones and roads, coverage per cell, a population that follows daily schedules,
 and the network's reports. This package holds what is the harness's own:
 

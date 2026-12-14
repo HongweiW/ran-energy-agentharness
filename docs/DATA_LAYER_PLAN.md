@@ -8,7 +8,7 @@ this plan and the code disagree, the code wins.
 
 *Since 2026-12-14 the model is its own project, **geoTwin** (`../geoTwin`, package `geotwin`): `layout`, `radio`,
 `people` and `network` moved there unchanged in output (its golden test pins this), `world.yaml` became its
-scenario `configs/viavi_7site.yaml`, and the constants that were in code (CQI table, losses, scheduler, mobility,
+scenario `configs/esh_7site.yaml`, and the constants that were in code (CQI table, losses, scheduler, mobility,
 sessions, each kind's daily schedule) became its `defaults.yaml`. `geo_twin/` here keeps the harness side: Twin
 and GeoSimulation, `calibrate.py`, `build_data.py`. Paths below are as they were when each step was written.*
 

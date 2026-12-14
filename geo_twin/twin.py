@@ -11,7 +11,7 @@ The model itself (map, coverage, people, network) is the geotwin package; this m
 the harness: the scenario and day from the environment, the VIAVI calibration, and the previous step's state
 from the traffic profile.
 
-  GEO_TWIN_WORLD        the scenario: a geotwin bundled name or a path (default viavi_7site)
+  GEO_TWIN_WORLD        the scenario: a geotwin bundled name or a path (default esh_7site)
   GEO_TWIN_DAY          unset or "reference" -> the one reference weekday, every run the same; "auto" -> the
                         date of each step's time (the harness's days start today); "YYYY-MM-DD" -> that date
                         for the run's first day and the dates after it for the next days of a multi-day run
@@ -37,10 +37,12 @@ from geotwin.twin import Twin as _Twin
 
 log = logging.getLogger(__name__)
 
-SCENARIO = "viavi_7site"                 # geotwin's bundled scenario of the VIAVI network
+SCENARIO = "esh_7site"                   # geotwin's bundled scenario of this harness's (VIAVI's) network
 CALIBRATION_PATH = Path(__file__).with_name("calibration.json")
 STEP = pd.Timedelta(minutes=15)          # the harness's step (experiments/common.VTZ_STEP_S)
 REPLAY_REASON = "accumulated state"      # the reason make_sim_fns gives the commands that replay the state
+VIAVI_NAMES = {"Cell.Name": "Viavi.Cell.Name",              # geotwin's generic columns -> the VIAVI SDK's,
+               "Cell.isEnergySaving": "Viavi.isEnergySaving"}  # renamed in GeoSimulation.query only
 
 
 def scenario() -> str:
@@ -166,12 +168,13 @@ class GeoSimulation:
         return self._result
 
     def query(self, table: str, start: int = 0, stop: int = 10) -> pd.DataFrame:
-        """UEReports or CellReports of the last evaluation; another table gives an empty frame."""
+        """UEReports or CellReports of the last evaluation, with the VIAVI column names the tools read; another
+        table gives an empty frame."""
         res = self._evaluated()
         if table == "UEReports":
-            return res.ue.copy()
+            return res.ue.rename(columns=VIAVI_NAMES)
         if table == "CellReports":
-            return res.cell.copy()
+            return res.cell.rename(columns=VIAVI_NAMES)
         return pd.DataFrame()
 
     def extra_kpis(self) -> dict:
