@@ -1,0 +1,7 @@
+# renders, narration clips, recordings and temp files (regenerate with the pipeline)
+out/
+v3/out/
+*.log
+*.pid
+# the presenter's own voice: kept on this machine only
+voices/*.wav

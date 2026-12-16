@@ -1,0 +1,57 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="card.css"><script src="card.js"></script></head><body>
+<div class="slide">
+  <h1>The Loop: Solver First, Agent on Exceptions</h1>
+  <div class="sub">A normal step needs no model call; the Planner becomes an agent only when something unusual happens</div>
+  <div class="rule"></div>
+  <div style="display:grid;grid-template-columns:330px 1fr;gap:34px;align-items:start">
+    <div class="find" style="border-left-color:#9a98b0;background:var(--soft)">
+      <div class="k" style="color:#77748f">FIRST DEMO</div>
+      <h3 style="font-size:29px">One prompt, every step</h3>
+      <p>Every 15 minutes the Planner LLM got the whole context in one prompt; the Validator LLM checked; approved actions were applied.</p>
+    </div>
+    <div>
+      <div data-r="1" style="display:flex;align-items:center;gap:18px">
+        <div style="width:200px;font-size:22px;font-weight:700;color:var(--muted)">NORMAL STEP<br><span class="new">NEW</span></div>
+        <div class="flow">
+          <div class="box code">Rules + ops layer<small>candidates</small></div><div class="arrow">→</div>
+          <div class="box code">Solver<small>the plan, in code</small></div><div class="arrow">→</div>
+          <div class="box code">Code validator</div><div class="arrow">→</div>
+          <div class="box net">Apply</div>
+          <div style="font-size:24px;font-weight:700;color:var(--teal);margin-left:10px">no LLM call</div>
+        </div>
+      </div>
+      <div data-r="2" style="display:flex;align-items:center;gap:18px;margin-top:30px">
+        <div style="width:200px;font-size:22px;font-weight:700;color:var(--orange)">EXCEPTION<br><span class="new">NEW</span></div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;width:560px">
+          <span class="chip" style="border-color:var(--orange);color:var(--orange)">alarm on a sleeping cell</span>
+          <span class="chip" style="border-color:var(--orange);color:var(--orange)">rollback</span>
+          <span class="chip" style="border-color:var(--orange);color:var(--orange)">forecast miss</span>
+          <span class="chip" style="border-color:var(--orange);color:var(--orange)">QoS shortfall</span>
+        </div>
+        <div class="arrow">→</div>
+        <div class="box llm" style="padding:18px 26px;font-size:26px">Planner agent<small>Nemotron, with tools</small></div>
+      </div>
+      <div data-r="3" style="display:flex;align-items:center;gap:18px;margin-top:30px">
+        <div style="width:200px;font-size:22px;font-weight:700;color:var(--violet)">ITS TOOLS</div>
+        <div style="width:560px">
+          <span class="chip">cell state</span><span class="chip">options</span><span class="chip">simulate on the twin</span>
+          <span class="chip">forecast</span><span class="chip">history</span><span class="chip">neighbours</span>
+        </div>
+        <div class="arrow">→</div>
+        <div class="flow">
+          <div class="box llm" style="font-size:21px">act · hold · escalate</div><div class="arrow">→</div>
+          <div class="box llm">Validator LLM</div><div class="arrow">→</div>
+          <div class="box gov">Governance</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="cols" style="grid-template-columns:1fr 1.6fr;margin-top:40px;gap:30px" >
+    <div class="find v" data-r="3"><div class="k">MEASURED</div>
+      <h3 style="font-size:30px">The model is asked when it matters</h3>
+      <p>On a weekday, the LLM was needed on <b>32 of 96</b> steps: 35 calls instead of about 127.</p></div>
+    <div class="means" data-r="4" style="align-self:stretch"><div class="k">FAIL CLOSED <span class="new" style="background:var(--orange)">NEW</span></div>
+      <p>An unusable Planner reply means no new sleeps that step; an unusable Validator reply rejects every sleep.
+      Repeated failures open a circuit breaker. Replies follow an enforced JSON schema, checked against each cell's menu.</p></div>
+  </div>
+</div></body></html>

@@ -1,0 +1,4301 @@
+{
+ "names": [
+  "gNB01/C1",
+  "gNB01/C2",
+  "gNB01/C3",
+  "gNB02/C1",
+  "gNB02/C2",
+  "gNB02/C3",
+  "gNB03/C1",
+  "gNB03/C2",
+  "gNB03/C3",
+  "gNB04/C1",
+  "gNB04/C2",
+  "gNB04/C3",
+  "gNB05/C1",
+  "gNB05/C2",
+  "gNB05/C3",
+  "gNB06/C1",
+  "gNB06/C2",
+  "gNB06/C3",
+  "gNB07/C1",
+  "gNB07/C2",
+  "gNB07/C3"
+ ],
+ "rows": [
+  {
+   "step": 1,
+   "t": "00:00",
+   "h_asleep": 0,
+   "b_asleep": 20,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB02/C1",
+    "gNB05/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB05/C1"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB01/C2",
+    "gNB02/C1",
+    "gNB05/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [
+    "gNB01/C2",
+    "gNB02/C1",
+    "gNB05/C3"
+   ],
+   "h_tp": 7.613,
+   "b_tp": 7.539,
+   "h_stranded": 0,
+   "b_stranded": 2,
+   "h_unserved": 1,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 3,
+    "h_maint": 0,
+    "b_maint": 0,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 0,
+    "b_stranded": 2,
+    "h_unserved": 1,
+    "b_unserved": 2
+   }
+  },
+  {
+   "step": 2,
+   "t": "00:15",
+   "h_asleep": 6,
+   "b_asleep": 20,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB02/C1",
+    "gNB05/C3",
+    "gNB06/C2"
+   ],
+   "held_maint": [
+    "gNB01/C2"
+   ],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 6,
+   "b_fault_asleep": [
+    "gNB01/C2",
+    "gNB02/C1",
+    "gNB05/C3",
+    "gNB06/C2"
+   ],
+   "b_maint_asleep": [
+    "gNB01/C2"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 7.653,
+   "b_tp": 7.568,
+   "h_stranded": 1,
+   "b_stranded": 1,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 3,
+    "h_maint": 0,
+    "b_maint": 1,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 1,
+    "b_stranded": 3,
+    "h_unserved": 2,
+    "b_unserved": 3
+   }
+  },
+  {
+   "step": 3,
+   "t": "00:30",
+   "h_asleep": 10,
+   "b_asleep": 21,
+   "held_fault": [
+    "gNB02/C3",
+    "gNB05/C3",
+    "gNB06/C2",
+    "gNB07/C2"
+   ],
+   "held_maint": [
+    "gNB01/C2"
+   ],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 10,
+   "b_fault_asleep": [
+    "gNB02/C3",
+    "gNB05/C3",
+    "gNB06/C2",
+    "gNB07/C2"
+   ],
+   "b_maint_asleep": [
+    "gNB01/C2"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 7.822,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 3,
+    "h_maint": 0,
+    "b_maint": 2,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 1,
+    "b_stranded": 4,
+    "h_unserved": 3,
+    "b_unserved": 4
+   }
+  },
+  {
+   "step": 4,
+   "t": "00:45",
+   "h_asleep": 13,
+   "b_asleep": 20,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB02/C3",
+    "gNB07/C2"
+   ],
+   "held_maint": [
+    "gNB01/C2"
+   ],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 13,
+   "b_fault_asleep": [
+    "gNB01/C2",
+    "gNB02/C2",
+    "gNB02/C3",
+    "gNB07/C2"
+   ],
+   "b_maint_asleep": [
+    "gNB01/C2"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 7.702,
+   "b_tp": 7.529,
+   "h_stranded": 1,
+   "b_stranded": 1,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 3,
+    "h_maint": 0,
+    "b_maint": 3,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 2,
+    "b_stranded": 5,
+    "h_unserved": 4,
+    "b_unserved": 5
+   }
+  },
+  {
+   "step": 5,
+   "t": "01:00",
+   "h_asleep": 15,
+   "b_asleep": 21,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB07/C2"
+   ],
+   "held_maint": [
+    "gNB01/C2"
+   ],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 14,
+   "b_fault_asleep": [
+    "gNB01/C2",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB07/C2"
+   ],
+   "b_maint_asleep": [
+    "gNB01/C2",
+    "gNB05/C2"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 7.733,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 0,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 3,
+    "h_maint": 1,
+    "b_maint": 5,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 2,
+    "b_stranded": 6,
+    "h_unserved": 4,
+    "b_unserved": 6
+   }
+  },
+  {
+   "step": 6,
+   "t": "01:15",
+   "h_asleep": 15,
+   "b_asleep": 21,
+   "held_fault": [
+    "gNB05/C3",
+    "gNB06/C1"
+   ],
+   "held_maint": [
+    "gNB01/C2",
+    "gNB05/C2"
+   ],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 15,
+   "b_fault_asleep": [
+    "gNB05/C3",
+    "gNB06/C1"
+   ],
+   "b_maint_asleep": [
+    "gNB01/C2",
+    "gNB05/C2"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 7.765,
+   "h_stranded": 0,
+   "b_stranded": 2,
+   "h_unserved": 0,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 3,
+    "h_maint": 1,
+    "b_maint": 7,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 2,
+    "b_stranded": 8,
+    "h_unserved": 4,
+    "b_unserved": 8
+   }
+  },
+  {
+   "step": 7,
+   "t": "01:30",
+   "h_asleep": 16,
+   "b_asleep": 21,
+   "held_fault": [
+    "gNB05/C3"
+   ],
+   "held_maint": [
+    "gNB01/C2",
+    "gNB05/C2"
+   ],
+   "held_services": [
+    "gNB05/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 16,
+   "b_fault_asleep": [
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB05/C3"
+   ],
+   "b_maint_asleep": [
+    "gNB01/C2",
+    "gNB05/C2"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 7.483,
+   "b_tp": 7.573,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 3,
+    "h_maint": 1,
+    "b_maint": 9,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 2,
+    "b_stranded": 8,
+    "h_unserved": 5,
+    "b_unserved": 9
+   }
+  },
+  {
+   "step": 8,
+   "t": "01:45",
+   "h_asleep": 17,
+   "b_asleep": 19,
+   "held_fault": [
+    "gNB05/C3"
+   ],
+   "held_maint": [
+    "gNB05/C2"
+   ],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 17,
+   "b_fault_asleep": [
+    "gNB02/C2",
+    "gNB03/C2",
+    "gNB05/C3"
+   ],
+   "b_maint_asleep": [
+    "gNB05/C2"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 7.733,
+   "b_tp": 8.0,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 3,
+    "h_maint": 1,
+    "b_maint": 10,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 2,
+    "b_stranded": 8,
+    "h_unserved": 6,
+    "b_unserved": 10
+   }
+  },
+  {
+   "step": 9,
+   "t": "02:00",
+   "h_asleep": 18,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 17,
+   "b_fault_asleep": [
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2"
+   ],
+   "b_maint_asleep": [
+    "gNB03/C3"
+   ],
+   "b_fault_orders": [
+    "gNB03/C1"
+   ],
+   "h_tp": 7.75,
+   "b_tp": 7.5,
+   "h_stranded": 1,
+   "b_stranded": 2,
+   "h_unserved": 1,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 2,
+    "b_maint": 11,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 3,
+    "b_stranded": 10,
+    "h_unserved": 7,
+    "b_unserved": 12
+   }
+  },
+  {
+   "step": 10,
+   "t": "02:15",
+   "h_asleep": 18,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [
+    "gNB03/C3"
+   ],
+   "held_services": [
+    "gNB01/C1"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 17,
+   "b_fault_asleep": [
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB06/C3"
+   ],
+   "b_maint_asleep": [
+    "gNB03/C3",
+    "gNB04/C1"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 8.0,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 3,
+    "b_maint": 13,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 3,
+    "b_stranded": 10,
+    "h_unserved": 8,
+    "b_unserved": 13
+   }
+  },
+  {
+   "step": 11,
+   "t": "02:30",
+   "h_asleep": 17,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [
+    "gNB03/C3",
+    "gNB04/C1"
+   ],
+   "held_services": [
+    "gNB01/C1"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 16,
+   "b_fault_asleep": [
+    "gNB03/C2",
+    "gNB04/C3",
+    "gNB06/C3"
+   ],
+   "b_maint_asleep": [
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB05/C1"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 8.0,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 16,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 3,
+    "b_stranded": 10,
+    "h_unserved": 9,
+    "b_unserved": 14
+   }
+  },
+  {
+   "step": 12,
+   "t": "02:45",
+   "h_asleep": 16,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB05/C1"
+   ],
+   "held_services": [
+    "gNB01/C1"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 16,
+   "b_fault_asleep": [
+    "gNB02/C1",
+    "gNB03/C2",
+    "gNB06/C3"
+   ],
+   "b_maint_asleep": [
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB05/C1"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 7.99,
+   "b_tp": 7.805,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 19,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 3,
+    "b_stranded": 10,
+    "h_unserved": 10,
+    "b_unserved": 15
+   }
+  },
+  {
+   "step": 13,
+   "t": "03:00",
+   "h_asleep": 16,
+   "b_asleep": 20,
+   "held_fault": [
+    "gNB04/C1"
+   ],
+   "held_maint": [
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB05/C1"
+   ],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 16,
+   "b_fault_asleep": [
+    "gNB04/C1",
+    "gNB06/C3"
+   ],
+   "b_maint_asleep": [
+    "gNB04/C1",
+    "gNB05/C1"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 7.739,
+   "b_tp": 7.43,
+   "h_stranded": 1,
+   "b_stranded": 2,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 21,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 4,
+    "b_stranded": 12,
+    "h_unserved": 12,
+    "b_unserved": 17
+   }
+  },
+  {
+   "step": 14,
+   "t": "03:15",
+   "h_asleep": 17,
+   "b_asleep": 20,
+   "held_fault": [
+    "gNB04/C1"
+   ],
+   "held_maint": [
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB05/C1"
+   ],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 17,
+   "b_fault_asleep": [
+    "gNB04/C1",
+    "gNB06/C2",
+    "gNB06/C3",
+    "gNB07/C3"
+   ],
+   "b_maint_asleep": [
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB05/C1"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 7.939,
+   "b_tp": 7.939,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 0,
+   "b_unserved": 0,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 24,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 4,
+    "b_stranded": 12,
+    "h_unserved": 12,
+    "b_unserved": 17
+   }
+  },
+  {
+   "step": 15,
+   "t": "03:30",
+   "h_asleep": 18,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB05/C1"
+   ],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 18,
+   "b_fault_asleep": [
+    "gNB06/C2"
+   ],
+   "b_maint_asleep": [
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB05/C1"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 7.765,
+   "b_tp": 7.261,
+   "h_stranded": 1,
+   "b_stranded": 2,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 27,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 5,
+    "b_stranded": 14,
+    "h_unserved": 14,
+    "b_unserved": 19
+   }
+  },
+  {
+   "step": 16,
+   "t": "03:45",
+   "h_asleep": 18,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [
+    "gNB05/C1"
+   ],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 18,
+   "b_fault_asleep": [
+    "gNB06/C2"
+   ],
+   "b_maint_asleep": [
+    "gNB05/C1"
+   ],
+   "b_fault_orders": [],
+   "h_tp": 7.75,
+   "b_tp": 7.515,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 5,
+    "b_stranded": 15,
+    "h_unserved": 16,
+    "b_unserved": 21
+   }
+  },
+  {
+   "step": 17,
+   "t": "04:00",
+   "h_asleep": 20,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 20,
+   "b_fault_asleep": [
+    "gNB06/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 7.989,
+   "h_stranded": 1,
+   "b_stranded": 1,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 6,
+    "b_stranded": 16,
+    "h_unserved": 17,
+    "b_unserved": 22
+   }
+  },
+  {
+   "step": 18,
+   "t": "04:15",
+   "h_asleep": 21,
+   "b_asleep": 20,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 21,
+   "b_fault_asleep": [
+    "gNB02/C3",
+    "gNB06/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.789,
+   "b_tp": 8.0,
+   "h_stranded": 2,
+   "b_stranded": 1,
+   "h_unserved": 2,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 8,
+    "b_stranded": 17,
+    "h_unserved": 19,
+    "b_unserved": 23
+   }
+  },
+  {
+   "step": 19,
+   "t": "04:30",
+   "h_asleep": 21,
+   "b_asleep": 20,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 20,
+   "b_fault_asleep": [
+    "gNB02/C2",
+    "gNB03/C3",
+    "gNB06/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.804,
+   "b_tp": 8.0,
+   "h_stranded": 1,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 0,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 9,
+    "b_stranded": 17,
+    "h_unserved": 20,
+    "b_unserved": 23
+   }
+  },
+  {
+   "step": 20,
+   "t": "04:45",
+   "h_asleep": 20,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 20,
+   "b_fault_asleep": [
+    "gNB02/C2",
+    "gNB03/C3",
+    "gNB06/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.99,
+   "b_tp": 7.99,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 9,
+    "b_stranded": 17,
+    "h_unserved": 21,
+    "b_unserved": 24
+   }
+  },
+  {
+   "step": 21,
+   "t": "05:00",
+   "h_asleep": 20,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 20,
+   "b_fault_asleep": [
+    "gNB02/C1",
+    "gNB02/C2",
+    "gNB06/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 8.0,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 0,
+   "b_unserved": 0,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 9,
+    "b_stranded": 17,
+    "h_unserved": 21,
+    "b_unserved": 24
+   }
+  },
+  {
+   "step": 22,
+   "t": "05:15",
+   "h_asleep": 20,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 20,
+   "b_fault_asleep": [
+    "gNB02/C1",
+    "gNB02/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.758,
+   "b_tp": 7.758,
+   "h_stranded": 1,
+   "b_stranded": 1,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 10,
+    "b_stranded": 18,
+    "h_unserved": 23,
+    "b_unserved": 26
+   }
+  },
+  {
+   "step": 23,
+   "t": "05:30",
+   "h_asleep": 20,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 20,
+   "b_fault_asleep": [
+    "gNB02/C1",
+    "gNB02/C2",
+    "gNB03/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.765,
+   "b_tp": 7.765,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 0,
+   "b_unserved": 0,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 10,
+    "b_stranded": 18,
+    "h_unserved": 23,
+    "b_unserved": 26
+   }
+  },
+  {
+   "step": 24,
+   "t": "05:45",
+   "h_asleep": 20,
+   "b_asleep": 20,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 19,
+   "b_fault_asleep": [
+    "gNB02/C1",
+    "gNB03/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.75,
+   "b_tp": 7.686,
+   "h_stranded": 1,
+   "b_stranded": 1,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 11,
+    "b_stranded": 19,
+    "h_unserved": 24,
+    "b_unserved": 27
+   }
+  },
+  {
+   "step": 25,
+   "t": "06:00",
+   "h_asleep": 19,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 19,
+   "b_fault_asleep": [
+    "gNB02/C1",
+    "gNB03/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 7.818,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 11,
+    "b_stranded": 20,
+    "h_unserved": 25,
+    "b_unserved": 28
+   }
+  },
+  {
+   "step": 26,
+   "t": "06:15",
+   "h_asleep": 19,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 18,
+   "b_fault_asleep": [
+    "gNB02/C1",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.644,
+   "b_tp": 7.478,
+   "h_stranded": 1,
+   "b_stranded": 2,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 12,
+    "b_stranded": 22,
+    "h_unserved": 27,
+    "b_unserved": 30
+   }
+  },
+  {
+   "step": 27,
+   "t": "06:30",
+   "h_asleep": 18,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 18,
+   "b_fault_asleep": [
+    "gNB02/C1",
+    "gNB02/C2",
+    "gNB03/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.5,
+   "b_tp": 7.5,
+   "h_stranded": 2,
+   "b_stranded": 2,
+   "h_unserved": 2,
+   "b_unserved": 3,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 14,
+    "b_stranded": 24,
+    "h_unserved": 29,
+    "b_unserved": 33
+   }
+  },
+  {
+   "step": 28,
+   "t": "06:45",
+   "h_asleep": 19,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 19,
+   "b_fault_asleep": [
+    "gNB01/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 8.0,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 14,
+    "b_stranded": 24,
+    "h_unserved": 31,
+    "b_unserved": 35
+   }
+  },
+  {
+   "step": 29,
+   "t": "07:00",
+   "h_asleep": 18,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [
+    "gNB03/C2"
+   ],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB02/C1",
+    "gNB02/C3",
+    "gNB05/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.961,
+   "b_tp": 7.938,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 14,
+    "b_stranded": 24,
+    "h_unserved": 32,
+    "b_unserved": 36
+   }
+  },
+  {
+   "step": 30,
+   "t": "07:15",
+   "h_asleep": 12,
+   "b_asleep": 21,
+   "held_fault": [
+    "gNB05/C1"
+   ],
+   "held_maint": [],
+   "held_services": [],
+   "surge": true,
+   "surge_wakes": [
+    "gNB01/C1",
+    "gNB05/C1",
+    "gNB05/C2",
+    "gNB05/C3",
+    "gNB06/C2",
+    "gNB07/C3"
+   ],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB02/C1",
+    "gNB05/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 7.795,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 0,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 14,
+    "b_stranded": 24,
+    "h_unserved": 32,
+    "b_unserved": 37
+   }
+  },
+  {
+   "step": 31,
+   "t": "07:30",
+   "h_asleep": 6,
+   "b_asleep": 21,
+   "held_fault": [
+    "gNB04/C3",
+    "gNB05/C1"
+   ],
+   "held_maint": [],
+   "held_services": [],
+   "surge": true,
+   "surge_wakes": [
+    "gNB01/C2",
+    "gNB03/C1",
+    "gNB03/C3",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB07/C2"
+   ],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB02/C1",
+    "gNB04/C3",
+    "gNB05/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 7.529,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 1,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 14,
+    "b_stranded": 25,
+    "h_unserved": 33,
+    "b_unserved": 39
+   }
+  },
+  {
+   "step": 32,
+   "t": "07:45",
+   "h_asleep": 0,
+   "b_asleep": 21,
+   "held_fault": [
+    "gNB01/C3",
+    "gNB02/C1",
+    "gNB03/C3",
+    "gNB04/C3",
+    "gNB05/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB03/C1"
+   ],
+   "surge": true,
+   "surge_wakes": [
+    "gNB01/C3",
+    "gNB02/C1",
+    "gNB02/C2",
+    "gNB02/C3",
+    "gNB06/C1",
+    "gNB07/C1"
+   ],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB01/C3",
+    "gNB02/C1",
+    "gNB03/C3",
+    "gNB04/C3",
+    "gNB05/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 8.0,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 0,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 0,
+    "h_stranded": 14,
+    "b_stranded": 25,
+    "h_unserved": 33,
+    "b_unserved": 40
+   }
+  },
+  {
+   "step": 33,
+   "t": "08:00",
+   "h_asleep": 0,
+   "b_asleep": 21,
+   "held_fault": [
+    "gNB05/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C2",
+    "gNB02/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB05/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.829,
+   "b_tp": 3.164,
+   "h_stranded": 0,
+   "b_stranded": 15,
+   "h_unserved": 8,
+   "b_unserved": 21,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 1,
+    "h_stranded": 14,
+    "b_stranded": 40,
+    "h_unserved": 41,
+    "b_unserved": 61
+   }
+  },
+  {
+   "step": 34,
+   "t": "08:15",
+   "h_asleep": 0,
+   "b_asleep": 3,
+   "held_fault": [
+    "gNB06/C2"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.394,
+   "b_tp": 4.393,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 10,
+   "b_unserved": 11,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 2,
+    "h_stranded": 14,
+    "b_stranded": 41,
+    "h_unserved": 51,
+    "b_unserved": 72
+   }
+  },
+  {
+   "step": 35,
+   "t": "08:30",
+   "h_asleep": 0,
+   "b_asleep": 2,
+   "held_fault": [
+    "gNB04/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C2",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB05/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.166,
+   "b_tp": 4.145,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 6,
+   "b_unserved": 6,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 3,
+    "h_stranded": 14,
+    "b_stranded": 41,
+    "h_unserved": 57,
+    "b_unserved": 78
+   }
+  },
+  {
+   "step": 36,
+   "t": "08:45",
+   "h_asleep": 0,
+   "b_asleep": 3,
+   "held_fault": [
+    "gNB01/C3",
+    "gNB04/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C3",
+    "gNB02/C2",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB05/C1",
+    "gNB06/C1",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB01/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.24,
+   "b_tp": 4.131,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 7,
+   "b_unserved": 8,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 4,
+    "h_stranded": 14,
+    "b_stranded": 42,
+    "h_unserved": 64,
+    "b_unserved": 86
+   }
+  },
+  {
+   "step": 37,
+   "t": "09:00",
+   "h_asleep": 0,
+   "b_asleep": 3,
+   "held_fault": [
+    "gNB01/C3",
+    "gNB04/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB01/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.94,
+   "b_tp": 4.897,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 4,
+   "b_unserved": 4,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 5,
+    "h_stranded": 14,
+    "b_stranded": 42,
+    "h_unserved": 68,
+    "b_unserved": 90
+   }
+  },
+  {
+   "step": 38,
+   "t": "09:15",
+   "h_asleep": 0,
+   "b_asleep": 3,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB01/C3",
+    "gNB04/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 5.361,
+   "b_tp": 5.297,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 4,
+   "b_unserved": 5,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 5,
+    "h_stranded": 14,
+    "b_stranded": 42,
+    "h_unserved": 72,
+    "b_unserved": 95
+   }
+  },
+  {
+   "step": 39,
+   "t": "09:30",
+   "h_asleep": 0,
+   "b_asleep": 3,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB01/C3",
+    "gNB04/C1",
+    "gNB05/C1",
+    "gNB06/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB03/C2",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 5.384,
+   "b_tp": 5.376,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 3,
+   "b_unserved": 3,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 5,
+    "h_stranded": 14,
+    "b_stranded": 42,
+    "h_unserved": 75,
+    "b_unserved": 98
+   }
+  },
+  {
+   "step": 40,
+   "t": "09:45",
+   "h_asleep": 0,
+   "b_asleep": 4,
+   "held_fault": [
+    "gNB04/C1",
+    "gNB05/C1",
+    "gNB06/C1",
+    "gNB06/C2"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB03/C2",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 5.128,
+   "b_tp": 5.092,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 4,
+   "b_unserved": 4,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 5,
+    "h_stranded": 14,
+    "b_stranded": 42,
+    "h_unserved": 79,
+    "b_unserved": 102
+   }
+  },
+  {
+   "step": 41,
+   "t": "10:00",
+   "h_asleep": 0,
+   "b_asleep": 4,
+   "held_fault": [
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB05/C3",
+    "gNB06/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB06/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 5.047,
+   "b_tp": 4.989,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 3,
+   "b_unserved": 3,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 6,
+    "h_stranded": 14,
+    "b_stranded": 42,
+    "h_unserved": 82,
+    "b_unserved": 105
+   }
+  },
+  {
+   "step": 42,
+   "t": "10:15",
+   "h_asleep": 0,
+   "b_asleep": 2,
+   "held_fault": [
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB05/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C2",
+    "gNB02/C1",
+    "gNB02/C2",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB05/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.8,
+   "b_tp": 4.783,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 4,
+   "b_unserved": 5,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 7,
+    "h_stranded": 14,
+    "b_stranded": 43,
+    "h_unserved": 86,
+    "b_unserved": 110
+   }
+  },
+  {
+   "step": 43,
+   "t": "10:30",
+   "h_asleep": 0,
+   "b_asleep": 2,
+   "held_fault": [
+    "gNB01/C3",
+    "gNB04/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB03/C2",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.876,
+   "b_tp": 4.869,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 4,
+   "b_unserved": 5,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 8,
+    "h_stranded": 14,
+    "b_stranded": 44,
+    "h_unserved": 90,
+    "b_unserved": 115
+   }
+  },
+  {
+   "step": 44,
+   "t": "10:45",
+   "h_asleep": 0,
+   "b_asleep": 4,
+   "held_fault": [
+    "gNB01/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 5.17,
+   "b_tp": 5.06,
+   "h_stranded": 0,
+   "b_stranded": 3,
+   "h_unserved": 7,
+   "b_unserved": 7,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 8,
+    "h_stranded": 14,
+    "b_stranded": 47,
+    "h_unserved": 97,
+    "b_unserved": 122
+   }
+  },
+  {
+   "step": 45,
+   "t": "11:00",
+   "h_asleep": 0,
+   "b_asleep": 4,
+   "held_fault": [
+    "gNB01/C3",
+    "gNB05/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C3",
+    "gNB02/C1",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB05/C3",
+    "gNB07/C1"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 5.444,
+   "b_tp": 5.336,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 6,
+   "b_unserved": 6,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 4,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 8,
+    "h_stranded": 14,
+    "b_stranded": 48,
+    "h_unserved": 103,
+    "b_unserved": 128
+   }
+  },
+  {
+   "step": 46,
+   "t": "11:15",
+   "h_asleep": 0,
+   "b_asleep": 4,
+   "held_fault": [
+    "gNB01/C3",
+    "gNB05/C1",
+    "gNB06/C2"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB06/C1"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB05/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [
+    "gNB05/C1"
+   ],
+   "h_tp": 4.875,
+   "b_tp": 4.838,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 4,
+   "b_unserved": 4,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 5,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 9,
+    "h_stranded": 14,
+    "b_stranded": 49,
+    "h_unserved": 107,
+    "b_unserved": 132
+   }
+  },
+  {
+   "step": 47,
+   "t": "11:30",
+   "h_asleep": 0,
+   "b_asleep": 5,
+   "held_fault": [
+    "gNB02/C2",
+    "gNB05/C1",
+    "gNB06/C2"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C3",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB07/C1",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB05/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.781,
+   "b_tp": 4.759,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 4,
+   "b_unserved": 4,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 5,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 10,
+    "h_stranded": 14,
+    "b_stranded": 49,
+    "h_unserved": 111,
+    "b_unserved": 136
+   }
+  },
+  {
+   "step": 48,
+   "t": "11:45",
+   "h_asleep": 0,
+   "b_asleep": 3,
+   "held_fault": [
+    "gNB05/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C3",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.84,
+   "b_tp": 4.787,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 3,
+   "b_unserved": 3,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 5,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 11,
+    "h_stranded": 14,
+    "b_stranded": 49,
+    "h_unserved": 114,
+    "b_unserved": 139
+   }
+  },
+  {
+   "step": 49,
+   "t": "12:00",
+   "h_asleep": 0,
+   "b_asleep": 5,
+   "held_fault": [
+    "gNB03/C3",
+    "gNB04/C2",
+    "gNB05/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C2",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.869,
+   "b_tp": 4.77,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 3,
+   "b_unserved": 3,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 5,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 12,
+    "h_stranded": 14,
+    "b_stranded": 49,
+    "h_unserved": 117,
+    "b_unserved": 142
+   }
+  },
+  {
+   "step": 50,
+   "t": "12:15",
+   "h_asleep": 0,
+   "b_asleep": 5,
+   "held_fault": [
+    "gNB03/C1",
+    "gNB04/C2",
+    "gNB05/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.657,
+   "b_tp": 4.519,
+   "h_stranded": 0,
+   "b_stranded": 2,
+   "h_unserved": 4,
+   "b_unserved": 5,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 5,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 13,
+    "h_stranded": 14,
+    "b_stranded": 51,
+    "h_unserved": 121,
+    "b_unserved": 147
+   }
+  },
+  {
+   "step": 51,
+   "t": "12:30",
+   "h_asleep": 0,
+   "b_asleep": 6,
+   "held_fault": [
+    "gNB01/C1",
+    "gNB03/C1",
+    "gNB04/C2",
+    "gNB05/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C2",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB05/C2",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB05/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [
+    "gNB05/C1"
+   ],
+   "h_tp": 4.663,
+   "b_tp": 4.49,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 4,
+   "b_unserved": 5,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 6,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 14,
+    "h_stranded": 14,
+    "b_stranded": 51,
+    "h_unserved": 125,
+    "b_unserved": 152
+   }
+  },
+  {
+   "step": 52,
+   "t": "12:45",
+   "h_asleep": 0,
+   "b_asleep": 3,
+   "held_fault": [
+    "gNB01/C1",
+    "gNB03/C1",
+    "gNB04/C2"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C2",
+    "gNB02/C2",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB05/C3",
+    "gNB07/C1",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.667,
+   "b_tp": 4.587,
+   "h_stranded": 0,
+   "b_stranded": 2,
+   "h_unserved": 6,
+   "b_unserved": 6,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 6,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 14,
+    "b_stranded": 53,
+    "h_unserved": 131,
+    "b_unserved": 158
+   }
+  },
+  {
+   "step": 53,
+   "t": "13:00",
+   "h_asleep": 0,
+   "b_asleep": 3,
+   "held_fault": [
+    "gNB01/C1",
+    "gNB07/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.389,
+   "b_tp": 6.471,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 6,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 14,
+    "b_stranded": 53,
+    "h_unserved": 132,
+    "b_unserved": 159
+   }
+  },
+  {
+   "step": 54,
+   "t": "13:15",
+   "h_asleep": 3,
+   "b_asleep": 9,
+   "held_fault": [
+    "gNB01/C1",
+    "gNB03/C2",
+    "gNB07/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB07/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [
+    "gNB07/C3"
+   ],
+   "h_tp": 6.45,
+   "b_tp": 6.713,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 7,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 14,
+    "b_stranded": 53,
+    "h_unserved": 134,
+    "b_unserved": 161
+   }
+  },
+  {
+   "step": 55,
+   "t": "13:30",
+   "h_asleep": 3,
+   "b_asleep": 10,
+   "held_fault": [
+    "gNB03/C2",
+    "gNB04/C3",
+    "gNB07/C1",
+    "gNB07/C2",
+    "gNB07/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB07/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.833,
+   "b_tp": 6.979,
+   "h_stranded": 1,
+   "b_stranded": 1,
+   "h_unserved": 4,
+   "b_unserved": 4,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 7,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 54,
+    "h_unserved": 138,
+    "b_unserved": 165
+   }
+  },
+  {
+   "step": 56,
+   "t": "13:45",
+   "h_asleep": 3,
+   "b_asleep": 11,
+   "held_fault": [
+    "gNB05/C3",
+    "gNB07/C1",
+    "gNB07/C2",
+    "gNB07/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB05/C3",
+    "gNB07/C1",
+    "gNB07/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [
+    "gNB07/C1"
+   ],
+   "h_tp": 6.82,
+   "b_tp": 6.938,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 2,
+   "b_unserved": 3,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 55,
+    "h_unserved": 140,
+    "b_unserved": 168
+   }
+  },
+  {
+   "step": 57,
+   "t": "14:00",
+   "h_asleep": 4,
+   "b_asleep": 11,
+   "held_fault": [
+    "gNB05/C3",
+    "gNB07/C1",
+    "gNB07/C2",
+    "gNB07/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB07/C1",
+    "gNB07/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.844,
+   "b_tp": 6.755,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 3,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 56,
+    "h_unserved": 143,
+    "b_unserved": 170
+   }
+  },
+  {
+   "step": 58,
+   "t": "14:15",
+   "h_asleep": 3,
+   "b_asleep": 11,
+   "held_fault": [
+    "gNB07/C1",
+    "gNB07/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB03/C3",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [
+    "gNB06/C2"
+   ],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB07/C1",
+    "gNB07/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.028,
+   "b_tp": 6.914,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 56,
+    "h_unserved": 144,
+    "b_unserved": 171
+   }
+  },
+  {
+   "step": 59,
+   "t": "14:30",
+   "h_asleep": 3,
+   "b_asleep": 10,
+   "held_fault": [
+    "gNB06/C3",
+    "gNB07/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB04/C1",
+    "gNB04/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB06/C3",
+    "gNB07/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.874,
+   "b_tp": 6.597,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 56,
+    "h_unserved": 146,
+    "b_unserved": 173
+   }
+  },
+  {
+   "step": 60,
+   "t": "14:45",
+   "h_asleep": 3,
+   "b_asleep": 11,
+   "held_fault": [
+    "gNB07/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB07/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.913,
+   "b_tp": 6.731,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 56,
+    "h_unserved": 147,
+    "b_unserved": 174
+   }
+  },
+  {
+   "step": 61,
+   "t": "15:00",
+   "h_asleep": 3,
+   "b_asleep": 9,
+   "held_fault": [
+    "gNB07/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB04/C1",
+    "gNB04/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB05/C2",
+    "gNB07/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.603,
+   "b_tp": 6.538,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 0,
+   "b_unserved": 0,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 56,
+    "h_unserved": 147,
+    "b_unserved": 174
+   }
+  },
+  {
+   "step": 62,
+   "t": "15:15",
+   "h_asleep": 5,
+   "b_asleep": 10,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB05/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.738,
+   "b_tp": 6.625,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 3,
+   "b_unserved": 3,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 56,
+    "h_unserved": 150,
+    "b_unserved": 177
+   }
+  },
+  {
+   "step": 63,
+   "t": "15:30",
+   "h_asleep": 6,
+   "b_asleep": 12,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB04/C1",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB05/C1",
+    "gNB05/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.54,
+   "b_tp": 6.522,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 56,
+    "h_unserved": 152,
+    "b_unserved": 179
+   }
+  },
+  {
+   "step": 64,
+   "t": "15:45",
+   "h_asleep": 6,
+   "b_asleep": 10,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.544,
+   "b_tp": 6.241,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 4,
+   "b_unserved": 4,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 56,
+    "h_unserved": 156,
+    "b_unserved": 183
+   }
+  },
+  {
+   "step": 65,
+   "t": "16:00",
+   "h_asleep": 6,
+   "b_asleep": 9,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB07/C1"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB02/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.554,
+   "b_tp": 6.435,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 3,
+   "b_unserved": 3,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 56,
+    "h_unserved": 159,
+    "b_unserved": 186
+   }
+  },
+  {
+   "step": 66,
+   "t": "16:15",
+   "h_asleep": 5,
+   "b_asleep": 9,
+   "held_fault": [
+    "gNB03/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB04/C2",
+    "gNB04/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [
+    "gNB05/C3"
+   ],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB02/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.713,
+   "b_tp": 6.626,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 56,
+    "h_unserved": 161,
+    "b_unserved": 188
+   }
+  },
+  {
+   "step": 67,
+   "t": "16:30",
+   "h_asleep": 4,
+   "b_asleep": 8,
+   "held_fault": [
+    "gNB03/C1",
+    "gNB03/C3",
+    "gNB04/C2"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [
+    "gNB05/C1"
+   ],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB02/C3",
+    "gNB05/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.906,
+   "b_tp": 6.908,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 3,
+   "b_unserved": 3,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 56,
+    "h_unserved": 164,
+    "b_unserved": 191
+   }
+  },
+  {
+   "step": 68,
+   "t": "16:45",
+   "h_asleep": 4,
+   "b_asleep": 6,
+   "held_fault": [
+    "gNB03/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB04/C2",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB02/C3",
+    "gNB05/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.651,
+   "b_tp": 6.617,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 56,
+    "h_unserved": 165,
+    "b_unserved": 193
+   }
+  },
+  {
+   "step": 69,
+   "t": "17:00",
+   "h_asleep": 4,
+   "b_asleep": 9,
+   "held_fault": [
+    "gNB03/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB05/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB02/C3"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 6.899,
+   "b_tp": 6.907,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 1,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 57,
+    "h_unserved": 166,
+    "b_unserved": 195
+   }
+  },
+  {
+   "step": 70,
+   "t": "17:15",
+   "h_asleep": 4,
+   "b_asleep": 9,
+   "held_fault": [
+    "gNB03/C1",
+    "gNB03/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB04/C1",
+    "gNB04/C2"
+   ],
+   "surge": true,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.584,
+   "b_tp": 7.402,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 15,
+    "b_stranded": 57,
+    "h_unserved": 168,
+    "b_unserved": 197
+   }
+  },
+  {
+   "step": 71,
+   "t": "17:30",
+   "h_asleep": 4,
+   "b_asleep": 9,
+   "held_fault": [
+    "gNB01/C1",
+    "gNB03/C1",
+    "gNB03/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB03/C2",
+    "gNB06/C3",
+    "gNB07/C2"
+   ],
+   "surge": true,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.53,
+   "b_tp": 7.363,
+   "h_stranded": 1,
+   "b_stranded": 1,
+   "h_unserved": 4,
+   "b_unserved": 4,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 16,
+    "b_stranded": 58,
+    "h_unserved": 172,
+    "b_unserved": 201
+   }
+  },
+  {
+   "step": 72,
+   "t": "17:45",
+   "h_asleep": 0,
+   "b_asleep": 8,
+   "held_fault": [
+    "gNB01/C1",
+    "gNB03/C1",
+    "gNB07/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB03/C2",
+    "gNB04/C1",
+    "gNB04/C3",
+    "gNB07/C2"
+   ],
+   "surge": true,
+   "surge_wakes": [
+    "gNB02/C3",
+    "gNB05/C2",
+    "gNB06/C2",
+    "gNB07/C3"
+   ],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB07/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.306,
+   "b_tp": 7.358,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 15,
+    "h_stranded": 16,
+    "b_stranded": 58,
+    "h_unserved": 174,
+    "b_unserved": 203
+   }
+  },
+  {
+   "step": 73,
+   "t": "18:00",
+   "h_asleep": 0,
+   "b_asleep": 7,
+   "held_fault": [
+    "gNB03/C1",
+    "gNB07/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C2",
+    "gNB01/C3",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C3",
+    "gNB05/C1",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB06/C3",
+    "gNB07/C2",
+    "gNB07/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB07/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 3.885,
+   "b_tp": 3.627,
+   "h_stranded": 0,
+   "b_stranded": 2,
+   "h_unserved": 12,
+   "b_unserved": 12,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 16,
+    "h_stranded": 16,
+    "b_stranded": 60,
+    "h_unserved": 186,
+    "b_unserved": 215
+   }
+  },
+  {
+   "step": 74,
+   "t": "18:15",
+   "h_asleep": 0,
+   "b_asleep": 3,
+   "held_fault": [
+    "gNB02/C3",
+    "gNB07/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C3",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C3",
+    "gNB05/C1",
+    "gNB05/C2",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB06/C2",
+    "gNB06/C3",
+    "gNB07/C1",
+    "gNB07/C2",
+    "gNB07/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB07/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.002,
+   "b_tp": 3.89,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 12,
+   "b_unserved": 12,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 17,
+    "h_stranded": 16,
+    "b_stranded": 60,
+    "h_unserved": 198,
+    "b_unserved": 227
+   }
+  },
+  {
+   "step": 75,
+   "t": "18:30",
+   "h_asleep": 0,
+   "b_asleep": 3,
+   "held_fault": [
+    "gNB03/C1",
+    "gNB07/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB03/C2",
+    "gNB04/C1",
+    "gNB04/C3",
+    "gNB05/C1",
+    "gNB05/C2",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB06/C3",
+    "gNB07/C1",
+    "gNB07/C2",
+    "gNB07/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB07/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 3.979,
+   "b_tp": 3.917,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 14,
+   "b_unserved": 14,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 18,
+    "h_stranded": 16,
+    "b_stranded": 60,
+    "h_unserved": 212,
+    "b_unserved": 241
+   }
+  },
+  {
+   "step": 76,
+   "t": "18:45",
+   "h_asleep": 0,
+   "b_asleep": 3,
+   "held_fault": [
+    "gNB03/C1",
+    "gNB03/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C2",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C2",
+    "gNB05/C1",
+    "gNB05/C2",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB06/C2",
+    "gNB06/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 3.882,
+   "b_tp": 3.819,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 12,
+   "b_unserved": 12,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 19,
+    "h_stranded": 16,
+    "b_stranded": 60,
+    "h_unserved": 224,
+    "b_unserved": 253
+   }
+  },
+  {
+   "step": 77,
+   "t": "19:00",
+   "h_asleep": 0,
+   "b_asleep": 2,
+   "held_fault": [
+    "gNB03/C3",
+    "gNB06/C2"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C2",
+    "gNB01/C3",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB05/C1",
+    "gNB05/C2",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB06/C2",
+    "gNB06/C3",
+    "gNB07/C2",
+    "gNB07/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 4.039,
+   "b_tp": 4.056,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 10,
+   "b_unserved": 10,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 20,
+    "h_stranded": 16,
+    "b_stranded": 60,
+    "h_unserved": 234,
+    "b_unserved": 263
+   }
+  },
+  {
+   "step": 78,
+   "t": "19:15",
+   "h_asleep": 0,
+   "b_asleep": 2,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB03/C3",
+    "gNB05/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C2",
+    "gNB01/C3",
+    "gNB03/C1",
+    "gNB03/C3",
+    "gNB04/C3",
+    "gNB05/C1",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB06/C2",
+    "gNB06/C3",
+    "gNB07/C1",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 3.908,
+   "b_tp": 3.909,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 16,
+   "b_unserved": 16,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 21,
+    "h_stranded": 16,
+    "b_stranded": 60,
+    "h_unserved": 250,
+    "b_unserved": 279
+   }
+  },
+  {
+   "step": 79,
+   "t": "19:30",
+   "h_asleep": 0,
+   "b_asleep": 2,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB01/C3",
+    "gNB05/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C2",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C3",
+    "gNB05/C1",
+    "gNB05/C2",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB06/C2",
+    "gNB06/C3",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 3.949,
+   "b_tp": 3.928,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 15,
+   "b_unserved": 15,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 22,
+    "h_stranded": 16,
+    "b_stranded": 60,
+    "h_unserved": 265,
+    "b_unserved": 294
+   }
+  },
+  {
+   "step": 80,
+   "t": "19:45",
+   "h_asleep": 0,
+   "b_asleep": 2,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB01/C3",
+    "gNB05/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB01/C3",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C3",
+    "gNB05/C1",
+    "gNB05/C2",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB06/C2",
+    "gNB06/C3",
+    "gNB07/C2",
+    "gNB07/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 3.937,
+   "b_tp": 3.937,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 15,
+   "b_unserved": 15,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 60,
+    "h_unserved": 280,
+    "b_unserved": 309
+   }
+  },
+  {
+   "step": 81,
+   "t": "20:00",
+   "h_asleep": 0,
+   "b_asleep": 4,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB03/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB05/C1",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB06/C3",
+    "gNB07/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 5.529,
+   "b_tp": 5.533,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 8,
+   "b_unserved": 8,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 61,
+    "h_unserved": 288,
+    "b_unserved": 317
+   }
+  },
+  {
+   "step": 82,
+   "t": "20:15",
+   "h_asleep": 0,
+   "b_asleep": 3,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB03/C1",
+    "gNB03/C3",
+    "gNB05/C2"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB05/C2",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB06/C3",
+    "gNB07/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 5.499,
+   "b_tp": 5.489,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 9,
+   "b_unserved": 9,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 8,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 62,
+    "h_unserved": 297,
+    "b_unserved": 326
+   }
+  },
+  {
+   "step": 83,
+   "t": "20:30",
+   "h_asleep": 0,
+   "b_asleep": 5,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB03/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB04/C3",
+    "gNB05/C1",
+    "gNB06/C1",
+    "gNB06/C2",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB01/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [
+    "gNB01/C2"
+   ],
+   "h_tp": 5.638,
+   "b_tp": 5.577,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 7,
+   "b_unserved": 7,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 9,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 63,
+    "h_unserved": 304,
+    "b_unserved": 333
+   }
+  },
+  {
+   "step": 84,
+   "t": "20:45",
+   "h_asleep": 1,
+   "b_asleep": 5,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB03/C1",
+    "gNB07/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C2",
+    "gNB03/C2",
+    "gNB03/C3",
+    "gNB05/C1",
+    "gNB05/C3",
+    "gNB06/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB01/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 5.547,
+   "b_tp": 5.532,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 7,
+   "b_unserved": 7,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 9,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 63,
+    "h_unserved": 311,
+    "b_unserved": 340
+   }
+  },
+  {
+   "step": 85,
+   "t": "21:00",
+   "h_asleep": 0,
+   "b_asleep": 5,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB03/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB03/C1",
+    "gNB05/C1",
+    "gNB05/C2",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB06/C2",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB01/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 5.871,
+   "b_tp": 5.929,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 8,
+   "b_unserved": 8,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 9,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 63,
+    "h_unserved": 319,
+    "b_unserved": 348
+   }
+  },
+  {
+   "step": 86,
+   "t": "21:15",
+   "h_asleep": 1,
+   "b_asleep": 5,
+   "held_fault": [
+    "gNB03/C1",
+    "gNB04/C3"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB02/C2",
+    "gNB03/C1",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB04/C3",
+    "gNB05/C2",
+    "gNB05/C3",
+    "gNB06/C1",
+    "gNB06/C2",
+    "gNB07/C2"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 5.928,
+   "b_tp": 5.97,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 5,
+   "b_unserved": 5,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 9,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 63,
+    "h_unserved": 324,
+    "b_unserved": 353
+   }
+  },
+  {
+   "step": 87,
+   "t": "21:30",
+   "h_asleep": 1,
+   "b_asleep": 4,
+   "held_fault": [
+    "gNB01/C1",
+    "gNB01/C3",
+    "gNB03/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB03/C1",
+    "gNB03/C3",
+    "gNB04/C1",
+    "gNB05/C1",
+    "gNB05/C2",
+    "gNB06/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 5.514,
+   "b_tp": 5.541,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 7,
+   "b_unserved": 7,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 9,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 63,
+    "h_unserved": 331,
+    "b_unserved": 360
+   }
+  },
+  {
+   "step": 88,
+   "t": "21:45",
+   "h_asleep": 2,
+   "b_asleep": 6,
+   "held_fault": [
+    "gNB01/C2",
+    "gNB01/C3",
+    "gNB03/C1",
+    "gNB06/C2",
+    "gNB07/C1"
+   ],
+   "held_maint": [],
+   "held_services": [
+    "gNB01/C1",
+    "gNB03/C1",
+    "gNB03/C2",
+    "gNB04/C3",
+    "gNB05/C1",
+    "gNB05/C2",
+    "gNB05/C3",
+    "gNB06/C2",
+    "gNB06/C3"
+   ],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB01/C2",
+    "gNB07/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [
+    "gNB07/C1"
+   ],
+   "h_tp": 5.697,
+   "b_tp": 5.744,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 6,
+   "b_unserved": 6,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 10,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 63,
+    "h_unserved": 337,
+    "b_unserved": 366
+   }
+  },
+  {
+   "step": 89,
+   "t": "22:00",
+   "h_asleep": 2,
+   "b_asleep": 7,
+   "held_fault": [
+    "gNB03/C1",
+    "gNB05/C2",
+    "gNB06/C2",
+    "gNB07/C1"
+   ],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 0,
+   "b_fault_asleep": [
+    "gNB07/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 8.0,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 10,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 63,
+    "h_unserved": 339,
+    "b_unserved": 368
+   }
+  },
+  {
+   "step": 90,
+   "t": "22:15",
+   "h_asleep": 7,
+   "b_asleep": 18,
+   "held_fault": [
+    "gNB03/C1",
+    "gNB05/C2",
+    "gNB06/C2"
+   ],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 5,
+   "b_fault_asleep": [
+    "gNB03/C1",
+    "gNB05/C2",
+    "gNB06/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [
+    "gNB03/C1",
+    "gNB05/C2",
+    "gNB06/C2"
+   ],
+   "h_tp": 7.972,
+   "b_tp": 7.529,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 1,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 13,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 64,
+    "h_unserved": 340,
+    "b_unserved": 370
+   }
+  },
+  {
+   "step": 91,
+   "t": "22:30",
+   "h_asleep": 10,
+   "b_asleep": 21,
+   "held_fault": [
+    "gNB02/C1",
+    "gNB03/C1",
+    "gNB06/C2"
+   ],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 8,
+   "b_fault_asleep": [
+    "gNB02/C1",
+    "gNB03/C1",
+    "gNB06/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 7.742,
+   "h_stranded": 0,
+   "b_stranded": 1,
+   "h_unserved": 1,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 13,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 65,
+    "h_unserved": 341,
+    "b_unserved": 372
+   }
+  },
+  {
+   "step": 92,
+   "t": "22:45",
+   "h_asleep": 14,
+   "b_asleep": 21,
+   "held_fault": [
+    "gNB03/C1",
+    "gNB06/C2"
+   ],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 12,
+   "b_fault_asleep": [
+    "gNB03/C1",
+    "gNB06/C2",
+    "gNB07/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 8.0,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 0,
+   "b_unserved": 0,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 13,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 65,
+    "h_unserved": 341,
+    "b_unserved": 372
+   }
+  },
+  {
+   "step": 93,
+   "t": "23:00",
+   "h_asleep": 18,
+   "b_asleep": 21,
+   "held_fault": [
+    "gNB06/C2"
+   ],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 16,
+   "b_fault_asleep": [
+    "gNB06/C2",
+    "gNB07/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 8.0,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 1,
+   "b_unserved": 1,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 13,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 65,
+    "h_unserved": 342,
+    "b_unserved": 373
+   }
+  },
+  {
+   "step": 94,
+   "t": "23:15",
+   "h_asleep": 18,
+   "b_asleep": 21,
+   "held_fault": [
+    "gNB06/C2"
+   ],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 16,
+   "b_fault_asleep": [
+    "gNB03/C2",
+    "gNB05/C1",
+    "gNB06/C2"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 8.0,
+   "b_tp": 8.0,
+   "h_stranded": 0,
+   "b_stranded": 0,
+   "h_unserved": 0,
+   "b_unserved": 0,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 13,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 16,
+    "b_stranded": 65,
+    "h_unserved": 342,
+    "b_unserved": 373
+   }
+  },
+  {
+   "step": 95,
+   "t": "23:30",
+   "h_asleep": 19,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 17,
+   "b_fault_asleep": [
+    "gNB02/C3",
+    "gNB05/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.778,
+   "b_tp": 7.778,
+   "h_stranded": 1,
+   "b_stranded": 1,
+   "h_unserved": 1,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 13,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 17,
+    "b_stranded": 66,
+    "h_unserved": 343,
+    "b_unserved": 375
+   }
+  },
+  {
+   "step": 96,
+   "t": "23:45",
+   "h_asleep": 21,
+   "b_asleep": 21,
+   "held_fault": [],
+   "held_maint": [],
+   "held_services": [],
+   "surge": false,
+   "surge_wakes": [],
+   "deep": 19,
+   "b_fault_asleep": [
+    "gNB05/C1"
+   ],
+   "b_maint_asleep": [],
+   "b_fault_orders": [],
+   "h_tp": 7.784,
+   "b_tp": 7.784,
+   "h_stranded": 1,
+   "b_stranded": 1,
+   "h_unserved": 2,
+   "b_unserved": 2,
+   "tot": {
+    "h_fault_orders": 0,
+    "b_fault_orders": 13,
+    "h_maint": 4,
+    "b_maint": 28,
+    "h_miss_asleep": 0,
+    "b_miss_asleep": 23,
+    "h_stranded": 18,
+    "b_stranded": 67,
+    "h_unserved": 345,
+    "b_unserved": 377
+   }
+  }
+ ]
+}

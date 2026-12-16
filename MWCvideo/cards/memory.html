@@ -1,0 +1,20 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="card.css"><script src="card.js"></script></head><body>
+<div class="slide">
+  <h1>Memory, Live Data, Coordination, Tracing</h1>
+  <div class="sub">The harness remembers, checks its own inputs, shares the network, and shows its work</div>
+  <div class="rule"></div>
+  <div class="cols c3" style="margin-top:10px">
+    <div class="find v" data-r="1"><div class="k">MEMORY ACROSS DAYS <span class="new">NEW</span></div><h3>Learns from past rollbacks</h3>
+      <ul><li>A per-sector store of past days</li><li>Rolled back around this hour before: no sleep, or wake ahead of it</li>
+      <li>Deep sleeps that warmed up late: sleep light</li><li>Where the twin was wrong, no sleeps</li></ul></div>
+    <div class="find o" data-r="2"><div class="k">LIVE DATA &amp; COORDINATION <span class="new">NEW</span></div><h3>Fresh inputs, shared network</h3>
+      <ul><li>Tools read live sources (VES alarms), each with its age</li><li>Stale alarms or PM data: no new sleeps</li>
+      <li>A sleep budget per cluster</li><li>Load balancing or mobility robustness can lock a sector</li></ul></div>
+    <div class="find t" data-r="3"><div class="k">OBSERVABILITY <span class="new">NEW</span></div><h3>A trace for every step</h3>
+      <ul><li>Spans for context, planner or agent and its tools, each LLM call, the twin and the Validator</li>
+      <li>Exported over OTLP to OpenTelemetry</li><li>Explainer: every message, rule and prompt</li></ul></div>
+  </div>
+  <div class="means" data-r="3" style="margin-top:40px"><div class="k">WHAT THIS MEANS</div>
+    <p>Safety comes from the code around the models; the agent's value is in handling and explaining the exceptions. That is the architecture an operator can sign off.</p></div>
+  <div class="foot"><span></span><span class="brand">CLOUDERA</span></div>
+</div></body></html>

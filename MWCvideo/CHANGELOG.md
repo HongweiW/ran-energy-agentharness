@@ -1,0 +1,8 @@
+# WI#2 MWC27 demo video: versions
+
+| version | file (in `~/agentWI/AI RAN/`, outside the repository) | what changed |
+|---|---|---|
+| v1 | `Agent Harness WI#2 MWC27 Demo.mov` | the original recording (November harness): intro, data chapter, the agent chapters at 3:55-7:16, benchmark slides, close |
+| v2 | `... - updated 2026-12-16 presenter-voice.mp4` (and `george`) | a 3.6 min "what's new in the agent harness" chapter inserted at 7:18; everything else original (`README.md`, `script/update_script.md`) |
+| v3 | `... - v3 2026-12-16 presenter-voice.mp4` | one agent chapter (3.4 min) replaces both the original 3:55-7:18 and the v2 insert: the harness with the certified data against load-only sleeping, same day on the geo twin, recorded on the dashboard; rules beyond load (fault feed, maintenance schedule, services and terminals), prediction (forecast, deep sleep, the morning ramp), the twin's closed loop (pre-check, rollback) and the data it feeds back; no oCUDU, no explainer pages. 8:00 in all (`v3/README.md`) |
+| v3.1 | `... - v3.1 2026-12-16 presenter-voice.mp4` | review fixes on v3: the digital twin's message is now the impact of a change. At 14:00 load only sleeps an 11 %-loaded cell and its neighbours fill up (52/56 % → 100 %), while the harness's twin check predicted the overload and kept it awake. That is a new split-view scene, followed by the pre-check, rollback and twin-data scene. Prediction is now told generally (a predictor learned from the network's history). The cut into the chapter moves to 3:54.6, removing a 0.2 s flash of the old comparison slide. 8:32 in all |

@@ -1,0 +1,30 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="card.css"><script src="card.js"></script></head><body>
+<div class="slide">
+  <h1>Operations Layer: Every Change Under Control</h1>
+  <div class="sub">Change control, sleep depth, staggered wakes and verification around every decision</div>
+  <div class="rule"></div>
+  <div class="flow" data-r="1" style="justify-content:center;margin-bottom:34px">
+    <div class="box code">Rules</div><div class="arrow">→</div>
+    <div class="box" style="border-color:var(--orange);background:#fff1eb;font-size:26px">Ops layer <span class="new">NEW</span><small>shapes the guidance</small></div><div class="arrow">→</div>
+    <div class="box llm">Solver / Planner</div><div class="arrow">→</div>
+    <div class="box" style="border-color:var(--orange);background:#fff1eb">Pre-check per sector</div><div class="arrow">→</div>
+    <div class="box llm">Validator</div><div class="arrow">→</div>
+    <div class="box net">Apply</div><div class="arrow">→</div>
+    <div class="box" style="border-color:var(--orange);background:#fff1eb">Verify next step</div>
+  </div>
+  <div class="cols c3">
+    <div class="find o" data-r="2"><div class="k">CHANGE CONTROL</div><h3>Few changes, no flapping</h3>
+      <ul><li>Sleep only after qualifying twice</li><li>Minimum dwell before switching back</li><li>A few cells per step, one per site</li></ul></div>
+    <div class="find a" data-r="3"><div class="k">SLEEP DEPTH</div><h3>Light or deep, in kWh</h3>
+      <ul><li>Depth chosen by the energy the sleep will save</li><li>Deep cells warm up ahead of the ramp</li><li>Surge wakes staggered by deadline</li></ul></div>
+    <div class="find" data-r="4"><div class="k">VERIFICATION</div><h3>Checked after every change</h3>
+      <ul><li>Each sleeping cell verified on the next measurement</li><li>Rolled back and quarantined on a breach</li><li>Every step's energy booked</li></ul></div>
+  </div>
+  <div class="stats" data-r="5" style="margin-top:30px">
+    <div class="stat"><div class="n">+34%</div><div class="l">energy saved per day</div><div class="s">mock weekday · +30% on live oCUDU</div></div>
+    <div class="stat"><div class="n v">20 → 6</div><div class="l">most cells changed in one step</div><div class="s">mock weekday</div></div>
+    <div class="stat"><div class="n v">231 → 0</div><div class="l">ping-pong switches a day</div><div class="s">with Nemotron as the Planner</div></div>
+    <div class="stat"><div class="n v">32 → 0</div><div class="l">hidden sector overloads</div><div class="s">oCUDU offline, weekday · coverage cell &gt; 85% PRB</div></div>
+  </div>
+  <div class="foot"><span>One 96-step day per condition, intent 5 Mbit/s per user; energy against the same network all awake (modelled). December 2026.</span><span class="brand">CLOUDERA</span></div>
+</div></body></html>

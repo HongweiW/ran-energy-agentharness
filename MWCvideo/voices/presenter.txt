@@ -1,0 +1,1 @@
+Here is a system. At the bottom is the operator's data. A semantic layer turns it into a catalog the agent can reason about. Before it makes any decisions, a discovery step picks the data the agent should use.

@@ -1,0 +1,11 @@
+# The video's harness: the default thresholds, with the data-driven rule groups on.
+# user_aware:  users, uplink, voice / priority / URLLC services, the coverage cell after the move
+#              (n1_only_share_max 0.10: at the default 0.05, 12 of the geo twin's 21 capacity cells never qualify)
+# multi_lever: RF channels off / narrower bandwidth when a cell can't sleep
+# agentic:     the Planner becomes an agent with tools on unusual steps
+# per_cell is off: its sector floor holds every cell through the geo twin's daytime.
+name: all_data
+user_aware: true
+n1_only_share_max: 0.10
+multi_lever: true
+agentic: true

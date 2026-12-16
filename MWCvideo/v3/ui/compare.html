@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Same day, two ways</title>
+<!-- The v3 chapter's split view: the harness dashboard on two runs of the same day, stepped together by
+     tools/record_v3.py (window.show(step) here, the slider in each frame). The strips under the labels come
+     from compare.json (tools/compare_runs.py), handed in with window.setData. -->
+<style>
+  :root { --ink:#14213d; --mute:#5b6478; --line:#dfe3ea; --left:#1f3b8f; --right:#b45309; --bad:#c62828; --ok:#1b7f3b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #f3f4f7;
+    font-family: "DejaVu Sans", "Helvetica Neue", Arial, sans-serif; color: var(--ink); }
+  header { height: 74px; display: flex; align-items: center; padding: 0 28px; background: #fff; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 27px; margin: 0; font-weight: 700; letter-spacing: -.2px; }
+  header .sub { font-size: 16px; color: var(--mute); margin-left: 16px; margin-top: 4px; }
+  header .phase { margin-left: auto; font-size: 16px; color: var(--mute); margin-right: 18px; text-align: right; line-height: 1.25; }
+  header .clock { font-size: 46px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -1px; }
+  .cols { display: flex; gap: 12px; padding: 10px 12px 0; height: 1006px; }
+  .col { flex: 1; display: flex; flex-direction: column; background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; position: relative; }
+  .label { height: 50px; display: flex; align-items: center; padding: 0 16px; font-size: 21px; font-weight: 700; gap: 10px; border-bottom: 1px solid var(--line); }
+  .label .dot { width: 14px; height: 14px; border-radius: 50%; }
+  .label small { font-size: 15px; font-weight: 400; color: var(--mute); }
+  .left .dot { background: var(--left); } .right .dot { background: var(--right); }
+  .strip { height: 112px; padding: 8px 14px 6px; font-size: 15px; line-height: 1.35; border-bottom: 1px solid var(--line); background: #fbfbfd; }
+  .strip .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 30px; }
+  .chip { display: inline-flex; gap: 6px; align-items: center; padding: 3px 9px; border-radius: 7px; border: 1px solid var(--line); background: #fff; white-space: nowrap; }
+  .chip b { font-weight: 700; }
+  .chip.hold { border-color: #9db1e8; background: #eef2fd; }
+  .chip.bad { border-color: #f0a8a8; background: #fdeeee; color: var(--bad); }
+  .chip.wake { border-color: #f3c48b; background: #fff6ea; }
+  .chip.none { color: var(--mute); }
+  .tot { display: flex; gap: 16px; white-space: nowrap; overflow: hidden; margin-top: 6px; font-size: 15px; color: var(--mute); }
+  .tot span b { font-size: 19px; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .tot span.badn b { color: var(--bad); } .tot span.okn b { color: var(--ok); }
+  .frame { flex: 1; position: relative; overflow: hidden; }
+  .frame iframe { position: absolute; left: 0; top: 0; width: 1280px; border: 0; transform-origin: 0 0; }
+  .hl { outline: 4px solid #f4511e; outline-offset: 2px; border-radius: 10px; box-shadow: 0 0 0 9px rgba(244,81,30,.16); transition: outline-color .3s; }
+</style>
+</head>
+<body>
+<header>
+  <h1>One day on the digital twin, decided two ways</h1>
+  <div class="sub">same weekday · same users · intent ≥ 5 Mbit/s per user</div>
+  <div class="phase" id="phase"></div>
+  <div class="clock" id="clock">00:00</div>
+</header>
+<div class="cols">
+  <div class="col left">
+    <div class="label" id="labL"><span class="dot"></span>Agent harness <small>certified data · operator rules · tested on the twin</small></div>
+    <div class="strip" id="stripL"></div>
+    <div class="frame"><iframe id="fL"></iframe></div>
+  </div>
+  <div class="col right">
+    <div class="label" id="labR"><span class="dot"></span>Load only <small>sleep when PRB load is low, wake when high</small></div>
+    <div class="strip" id="stripR"></div>
+    <div class="frame"><iframe id="fR"></iframe></div>
+  </div>
+</div>
+<script>
+const P = new URLSearchParams(location.search);
+const DASH = P.get('dash') || 'http://127.0.0.1:8190';
+const SCALE = 1.0 * (1920 - 12 * 3 - 4) / 2 / 1280;          // a column's width over the dashboard's
+for (const [id, run] of [['fL', P.get('h')], ['fR', P.get('l')]]) {
+  const f = document.getElementById(id);
+  f.style.transform = `scale(${SCALE})`;
+  f.style.height = Math.ceil(1006 / SCALE) + 'px';
+  f.src = `${DASH}/?run=${run}#/main`;
+}
+let D = null, HL = [], NOTE = {L: '', R: ''};
+// a scene's own explanation, shown in place of a strip's first row until cleared (record_v3.py: the twin scene)
+window.note = (l, r) => { NOTE = {L: l || '', R: r || ''}; };
+window.setData = d => { D = d; };
+const chips = (cells, cls) => cells.map(c => `<span class="chip ${cls}">${c}</span>`).join('');
+function group(title, cells, cls, id) {
+  if (!cells.length) return '';
+  const shown = cells.length > 5 ? cells.slice(0, 4).join(', ') + ` +${cells.length - 4} more` : cells.join(', ');
+  return `<span class="chip ${cls}" id="${id}"><b>${title}</b> ${shown}</span>`;
+}
+const PHASES = [[0, 'Night', '0.1× traffic'], [7, 'Night → morning', 'ramp ahead'], [8, 'Early', '1.5× traffic'],
+  [9, 'Morning', '1× traffic'], [13, 'Afternoon', '0.5× traffic'], [18, 'Evening peak', '2× traffic'],
+  [20, 'Evening', '1× traffic'], [22, 'Late night', '0.1× traffic']];
+window.show = i => {
+  if (!D) return;
+  const r = D.rows[Math.max(0, Math.min(i, D.rows.length - 1))], t = r.tot;
+  document.getElementById('clock').textContent = r.t;
+  const h = +r.t.slice(0, 2); let ph = PHASES[0]; for (const p of PHASES) if (h >= p[0]) ph = p;
+  document.getElementById('phase').innerHTML = `${ph[1]}<br>${ph[2]}`;
+  const held = group('Fault feed', r.held_fault, 'hold', 'gFault') + group('Maintenance schedule', r.held_maint, 'hold', 'gMaint')
+    + group('Users &amp; services', r.held_services, 'hold', 'gServ')
+    + group('Forecast: surge ahead, waking', r.surge_wakes, 'wake', 'gSurge')
+    + (r.deep ? `<span class="chip" id="gDeep"><b>Deep sleep</b> ${r.deep} cells</span>` : '');
+  document.getElementById('stripL').innerHTML =
+    (NOTE.L ? `<div class="row">${NOTE.L}</div>` :
+    `<div class="row"><span style="color:var(--mute)">Held awake now by the data:</span>${held || '<span class="chip none">none needed</span>'}</div>`) + `
+     <div class="tot" id="totL"><span class="okn">alarmed cells sent to sleep <b>${t.h_fault_orders}</b></span>
+     <span>asleep in maintenance <b>${t.h_maint}</b></span><span>users stranded <b>${t.h_stranded}</b></span>
+     <span class="okn">target missed, cells asleep <b>${t.h_miss_asleep}</b></span></div>`;
+  const bad = group('Sleep order with an active alarm', r.b_fault_orders, 'bad', 'bFault')
+    + group('Asleep in maintenance window', r.b_maint_asleep, 'bad', 'bMaint')
+    + (r.b_stranded ? `<span class="chip bad" id="bStr"><b>Users stranded now</b> ${r.b_stranded}</span>` : '')
+    + (r.b_unserved > 5 ? `<span class="chip bad" id="bUns"><b>Users without service</b> ${r.b_unserved}</span>` : '');
+  document.getElementById('stripR').innerHTML =
+    (NOTE.R ? `<div class="row">${NOTE.R}</div>` :
+    `<div class="row"><span style="color:var(--mute)">Now:</span>${bad || '<span class="chip none">nothing flagged</span>'}</div>`) + `
+     <div class="tot" id="totR"><span class="badn">alarmed cells sent to sleep <b>${t.b_fault_orders}</b></span>
+     <span class="badn">asleep in maintenance <b>${t.b_maint}</b></span><span class="badn">users stranded <b>${t.b_stranded}</b></span>
+     <span class="badn">target missed, cells asleep <b>${t.b_miss_asleep}</b></span></div>`;
+  window.hl(HL);
+};
+window.hl = ids => {
+  HL = ids || [];
+  document.querySelectorAll('.hl').forEach(e => e.classList.remove('hl'));
+  for (const id of ids || []) { const e = document.getElementById(id); if (e) e.classList.add('hl'); }
+};
+</script>
+</body>
+</html>
